@@ -13,12 +13,17 @@ Aici e partea de server. Clientul e in torqa-sp (`global-error-handler.class.ts`
 - **Date personale: niciuna.** Corpul are doar `v, fp, mesaj, frame?, versiune, ruta, platforma`; mesajul cel mult 300 de caractere, fara
   caractere de control, corpul cel mult 4096 de octeti (413). Orice alt camp da 400 cu calea lui. Clientul scoate din mesaj ce seamana a
   continut al lui Ion; serverul nu poate recunoaste continut, deci n-are o a doua plasa.
-- **Rute:** `POST /api/torqa/erori` (sesiune cu CSRF, tokenul de dispozitiv sau cel de masina) -> `{ok, nou, nr}`; `GET /api/torqa/erori[?stare=]`
+- **Rute:** `POST /api/torqa/erori` (sesiune cu CSRF, tokenul de dispozitiv sau cel de masina) -> `{ok, nou, nr, redeschisa}`; `GET /api/torqa/erori[?stare=]`
   -> `{v, generat, total, numarate, erori[]}`; `POST /api/torqa/erori/<fp>/stare` `{stare, job?}` (`nou` -> `in_reparat` cere `job` si pune
   `job_la` -> `inchis` pune `inchis_la`; aceeasi stare = `schimbat: false`). Ultimele doua doar cu tokenul de masina: `utils.DEVICE_TOKEN_WRITE_ONLY`
-  (dispozitivul doar scrie la `/api/torqa/erori`) si prefixul `/api/torqa/erori/` in `DEVICE_TOKEN_DENIED`; un telefon pierdut poate cel mult
-  sa raporteze o eroare in plus.
-- **Plafon:** la 500 de amprente, una noua scoate cea mai veche `inchis`; fara `inchis`, 429. Plafonul de 2 lucrari pe zi si regula „doar amprente
-  noi" sunt ale jobului din Knowledge (care citeste `job_la`), nu ale serverului.
+  (dispozitivul doar scrie la `/api/torqa/erori`) si prefixul `/api/torqa/erori/` in `DEVICE_TOKEN_DENIED`. Un token furat nu poate citi lista si nu poate
+  schimba starea, dar poate raporta: de aceea raportarile au limite pe token (sesiune, masina, dispozitiv), cu `ratelimit.LimitaIncercari`
+  (SQLite, comuna workerilor, un fisier pentru fiecare fereastra): cel mult 30 de raportari pe ora si 10 amprente NOI pe zi, peste = 429 fara scriere.
+  Amprentele false de pana la 10 pe zi tot pot ajunge in coada; de asta jobul din Knowledge prefera amprentele repetate (cel putin 3 aparitii sau doua zile).
+- **Redeschidere.** O amprenta `inchis` care reapare intr-o versiune de aplicatie nevazuta pana atunci pentru ea revine `nou`: reparatia n-a tinut.
+  Istoricul ramane (`inchideri`, `redeschideri`, `redeschisa_la`, iar `job`, `job_la` si `inchis_la` nu se sterg, deci plafonul pe zi o numara in continuare).
+  Aceeasi versiune nu redeschide: un telefon care n-a primit reparatia nu e o regresie.
+- **Plafon:** la 500 de amprente, una noua scoate cea mai veche `inchis`; fara `inchis`, 429. Plafonul de 2 lucrari pe zi si alegerea amprentelor
+  sunt ale jobului din Knowledge (care citeste `job_la`), nu ale serverului.
 
 Cod: `blueprints/torqa_erori.py`, `utils.py`. Teste: `teste/test_torqa_erori.py`.

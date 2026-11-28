@@ -12,6 +12,10 @@ Ce se pazeste, tacut daca se strica:
   - starile: `nou` -> `in_reparat` (cere `job`, pune `job_la`) -> `inchis` (pastreaza jobul, pune `inchis_la`);
     aceeasi stare de doua ori = `schimbat: false` si nimic scris; `nou` sterge jobul; amprenta necunoscuta 404;
   - doi workeri care raporteaza aceeasi amprenta deodata nu pierd nicio numarare;
+  - limite pe token (sesiune / masina / dispozitiv): 30 de raportari pe ora si 10 amprente noi pe zi; peste = 429 si NICIO scriere;
+    un alt token are numaratoarea lui, iar fereastra expira;
+  - o amprenta `inchis` care reapare intr-o versiune nevazuta pana atunci revine `nou` (istoricul ramane: `inchideri`,
+    `redeschideri`, `redeschisa_la`, jobul si `job_la`); in aceeasi versiune sau cand nu e `inchis`, nu;
   - un fisier stricat nu da 500: se trateaza ca gol.
 Directorul datelor e unul temporar: un test nu scrie niciodata in `uploads/` din proiect.
 """
@@ -19,9 +23,11 @@ Directorul datelor e unul temporar: un test nu scrie niciodata in `uploads/` din
 import json
 import os
 import threading
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 from _aplicatia import DEVICE, FULL, CuAplicatia
+import ratelimit
 from blueprints import torqa_erori
 from utils import device_token_denied
 
@@ -46,6 +52,12 @@ class TorqaErori(CuAplicatia):
         self.patch(torqa_erori, 'DIR_ERORI', self.dir)
         self.ceas = [T0]
         self.patch(torqa_erori, '_acum', lambda: self.ceas[0])
+        # limitele pe token au testele lor; celelalte teste raporteaza mult mai mult de 30 pe ora
+        for l in (torqa_erori.limita_raport, torqa_erori.limita_noi):
+            l.goleste()
+            self.addCleanup(l.goleste)
+        self.patch(torqa_erori.limita_raport, 'limita', 10_000)
+        self.patch(torqa_erori.limita_noi, 'limita', 10_000)
 
     def trece(self, **kw):
         self.ceas[0] = self.ceas[0] + timedelta(**kw)
@@ -80,15 +92,15 @@ class TorqaErori(CuAplicatia):
     # ----------------------------------------------------------------------- raportul
 
     def test_primul_raport_face_intrarea_si_al_doilea_o_numara(self):
-        self.assertEqual(self.trimite_ok(), {'ok': True, 'nou': True, 'nr': 1})
+        self.assertEqual(self.trimite_ok(), {'ok': True, 'nou': True, 'nr': 1, 'redeschisa': False})
         self.trece(minutes=5)
-        self.assertEqual(self.trimite_ok(versiune='19.1.0+torqa.1174', platforma='web'), {'ok': True, 'nou': False, 'nr': 2})
+        self.assertEqual(self.trimite_ok(versiune='19.1.0+torqa.1174', platforma='web'), {'ok': True, 'nou': False, 'nr': 2, 'redeschisa': False})
         (e,) = self.lista_ok()['erori']
         self.assertEqual(e, {
             'fp': FP, 'mesaj': "Cannot read properties of undefined (reading 'x')", 'frame': 'TaskService.update',
             'ruta': '/tag/:id/tasks', 'platforme': ['android', 'web'], 'versiuni': ['19.1.0+torqa.1173', '19.1.0+torqa.1174'],
             'nr': 2, 'prima': '2026-11-28T09:00:00Z', 'ultima': '2026-11-28T09:05:00Z', 'stare': 'nou', 'job': None,
-            'job_la': None, 'inchis_la': None})
+            'job_la': None, 'inchis_la': None, 'redeschisa_la': None, 'inchideri': 0, 'redeschideri': 0})
 
     def test_versiunile_raman_zece_cele_mai_noi_iar_una_revazuta_trece_la_coada(self):
         for i in range(12):
@@ -254,6 +266,86 @@ class TorqaErori(CuAplicatia):
         self.assertEqual([e['fp'] for e in self.lista_ok(stare='nou')['erori']], [FP])
         self.assertEqual([e['fp'] for e in self.lista_ok(stare='in_reparat')['erori']], [FP2])
         self.assertEqual(self.lista(stare='gata').status_code, 400)
+
+    # ----------------------------------------------------------------------- limitele pe token
+
+    def test_limitele_implicite_sunt_30_pe_ora_si_10_noi_pe_zi(self):
+        self.assertEqual((torqa_erori.MAX_RAPORTARI_ORA, torqa_erori.MAX_AMPRENTE_NOI_ZI), (30, 10))
+        self.assertEqual((torqa_erori.limita_raport.fereastra, torqa_erori.limita_noi.fereastra), (3600, 86400))
+        self.assertNotEqual(torqa_erori.limita_raport.cale, torqa_erori.limita_noi.cale)
+
+    def test_peste_limita_de_raportari_429_fara_scriere_iar_fereastra_expira(self):
+        self.patch(torqa_erori.limita_raport, 'limita', 5)
+        for _ in range(5):
+            self.trimite_ok()
+        inainte = self.brut()
+        r = self.trimite()
+        self.assertEqual(r.status_code, 429, r.get_data(as_text=True))
+        self.assertEqual(self.brut(), inainte)
+        self.assertEqual(self.lista_ok()['erori'][0]['nr'], 5)
+        acum = ratelimit.time.time()
+        with mock.patch.object(ratelimit.time, 'time', lambda: acum + 3601):
+            self.assertEqual(self.trimite_ok()['nr'], 6)
+
+    def test_fiecare_token_are_numaratoarea_lui(self):
+        self.patch(torqa_erori.limita_raport, 'limita', 2)
+        self.trimite_ok()
+        self.trimite_ok()
+        self.assertEqual(self.trimite().status_code, 429)
+        self.assertEqual(self.trimite(token=DEVICE).status_code, 200, 'dispozitivul nu plateste pentru masina')
+        self.assertEqual(self.trimite(token=DEVICE).status_code, 200)
+        self.assertEqual(self.trimite(token=DEVICE).status_code, 429)
+
+    def test_un_token_furat_nu_poate_crea_mai_mult_de_10_amprente_noi_pe_zi(self):
+        self.patch(torqa_erori.limita_noi, 'limita', 3)
+        for i in range(1, 4):
+            self.trimite_ok(fp='%016x' % i)
+        inainte = self.brut()
+        r = self.trimite(fp='%016x' % 4, token=DEVICE)
+        self.assertEqual(r.status_code, 200, 'dispozitivul are numaratoarea lui, nu a masinii')
+        for i in range(5, 8):
+            self.trimite(fp='%016x' % i, token=DEVICE)
+        self.assertEqual(self.trimite(fp='%016x' % 99, token=DEVICE).status_code, 429)
+        self.assertNotIn('%016x' % 99, json.loads(self.brut()))
+        self.assertEqual(sorted(json.loads(self.brut())), ['%016x' % i for i in (1, 2, 3, 4, 5, 6)])
+        self.assertNotEqual(self.brut(), inainte)
+        # o amprenta deja cunoscuta nu consuma din limita celor noi
+        self.assertEqual(self.trimite(fp='%016x' % 1, token=DEVICE).status_code, 200)
+        self.assertEqual(self.trimite(fp='%016x' % 1).status_code, 200)
+
+    # ----------------------------------------------------------------------- redeschiderea
+
+    def test_amprenta_inchisa_care_reapare_intr_o_versiune_noua_revine_nou_cu_istoricul(self):
+        self.trimite_ok(versiune='1.0.1')
+        self.stare(FP, {'stare': 'in_reparat', 'job': 'task_7'})
+        self.trece(hours=2)
+        self.stare(FP, {'stare': 'inchis'})
+        self.trece(hours=1)
+        # aceeasi versiune (un telefon care n-a primit reparatia): ramane inchisa, doar se numara
+        r = self.trimite_ok(versiune='1.0.1')
+        self.assertEqual((r['redeschisa'], r['nr']), (False, 2))
+        self.assertEqual(self.lista_ok()['erori'][0]['stare'], 'inchis')
+        # versiune noua: reparatia n-a tinut
+        r = self.trimite_ok(versiune='1.0.2')
+        self.assertEqual((r['redeschisa'], r['nr'], r['nou']), (True, 3, False))
+        e = self.lista_ok()['erori'][0]
+        self.assertEqual((e['stare'], e['inchideri'], e['redeschideri'], e['redeschisa_la']), ('nou', 1, 1, '2026-11-28T12:00:00Z'))
+        self.assertEqual((e['job'], e['job_la'], e['inchis_la']), ('task_7', '2026-11-28T09:00:00Z', '2026-11-28T11:00:00Z'))
+        self.assertEqual(self.lista_ok(stare='nou')['numarate'], {'nou': 1, 'in_reparat': 0, 'inchis': 0})
+        # a doua oara in aceeasi stare `nou`: nu mai e o redeschidere
+        self.assertFalse(self.trimite_ok(versiune='1.0.3')['redeschisa'])
+        # ciclul se poate repeta si numaratorile cresc
+        self.stare(FP, {'stare': 'in_reparat', 'job': 'task_9'})
+        self.stare(FP, {'stare': 'inchis'})
+        self.assertTrue(self.trimite_ok(versiune='1.0.4')['redeschisa'])
+        e = self.lista_ok()['erori'][0]
+        self.assertEqual((e['inchideri'], e['redeschideri'], e['job']), (2, 2, 'task_9'))
+
+    def test_o_amprenta_in_reparat_sau_nou_nu_se_redeschide_la_versiune_noua(self):
+        self.trimite_ok(versiune='1.0.1')
+        self.stare(FP, {'stare': 'in_reparat', 'job': 'j'})
+        r = self.trimite_ok(versiune='1.0.2')
+        self.assertEqual((r['redeschisa'], self.lista_ok()['erori'][0]['stare'], self.lista_ok()['erori'][0]['redeschideri']), (False, 'in_reparat', 0))
 
     # ----------------------------------------------------------------------- stocarea
 

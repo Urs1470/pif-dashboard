@@ -90,9 +90,9 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `17:_skip_weekend`, `27:_azi`, `33:_baza_recurenta`, `46:_eroare_recurenta`, `58:_eroare_status`, `72:_zi`, `80:_ancora`, `104:muta_taskurile_ancorate`, `119:_next_recurrence_date`, `144:_spawn_recurring_task`, `172:_spawn_recurring_global_task`, `211:get_tasks`, `258:create_task`, `322:update_task`, `406:delete_task`, `426:get_subtasks`, `437:create_subtask`, `471:update_subtask`, `492:delete_subtask`, `514:_sfera_valida`, `523:_eroare_sfera`, `540:norm_ora`, `567:get_global_tasks`, `648:create_global_task`, `702:get_global_task`, `717:update_global_task`, `804:delete_global_task`
 
-## blueprints/torqa_erori.py (321 linii)
+## blueprints/torqa_erori.py (367 linii)
 
-`72:EroareCorp`, `76:_acum`, `80:_iso`, `84:_cale`, `94:_blocat`, `115:_citeste`, `128:_scrie`, `153:_obiect`, `162:_text`, `179:_valideaza_raport`, `201:_valideaza_stare`, `216:_corp_json`, `231:_public`, `238:erori_raport`, `273:erori_lista`, `289:erori_stare`
+`78:_LimitaPeFisier`, `96:_cheie_token`, `101:EroareCorp`, `105:_acum`, `109:_iso`, `113:_cale`, `123:_blocat`, `144:_citeste`, `157:_scrie`, `182:_obiect`, `191:_text`, `208:_valideaza_raport`, `230:_valideaza_stare`, `245:_corp_json`, `260:_public`, `270:erori_raport`, `318:erori_lista`, `334:erori_stare`
 
 ## blueprints/torqa_web.py (632 linii)
 

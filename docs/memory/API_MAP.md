@@ -163,9 +163,9 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| POST | `/api/torqa/erori` | `erori_raport` | 236 |
-| GET | `/api/torqa/erori` | `erori_lista` | 271 |
-| POST | `/api/torqa/erori/<fp>/stare` | `erori_stare` | 287 |
+| POST | `/api/torqa/erori` | `erori_raport` | 268 |
+| GET | `/api/torqa/erori` | `erori_lista` | 316 |
+| POST | `/api/torqa/erori/<fp>/stare` | `erori_stare` | 332 |
 
 ## blueprints/torqa_web.py (4 rute)
 

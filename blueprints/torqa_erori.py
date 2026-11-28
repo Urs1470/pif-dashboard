@@ -13,9 +13,12 @@
 #
 # Contractul v1:
 #   POST /api/torqa/erori                  corp {v, fp, mesaj, frame?, versiune, ruta, platforma}; aplicatia (sesiune sau
-#                                          token de dispozitiv). 200 {ok, nou, nr}. Validare STRICTA: camp in plus sau
-#                                          gresit = 400 cu calea campului; corp peste MAX_CORP = 413; baza plina de
-#                                          amprente deschise = 429.
+#                                          token de dispozitiv). 200 {ok, nou, nr, redeschisa}. Validare STRICTA: camp in
+#                                          plus sau gresit = 400 cu calea campului; corp peste MAX_CORP = 413; baza plina de
+#                                          amprente deschise = 429. Limite pe token (sesiune / masina / dispozitiv):
+#                                          cel mult 30 de raportari pe ora si 10 amprente NOI pe zi; peste = 429, fara scriere.
+#                                          O amprenta `inchis` care reapare intr-o versiune nevazuta pana atunci revine `nou`
+#                                          (`redeschisa: true`; istoricul in `inchideri`, `redeschideri`, `redeschisa_la`).
 #   GET  /api/torqa/erori[?stare=<s>]      lista, pentru job si brief; NU si tokenul de dispozitiv (utils.py).
 #   POST /api/torqa/erori/<fp>/stare       corp {stare, job?}; doar masina (jobul din Knowledge). `in_reparat` cere `job`.
 #
@@ -40,6 +43,7 @@ except ImportError:                               # Windows
 
 from flask import Blueprint, jsonify, request
 
+from ratelimit import LimitaIncercari
 from utils import login_required, UPLOAD_FOLDER
 
 logger = logging.getLogger('pif_dashboard')
@@ -59,6 +63,8 @@ MAX_VERSIUNI = 10                  # pe amprenta: ultimele 10 versiuni vazute
 MAX_AMPRENTE = 500                 # intrari totale; la plin, se scoate cea mai veche `inchis`
 STARI = ('nou', 'in_reparat', 'inchis')
 PLATFORME = ('web', 'android', 'electron', 'ios')
+MAX_RAPORTARI_ORA = 30             # pe token: un token furat nu poate umple fisierul si nici sloturile jobului
+MAX_AMPRENTE_NOI_ZI = 10           # pe token
 
 _RE_FP = re.compile(r'[0-9a-f]{16}')
 _RE_VERSIUNE = re.compile(r'[0-9A-Za-z][0-9A-Za-z._+-]*')
@@ -67,6 +73,29 @@ _RE_CONTROL = re.compile(r'[\x00-\x1f\x7f]')
 
 CAMPURI_RAPORT = frozenset(('v', 'fp', 'mesaj', 'frame', 'versiune', 'ruta', 'platforma'))
 CAMPURI_STARE = frozenset(('stare', 'job'))
+
+
+class _LimitaPeFisier(LimitaIncercari):
+    """Facilitatea din `ratelimit.py` (SQLite, comuna workerilor, peste redeploy), cu fisierul ei: doua limite cu ferestre diferite nu pot
+    imparti unul (fiecare incercare sterge intrarile expirate dupa fereastra ei) si nici fisierul limitei de PIN."""
+
+    def __init__(self, limita, fereastra, sufix):
+        super().__init__(limita, fereastra)
+        self._sufix = sufix
+
+    @property
+    def cale(self):
+        from ratelimit import cale_implicita
+        return cale_implicita() + self._sufix
+
+
+limita_raport = _LimitaPeFisier(MAX_RAPORTARI_ORA, 3600, '.erori-raport')
+limita_noi = _LimitaPeFisier(MAX_AMPRENTE_NOI_ZI, 86400, '.erori-noi')
+
+
+def _cheie_token():
+    from flask import g
+    return 'erori:%s' % (getattr(g, 'api_token_scope', None) or 'sesiune')
 
 
 class EroareCorp(ValueError):
@@ -229,8 +258,11 @@ def _corp_json(maxim):
 # --------------------------------------------------------------------------- rutele
 
 def _public(intrare):
-    return {k: intrare.get(k) for k in ('fp', 'mesaj', 'frame', 'ruta', 'platforme', 'versiuni', 'nr', 'prima', 'ultima',
-                                         'stare', 'job', 'job_la', 'inchis_la')}
+    out = {k: intrare.get(k) for k in ('fp', 'mesaj', 'frame', 'ruta', 'platforme', 'versiuni', 'nr', 'prima', 'ultima',
+                                       'stare', 'job', 'job_la', 'inchis_la', 'redeschisa_la')}
+    out['inchideri'] = int(intrare.get('inchideri') or 0)
+    out['redeschideri'] = int(intrare.get('redeschideri') or 0)
+    return out
 
 
 @torqa_erori_bp.route('/api/torqa/erori', methods=['POST'])
@@ -243,12 +275,18 @@ def erori_raport():
         r = _valideaza_raport(corp)
     except EroareCorp as e:
         return jsonify({'error': str(e)}), 400
+    cheie = _cheie_token()
+    if not limita_raport.permite(cheie):
+        return jsonify({'error': 'prea multe raportari (%d pe ora pentru acest token)' % MAX_RAPORTARI_ORA}), 429
     acum = _iso(_acum())
     with _blocat():
         date = _citeste()
         intrare = date.get(r['fp'])
         nou = intrare is None
+        redeschisa = False
         if nou:
+            if not limita_noi.permite(cheie):
+                return jsonify({'error': 'prea multe amprente noi (%d pe zi pentru acest token)' % MAX_AMPRENTE_NOI_ZI}), 429
             if len(date) >= MAX_AMPRENTE:
                 inchise = [k for k, v in date.items() if isinstance(v, dict) and v.get('stare') == 'inchis']
                 if not inchise:
@@ -257,6 +295,13 @@ def erori_raport():
             intrare = {'fp': r['fp'], 'mesaj': r['mesaj'], 'frame': r['frame'], 'ruta': r['ruta'], 'platforme': [], 'versiuni': [],
                        'nr': 0, 'prima': acum, 'ultima': acum, 'stare': 'nou', 'job': None, 'job_la': None, 'inchis_la': None}
             date[r['fp']] = intrare
+        elif intrare.get('stare') == 'inchis' and r['versiune'] not in (intrare.get('versiuni') or []):
+            # a reaparut intr-o versiune pe care amprenta n-o mai avusese: reparatia n-a tinut (sau e alta cauza pe acelasi cadru). Jobul si
+            # brieful o vad `nou`; jobul, `job` si `job_la` raman ca istorie (si ca numaratoare a plafonului pe zi).
+            intrare['stare'] = 'nou'
+            intrare['redeschideri'] = int(intrare.get('redeschideri') or 0) + 1
+            intrare['redeschisa_la'] = acum
+            redeschisa = True
         intrare['nr'] = int(intrare.get('nr') or 0) + 1
         intrare['ultima'] = acum
         if r['platforma'] not in intrare['platforme']:
@@ -265,7 +310,7 @@ def erori_raport():
             intrare['versiuni'].remove(r['versiune'])
         intrare['versiuni'] = (intrare['versiuni'] + [r['versiune']])[-MAX_VERSIUNI:]
         _scrie(date)
-        return jsonify({'ok': True, 'nou': nou, 'nr': intrare['nr']})
+        return jsonify({'ok': True, 'nou': nou, 'nr': intrare['nr'], 'redeschisa': redeschisa})
 
 
 @torqa_erori_bp.route('/api/torqa/erori', methods=['GET'])
@@ -315,6 +360,7 @@ def erori_stare(fp):
                 intrare['job'] = job
             if inainte[0] != 'inchis':
                 intrare['inchis_la'] = acum
+                intrare['inchideri'] = int(intrare.get('inchideri') or 0) + 1
         schimbat = inainte != (intrare['stare'], intrare['job'])
         if schimbat:
             _scrie(date)

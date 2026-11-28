@@ -16,7 +16,7 @@ toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
 ## 2026-11-28
 
-- [2026-11-28 Erorile Torqa pe server: `/api/torqa/erori` v1](2026-11-28-erori-torqa.md) — erorile necapturate din Torqa (web, Android) se raporteaza deduplicate pe amprenta (calculata pe client) si stau intr-un fisier `uploads/torqa-erori/erori.json` (fara tabela, fara migrare, cel mult 500); `POST` (si cu tokenul de dispozitiv, doar scriere) numara, `GET` si `POST /<fp>/stare` doar cu tokenul de masina (`utils.DEVICE_TOKEN_WRITE_ONLY`); stari `nou` -> `in_reparat` (cu `job`, `job_la`) -> `inchis`; fara continut al lui Ion: mesaj <= 300, corp <= 4 KiB, camp in plus = 400. Jobul din Knowledge pune cel mult 2 lucrari pe zi.
+- [2026-11-28 Erorile Torqa pe server: `/api/torqa/erori` v1](2026-11-28-erori-torqa.md) — erorile necapturate din Torqa (web, Android) se raporteaza deduplicate pe amprenta (calculata pe client) si stau intr-un fisier `uploads/torqa-erori/erori.json` (fara tabela, fara migrare, cel mult 500); `POST` (si cu tokenul de dispozitiv, doar scriere) numara, `GET` si `POST /<fp>/stare` doar cu tokenul de masina (`utils.DEVICE_TOKEN_WRITE_ONLY`); stari `nou` -> `in_reparat` (cu `job`, `job_la`) -> `inchis`; fara continut al lui Ion: mesaj <= 300, corp <= 4 KiB, camp in plus = 400; limite pe token (30 raportari/ora, 10 amprente noi/zi, peste = 429); o amprenta `inchis` care reapare intr-o versiune noua revine `nou`. Jobul din Knowledge pune cel mult 2 lucrari pe zi.
 
 ## 2026-11-26
 
