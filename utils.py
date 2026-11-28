@@ -195,7 +195,7 @@ DEVICE_TOKEN_DENIED = (
     '/api/restore', '/api/backup', '/api/admin/', '/admin/',
     '/api/app/upload', '/api/torqa/web/', '/api/obsidian/vault-key', '/api/obsidian/vault-sync',
     '/api/outlook/', '/api/sistem/sursa/', '/api/sistem/decizii', '/api/mail/', '/api/echipa/sursa',
-    '/api/echipa/sincronizeaza',
+    '/api/echipa/sincronizeaza', '/api/torqa/erori/',
 )
 
 # Rutele pe care dispozitivul doar CITESTE. `PUT /api/obsidian/note` rescrie o nota din
@@ -208,13 +208,20 @@ DEVICE_TOKEN_DENIED = (
 DEVICE_TOKEN_READ_ONLY = ('/api/obsidian/note', '/api/materiale')
 _METODE_DE_CITIRE = frozenset(('GET', 'HEAD', 'OPTIONS'))
 
+# Invers: rutele pe care dispozitivul doar SCRIE (POST). `/api/torqa/erori`: Torqa raporteaza erorile ei, dar nu citeste lista
+# (o citesc jobul din Knowledge si brief-ul, cu tokenul de masina); `/api/torqa/erori/<fp>/stare` e in DEVICE_TOKEN_DENIED.
+DEVICE_TOKEN_WRITE_ONLY = ('/api/torqa/erori',)
+
 
 def device_token_denied(method, path):
     """True daca tokenul de dispozitiv nu are voie sa faca `method` pe `path`.
 
     O singura regula pentru toata lista, in functie de metoda: ce se refuza cu totul sta in
-    DEVICE_TOKEN_DENIED, ce se poate doar citi in DEVICE_TOKEN_READ_ONLY."""
+    DEVICE_TOKEN_DENIED, ce se poate doar citi in DEVICE_TOKEN_READ_ONLY, ce se poate doar scrie in
+    DEVICE_TOKEN_WRITE_ONLY."""
     if path.startswith(DEVICE_TOKEN_DENIED):
+        return True
+    if path in DEVICE_TOKEN_WRITE_ONLY and method != 'POST':
         return True
     return path in DEVICE_TOKEN_READ_ONLY and method not in _METODE_DE_CITIRE
 

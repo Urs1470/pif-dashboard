@@ -14,6 +14,10 @@ Unde aceeași decizie a fost scrisă de două ori (o dată în `CLAUDE.md`, o da
 din `CLAUDE.md`; un fișier de aici poate descrie o stare depășită (multe chiar o fac — vezi
 toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
+## 2026-11-28
+
+- [2026-11-28 Erorile Torqa pe server: `/api/torqa/erori` v1](2026-11-28-erori-torqa.md) — erorile necapturate din Torqa (web, Android) se raporteaza deduplicate pe amprenta (calculata pe client) si stau intr-un fisier `uploads/torqa-erori/erori.json` (fara tabela, fara migrare, cel mult 500); `POST` (si cu tokenul de dispozitiv, doar scriere) numara, `GET` si `POST /<fp>/stare` doar cu tokenul de masina (`utils.DEVICE_TOKEN_WRITE_ONLY`); stari `nou` -> `in_reparat` (cu `job`, `job_la`) -> `inchis`; fara continut al lui Ion: mesaj <= 300, corp <= 4 KiB, camp in plus = 400. Jobul din Knowledge pune cel mult 2 lucrari pe zi.
+
 ## 2026-11-26
 
 - [2026-11-26 O alertă de livrare nu mai pomenește un material bifat](2026-11-26-materiale-bifa-alerte-la-get.md) — `GET /api/materiale` aliniază `livrare_dupa_start` / `livrare_aproape_start` cu bifele de acum (`materiale.realinia_alerte_start`, aceeași funcție ca la PUT, pe perioada din `rezumat.perioada`): articolul bifat iese din text și din `n`, alerta dispare când toate sunt bifate și revine când bifa se scoate, fără colectare nouă; doar cu `sursa.alerte = "server"`; GET nu scrie nimic și nu șterge taskuri.
