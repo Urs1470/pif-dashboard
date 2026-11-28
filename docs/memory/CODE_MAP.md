@@ -10,17 +10,17 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `36:esteCacheVechi`, `40:esteTorqa`, `59:retrage`
 
-## app.py (622 linii)
+## app.py (624 linii)
 
-`93:_retele_de_incredere`, `107:_ip_valid`, `118:_proxy_de_incredere`, `130:_adresa_socket`, `136:_client_ip`, `157:get_or_create_secret_key`, `175:file_hash`, `202:inject_version`, `226:make_session_permanent`, `236:setup_logging`, `268:check_rate_limit`, `310:check_login_rate_limit`, `321:before_request_func`, `353:_default_csp`, `381:after_request_func`, `405:get_hashed_pin`, `414:_git_commit`, `428:healthz`, `434:login_page`, `444:login`, `458:logout`, `467:index`, `480:service_worker`, `485:add_sw_header`, `506:get_deploy_secret`, `514:webhook_deploy`, `605:page_not_found`, `612:internal_error`
+`95:_retele_de_incredere`, `109:_ip_valid`, `120:_proxy_de_incredere`, `132:_adresa_socket`, `138:_client_ip`, `159:get_or_create_secret_key`, `177:file_hash`, `204:inject_version`, `228:make_session_permanent`, `238:setup_logging`, `270:check_rate_limit`, `312:check_login_rate_limit`, `323:before_request_func`, `355:_default_csp`, `383:after_request_func`, `407:get_hashed_pin`, `416:_git_commit`, `430:healthz`, `436:login_page`, `446:login`, `460:logout`, `469:index`, `482:service_worker`, `487:add_sw_header`, `508:get_deploy_secret`, `516:webhook_deploy`, `607:page_not_found`, `614:internal_error`
 
 ## database.py (2322 linii)
 
 `17:get_db`, `38:close_db`, `148:_sql_triggere_status`, `164:impune_statusurile`, `257:asigura_listele_fixe`, `267:get_schema_version`, `280:set_schema_version`, `289:migrate_v1_to_v2`, `371:migrate_v2_to_v3`, `398:migrate_v3_to_v4`, `429:migrate_v4_to_v5`, `471:migrate_v5_to_v6`, `493:migrate_v6_to_v7`, `515:migrate_v7_to_v8`, `558:migrate_v8_to_v9`, `573:migrate_v9_to_v10`, `603:migrate_v10_to_v11`, `625:migrate_v11_to_v12`, `671:migrate_v12_to_v13`, `716:migrate_v13_to_v14`, `755:migrate_v14_to_v15`, `778:migrate_v15_to_v16`, `797:migrate_v16_to_v17`, `813:migrate_v17_to_v18`, `862:migrate_v18_to_v19`, `902:migrate_v19_to_v20`, `919:migrate_v20_to_v21`, `946:migrate_v21_to_v22`, `965:migrate_v22_to_v23`, `984:migrate_v23_to_v24`, `1021:migrate_v24_to_v25`, `1036:migrate_v25_to_v26`, `1061:migrate_v26_to_v27`, `1078:migrate_v27_to_v28`, `1124:migrate_v28_to_v29`, `1180:migrate_v29_to_v30`, `1224:migrate_v30_to_v31`, `1257:migrate_v31_to_v32`, `1286:migrate_v32_to_v33`, `1341:migrate_v33_to_v34`, `1377:migrate_v34_to_v35`, `1409:migrate_v35_to_v36`, `1445:migrate_v36_to_v37`, `1483:migrate_v37_to_v38`, `1510:migrate_v38_to_v39`, `1548:migrate_v39_to_v40`, `1577:migrate_v40_to_v41`, `1614:migrate_v41_to_v42`, `1640:migrate_v42_to_v43`, `1678:migrate_v43_to_v44`, `1720:migrate_v44_to_v45`, `1748:migrate_v45_to_v46`, `1765:migrate_v46_to_v47`, `1786:migrate_v47_to_v48`, `1797:run_migrations`, `2166:init_db`, `2315:row_to_dict`
 
-## utils.py (302 linii)
+## utils.py (309 linii)
 
-`27:norm_date`, `61:_norm_dates`, `78:get_json_or_400`, `126:cale_uploads`, `138:safe_table`, `144:generate_uuid`, `148:id_ocupat`, `158:safe_next_url`, `212:device_token_denied`, `230:refuse_device_token_fields`, `246:_check_api_token`, `270:login_required`, `284:get_app_setting`, `293:set_app_setting`
+`27:norm_date`, `61:_norm_dates`, `78:get_json_or_400`, `126:cale_uploads`, `138:safe_table`, `144:generate_uuid`, `148:id_ocupat`, `158:safe_next_url`, `216:device_token_denied`, `237:refuse_device_token_fields`, `253:_check_api_token`, `277:login_required`, `291:get_app_setting`, `300:set_app_setting`
 
 ## csrf.py (83 linii)
 
@@ -89,6 +89,10 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 ## blueprints/tasks.py (818 linii)
 
 `17:_skip_weekend`, `27:_azi`, `33:_baza_recurenta`, `46:_eroare_recurenta`, `58:_eroare_status`, `72:_zi`, `80:_ancora`, `104:muta_taskurile_ancorate`, `119:_next_recurrence_date`, `144:_spawn_recurring_task`, `172:_spawn_recurring_global_task`, `211:get_tasks`, `258:create_task`, `322:update_task`, `406:delete_task`, `426:get_subtasks`, `437:create_subtask`, `471:update_subtask`, `492:delete_subtask`, `514:_sfera_valida`, `523:_eroare_sfera`, `540:norm_ora`, `567:get_global_tasks`, `648:create_global_task`, `702:get_global_task`, `717:update_global_task`, `804:delete_global_task`
+
+## blueprints/torqa_erori.py (321 linii)
+
+`72:EroareCorp`, `76:_acum`, `80:_iso`, `84:_cale`, `94:_blocat`, `115:_citeste`, `128:_scrie`, `153:_obiect`, `162:_text`, `179:_valideaza_raport`, `201:_valideaza_stare`, `216:_corp_json`, `231:_public`, `238:erori_raport`, `273:erori_lista`, `289:erori_stare`
 
 ## blueprints/torqa_web.py (632 linii)
 
