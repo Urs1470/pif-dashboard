@@ -67,12 +67,14 @@
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
 
+import atexit
 import contextlib
 import functools
 import json
 import logging
 import math
 import os
+import queue
 import re
 import secrets
 import threading
@@ -102,6 +104,7 @@ F_REGISTRU = 'registru.json'
 F_ACTIUNI = 'actiuni.jsonl'
 F_FIR = 'fir.jsonl'
 F_PUSH = 'push.json'
+F_PUSH_REZULTATE = 'push-rezultate.json'
 F_PREZENTA = 'prezenta.json'
 F_BLOCARE = 'asistent.lock'
 D_DETALII = 'detalii'
@@ -133,6 +136,9 @@ MAX_ZILE = 31
 MAX_IDLE_S = 10 ** 9                              # ~31 de ani: o garda de tip, nu o regula de produs
 ONLINE_S = 180                                    # o masina e online daca a raportat in ultimele 180 s
 ACTIV_IDLE_S = 900                                # activ = online, `activ: true` si ultima intrare acum cel mult 900 s
+PUSH_COADA_MAX = 50                               # v1.9: mesaje de push in asteptare pe worker; peste, cel nou se refuza cu eroare in `push.erori`
+PUSH_REZULTATE_MAX = 20                           # v1.9: ultimele rezultate de trimitere pastrate in `push-rezultate.json`
+PUSH_ERORI_IN_VEDERE = 10                         # v1.9: erorile din ultimele rezultate, in `push.erori` din GET
 DATE_PUSH_OCTETI = 4000                           # `data` din mesajul FCM are 4096 de octeti pe tot; textul se taie sub asta
 
 SURSE_ITEM = ('torqa', 'mail', 'sistem', 'server', 'netdata', 'vault', 'backlog', 'finante', 'ci', 'claude', 'pagina', 'erori')
@@ -1289,8 +1295,8 @@ def _date_push(mesaj, prioritate):
 
 
 def _trimite_push(mesaj, prioritate):
-    """Trimite mesajul la toate dispozitivele; intoarce blocul `push` din raspuns. Nu ridica: orice
-    eroare intra in `erori`, iar statusul raspunsului ramane 201."""
+    """Trimite mesajul la toate dispozitivele (SINCRON, cu reteaua: il cheama doar firul de fundal `_lucrator_push`);
+    intoarce blocul `push`. Nu ridica: orice eroare intra in `erori`."""
     rezultat = {'incercat': False, 'trimise': 0, 'erori': [], 'motiv': None}
     try:
         if not fcm.configurat():
@@ -1314,6 +1320,123 @@ def _trimite_push(mesaj, prioritate):
         rezultat['erori'].append('eroare interna la trimitere')
     if rezultat['erori']:
         logger.warning('Asistent: push %s: %d trimise, %d erori', mesaj['id'], rezultat['trimise'], len(rezultat['erori']))
+    return rezultat
+
+
+# v1.9: push-ul pleaca din afara cererii. `POST /fir` il pune intr-o coada marginita si raspunde pe loc; un fir de fundal
+# (cate unul pe worker) il trimite cu `_trimite_push`, iar rezultatul (trimise, erori) se scrie in `push-rezultate.json`
+# si se vede in `GET /api/asistent` (`push.ultimele`, `push.erori`). Inainte, cererea astepta pana la 10 s dupa FCM, cu un
+# worker sync ocupat cat dura. Reincercari: ca inainte, nu exista (un singur apel la FCM per mesaj si dispozitiv); o
+# eroare se inregistreaza, nu se reia. Un mesaj aflat in coada cand workerul se opreste (restart, deploy) se trimite in
+# cele cel mult 8 secunde de la oprire (`atexit`), altfel se pierde: mesajul ramane in fir, doar notificarea lipseste.
+
+_coada_push = queue.Queue(maxsize=PUSH_COADA_MAX)
+_lucrator = {'fir': None}
+_bloc_lucrator = threading.Lock()
+
+
+def _citeste_rezultate_push():
+    """Ultimele rezultate de trimitere, cele mai vechi primele: [{msg_id, ts, incercat, trimise, erori, motiv}]. Lipsa sau
+    continut ilizibil = lista goala (sunt doar diagnostic, nu se pastreaza copii `.corupt`)."""
+    try:
+        with open(_cale(F_PUSH_REZULTATE), 'rb') as fh:
+            brut = json.loads(fh.read().decode('utf-8'))
+        lista = brut.get('ultimele') if isinstance(brut, dict) else None
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, RecursionError):
+        logger.warning('Asistent: %s nu se poate citi; se ignora', F_PUSH_REZULTATE)
+        return []
+    iesire = []
+    for r in lista if isinstance(lista, list) else ():
+        if (isinstance(r, dict) and isinstance(r.get('msg_id'), str) and isinstance(r.get('erori'), list)
+                and type(r.get('trimise')) is int and isinstance(r.get('incercat'), bool)):
+            iesire.append({'msg_id': r['msg_id'], 'ts': r.get('ts') if isinstance(r.get('ts'), str) else None,
+                           'incercat': r['incercat'], 'trimise': r['trimise'],
+                           'erori': [e for e in r['erori'] if isinstance(e, str)],
+                           'motiv': r.get('motiv') if isinstance(r.get('motiv'), str) else None})
+    return iesire[-PUSH_REZULTATE_MAX:]
+
+
+def _noteaza_push(msg_id, rezultat):
+    """Scrie rezultatul unei trimiteri in `push-rezultate.json` (ultimele PUSH_REZULTATE_MAX). Nu ridica: e diagnostic."""
+    intrare = {'msg_id': msg_id, 'ts': _z(_acum()), 'incercat': rezultat['incercat'], 'trimise': rezultat['trimise'],
+               'erori': list(rezultat['erori']), 'motiv': rezultat['motiv']}
+    try:
+        with _blocat():
+            lista = _citeste_rezultate_push() + [intrare]
+            _scrie_atomic(F_PUSH_REZULTATE, _json_bytes({'ultimele': lista[-PUSH_REZULTATE_MAX:]}))
+    except OSError:
+        logger.warning('Asistent: rezultatul push al lui %s nu s-a putut scrie', msg_id, exc_info=True)
+
+
+def _vedere_push():
+    """Blocul `push` din `GET /api/asistent`: {configurat, ultimele, erori}. `erori` = erorile ultimelor rezultate (cel
+    mult PUSH_ERORI_IN_VEDERE, cele mai noi la sfarsit), ca sa se vada fara sa se caute in `ultimele`."""
+    ultimele = _citeste_rezultate_push()
+    erori = [e for r in ultimele for e in r['erori']][-PUSH_ERORI_IN_VEDERE:]
+    return {'configurat': fcm.configurat(), 'ultimele': ultimele, 'erori': erori}
+
+
+def _lucrator_push():
+    while True:
+        mesaj, prioritate = _coada_push.get()
+        try:
+            _noteaza_push(mesaj['id'], _trimite_push(mesaj, prioritate))
+        except Exception:                                      # firul nu moare niciodata din cauza unui mesaj
+            logger.exception('Asistent: firul de push a prins o eroare neasteptata')
+        finally:
+            _coada_push.task_done()
+
+
+def _asigura_lucrator():
+    """Porneste firul de fundal al acestui proces daca nu ruleaza (la prima trimitere; dupa un fork firul mostenit nu exista)."""
+    with _bloc_lucrator:
+        fir = _lucrator['fir']
+        if fir is None or not fir.is_alive():
+            fir = threading.Thread(target=_lucrator_push, name='asistent-push', daemon=True)
+            fir.start()
+            _lucrator['fir'] = fir
+
+
+def asteapta_push(timp=10.0):
+    """Asteapta (cel mult `timp` secunde) sa se goleasca coada de push. True daca s-a golit. Ruleaza si la oprirea workerului."""
+    limita = time.monotonic() + timp
+    while _coada_push.unfinished_tasks and time.monotonic() < limita:
+        time.sleep(0.01)
+    return not _coada_push.unfinished_tasks
+
+
+atexit.register(asteapta_push, 8.0)
+
+
+def _pune_push_in_coada(mesaj, prioritate):
+    """Blocul `push` din raspunsul `POST /fir`, FARA retea. Verificarile ieftine (`fcm_neconfigurat`, `fara_tokenuri`) se
+    raspund pe loc, ca inainte. Altfel mesajul intra in coada si raspunsul e `{incercat: true, trimise: <tokenuri
+    in coada>, erori: [], motiv: 'in_coada'}`: `trimise` numara destinatarii, nu confirmarile (un client care citea
+    `trimise == 0` ca „n-a plecat nicaieri” nu mai da gres pe o trimitere in curs); rezultatul real vine in `GET`.
+    Coada plina: `incercat: false`, eroarea in `erori`, aceeasi inregistrare in `push-rezultate.json`."""
+    rezultat = {'incercat': False, 'trimise': 0, 'erori': [], 'motiv': None}
+    try:
+        if not fcm.configurat():
+            rezultat['motiv'] = 'fcm_neconfigurat'
+            return rezultat
+        tokeni = _citeste_tokenuri()
+        if not tokeni:
+            rezultat['motiv'] = 'fara_tokenuri'
+            return rezultat
+        try:
+            _coada_push.put_nowait((dict(mesaj), prioritate))
+        except queue.Full:
+            rezultat['erori'].append('coada de push plina')
+            logger.warning('Asistent: coada de push e plina (%d); mesajul %s nu se trimite', PUSH_COADA_MAX, mesaj['id'])
+            _noteaza_push(mesaj['id'], rezultat)
+            return rezultat
+        _asigura_lucrator()
+        rezultat.update(incercat=True, trimise=len(tokeni), motiv='in_coada')
+    except Exception:                                          # niciodata 5xx din cauza push-ului
+        logger.exception('Asistent: punerea push-ului in coada a esuat neasteptat')
+        rezultat['erori'].append('eroare interna la trimitere')
     return rezultat
 
 
@@ -1664,7 +1787,7 @@ def get_asistent():
         'fir': [_mesaj(r, cu_detalii) for r in _citeste_fir()[-FIR_IN_VEDERE:]],
         'actiuni_in_asteptare': [{'uid': r['uid'], 'item_id': r.get('item_id'), 'actiune': r.get('actiune')}
                                  for r in _citeste_actiuni() if _in_asteptare(r)],
-        'push': {'configurat': fcm.configurat()},
+        'push': _vedere_push(),
         'masini': _masini(acum),
     })
 
@@ -1938,7 +2061,7 @@ def _fir_asistent(corp):
     if prioritate is None:                                     # fara `push`: nu se trimite nimic
         push = {'incercat': False, 'trimise': 0, 'erori': [], 'motiv': None}
     else:
-        push = _trimite_push(rand, prioritate)                 # cu blocarea eliberata: retea
+        push = _pune_push_in_coada(rand, prioritate)           # fara retea in cerere: trimite firul de fundal (v1.9)
     return jsonify({'id': rand['id'], 'push': push}), 201
 
 

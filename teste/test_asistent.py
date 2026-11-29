@@ -66,8 +66,10 @@ import json
 import os
 import shutil
 import stat
+import queue
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -115,6 +117,12 @@ class Baza(CuAplicatia):
         os.environ.pop('FCM_SERVICE_ACCOUNT_FILE', None)
         self.patch(self.app_module, 'RATE_LIMIT', 100000)           # limita de 60/min per IP nu e subiectul acestor teste
         fcm._CONT.update(cale=None, mtime=None, val=None)
+
+    def tearDown(self):
+        # Firul de push al procesului ramane intre teste: un mesaj ramas in coada s-ar trimite dupa ce
+        # mock-urile testului au fost scoase.
+        self.assertTrue(asistent.asteapta_push(5), 'coada de push nu s-a golit')
+        super().tearDown()
 
     def h(self, token=FULL):
         return self.bearer(token) if token else {}
@@ -180,6 +188,11 @@ class Baza(CuAplicatia):
 
     def tokenuri(self):
         return json.loads(self.fisier('push.json'))['tokeni']
+
+    def push_gata(self):
+        """Asteapta firul de fundal si intoarce blocul `push` din GET (v1.9: trimiterea nu mai e in cerere)."""
+        self.assertTrue(asistent.asteapta_push(5), 'coada de push nu s-a golit')
+        return self.vedere()['push']
 
 
 # --------------------------------------------------------------------------- registrul
@@ -328,7 +341,7 @@ class Vedere(Baza):
                              'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'],
                              'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce'],
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
-                             'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False},
+                             'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False, 'ultimele': [], 'erori': []},
                              'masini': [{'id': i, 'nume': n, 'stare': 'offline', 'ultima': None, 'idle_min': None}
                                         for i, n in (('server', 'Server'), ('pc-job', 'PC job'), ('ionpc', 'IONPC'))]})
 
@@ -835,7 +848,8 @@ class Push(Baza):
         r = self.cu_push('urgent', tip='alerta', titlu='Backup picat', text='Ultima copie e veche.', item_id='server:backup',
                          butoane=['claude', 'amana', 'deschide'])
         id_ = r.get_json()['id']
-        self.assertEqual(r.get_json()['push'], {'incercat': True, 'trimise': 1, 'erori': [], 'motiv': None})
+        self.assertEqual(r.get_json()['push'], {'incercat': True, 'trimise': 1, 'erori': [], 'motiv': 'in_coada'})
+        self.push_gata()
         tokeni, date, android = self.date[0]
         self.assertEqual((tokeni, android), ([TOKEN_FCM], 'HIGH'))
         self.assertEqual(date, {'v': '1', 'tip': 'alerta', 'msg_id': id_, 'titlu': 'Backup picat',
@@ -848,6 +862,7 @@ class Push(Baza):
         self.token_push()
         for prioritate in ('normal', 'silent'):
             self.cu_push(prioritate)
+            self.push_gata()
         self.assertEqual([d[2] for d in self.date], ['NORMAL', 'NORMAL'])
         self.assertEqual([d[1]['prioritate'] for d in self.date], ['normal', 'silent'])
 
@@ -855,11 +870,13 @@ class Push(Baza):
         self.token_push()
         r = self.scrie_asistent(push={})
         self.assertEqual(r.status_code, 201)
+        self.push_gata()
         self.assertEqual(self.date[0][1]['prioritate'], 'normal')
 
     def test_campurile_lipsa_devin_string_gol(self):
         self.token_push()
         self.cu_push()
+        self.push_gata()
         d = self.date[0][1]
         self.assertEqual((d['titlu'], d['item_id'], d['butoane']), ('', '', ''))
 
@@ -872,6 +889,7 @@ class Push(Baza):
             with self.subTest(text=text[:6]):
                 self.date.clear()
                 self.cu_push(text=text, titlu=titlu, item_id=item_id)
+                self.push_gata()
                 date = self.date[0][1]
                 octeti = len(json.dumps(date, ensure_ascii=False).encode('utf-8'))
                 self.assertLessEqual(octeti, 4000)
@@ -885,14 +903,22 @@ class Push(Baza):
     def test_text_scurt_nu_se_atinge(self):
         self.token_push()
         self.cu_push(text='ț' * 500)
+        self.push_gata()
         self.assertEqual(self.date[0][1]['text'], 'ț' * 500)
 
     def test_eroare_fcm_nu_da_5xx_ci_intra_in_erori(self):
         self.token_push()
         self.iesire = {'trimise': 0, 'erori': ['...aaaaaa: HTTP 503'], 'nregistrate': []}
         r = self.cu_push()
+        id_ = r.get_json()['id']
         self.assertEqual(r.status_code, 201)
-        self.assertEqual(r.get_json()['push'], {'incercat': True, 'trimise': 0, 'erori': ['...aaaaaa: HTTP 503'], 'motiv': None})
+        self.assertEqual(r.get_json()['push'], {'incercat': True, 'trimise': 1, 'erori': [], 'motiv': 'in_coada'},
+                         'raspunsul nu asteapta FCM: eroarea vine in GET')
+        push = self.push_gata()
+        self.assertEqual(push['erori'], ['...aaaaaa: HTTP 503'])
+        self.assertEqual([(u['msg_id'], u['incercat'], u['trimise'], u['erori'], u['motiv']) for u in push['ultimele']],
+                         [(id_, True, 0, ['...aaaaaa: HTTP 503'], None)])
+        self.assertEqual(push['ultimele'][0]['ts'], '2026-11-22T08:00:00Z')
         self.assertEqual(len(self.vedere()['fir']), 1, 'mesajul ramane in fir')
 
     def test_exceptie_in_transport_nu_da_5xx(self):
@@ -900,7 +926,8 @@ class Push(Baza):
         self.patch(fcm, 'trimite_date', mock.Mock(side_effect=RuntimeError('bug')))
         r = self.cu_push()
         self.assertEqual(r.status_code, 201)
-        self.assertEqual((r.get_json()['push']['trimise'], r.get_json()['push']['erori']), (0, ['eroare interna la trimitere']))
+        push = self.push_gata()
+        self.assertEqual((push['ultimele'][0]['trimise'], push['erori']), (0, ['eroare interna la trimitere']))
         self.assertEqual(len(self.vedere()['fir']), 1)
 
     def test_unregistered_scoate_tokenul_din_push_json(self):
@@ -908,25 +935,107 @@ class Push(Baza):
         self.token_push('alt-token-' + 'b' * 40)
         self.iesire = {'trimise': 1, 'erori': ['...aaaaaa: UNREGISTERED'], 'nregistrate': [TOKEN_FCM]}
         r = self.cu_push()
-        self.assertEqual((r.get_json()['push']['trimise'], r.get_json()['push']['incercat']), (1, True))
+        self.assertEqual((r.get_json()['push']['trimise'], r.get_json()['push']['incercat']), (2, True), '2 destinatari puse in coada')
+        push = self.push_gata()
+        self.assertEqual((push['ultimele'][0]['trimise'], push['erori']), (1, ['...aaaaaa: UNREGISTERED']))
         self.assertEqual([t['token'] for t in self.tokenuri()], ['alt-token-' + 'b' * 40])
 
     def test_tokenul_dispare_chiar_si_cand_toate_sunt_respinse(self):
         self.token_push()
         self.iesire = {'trimise': 0, 'erori': ['x'], 'nregistrate': [TOKEN_FCM]}
         self.cu_push()
+        self.push_gata()
         self.assertEqual(self.tokenuri(), [])
         self.assertEqual(self.cu_push().get_json()['push']['motiv'], 'fara_tokenuri')
 
     def test_push_nu_tine_blocarea_fisierelor(self):
         """Transportul ruleaza cu blocarea eliberata: o scriere din interiorul lui nu se blocheaza."""
         self.token_push()
+        coduri = []
 
         def trimite(tokeni, date, prioritate, **kw):
-            self.assertEqual(self.token_push('din-transport-' + 'c' * 40).status_code, 200)
+            coduri.append(self.token_push('din-transport-' + 'c' * 40).status_code)
             return self.iesire
         self.patch(fcm, 'trimite_date', trimite)
         self.assertEqual(self.cu_push().status_code, 201)
+        self.push_gata()
+        self.assertEqual(coduri, [200])
+
+    def test_cererea_nu_asteapta_transportul(self):
+        """v1.9: FCM pleaca din firul de fundal; POST-ul raspunde cat transportul e inca blocat."""
+        self.token_push()
+        pornit, elibereaza = threading.Event(), threading.Event()
+
+        def trimite(tokeni, date, prioritate, **kw):
+            pornit.set()
+            elibereaza.wait(10)
+            return self.iesire
+        self.patch(fcm, 'trimite_date', trimite)
+        inceput = time.monotonic()
+        r = self.cu_push()
+        self.assertEqual(r.status_code, 201)
+        self.assertLess(time.monotonic() - inceput, 2, 'raspunsul nu asteapta transportul')
+        self.assertTrue(pornit.wait(5), 'firul de fundal a pornit trimiterea')
+        self.assertFalse(elibereaza.is_set())
+        self.assertEqual(self.vedere()['push']['ultimele'], [], 'inca nimic confirmat')
+        elibereaza.set()
+        self.assertEqual(len(self.push_gata()['ultimele']), 1)
+
+    def test_firul_de_fundal_supravietuieste_unui_mesaj_care_ridica(self):
+        self.token_push()
+        self.patch(asistent, '_trimite_push', mock.Mock(side_effect=[RuntimeError('bug'), {
+            'incercat': True, 'trimise': 1, 'erori': [], 'motiv': None}]))
+        self.cu_push()
+        self.cu_push()
+        push = self.push_gata()
+        self.assertEqual([(u['trimise'], u['erori']) for u in push['ultimele']], [(1, [])], 'al doilea s-a trimis')
+
+    def test_coada_plina_refuza_mesajul_nou_cu_eroare_in_push(self):
+        self.token_push()
+        plina = queue.Queue(maxsize=1)
+        plina.put(({'id': 'm_000000'}, 'normal'))
+        self.patch(asistent, '_coada_push', plina)
+        self.patch(asistent, '_asigura_lucrator', lambda: None)
+        r = self.cu_push()
+        id_ = r.get_json()['id']
+        self.assertEqual(r.status_code, 201, 'mesajul e in fir chiar daca notificarea nu pleaca')
+        self.assertEqual(r.get_json()['push'], {'incercat': False, 'trimise': 0, 'erori': ['coada de push plina'], 'motiv': None})
+        self.assertEqual(self.date, [])
+        ultimul = self.vedere()['push']['ultimele'][-1]
+        self.assertEqual((ultimul['msg_id'], ultimul['erori']), (id_, ['coada de push plina']))
+        plina.get()
+        plina.task_done()
+
+    def test_vederea_push_pastreaza_ultimele_20_si_10_erori(self):
+        self.token_push()
+        self.iesire = {'trimise': 0, 'erori': ['eroare-a', 'eroare-b'], 'nregistrate': []}
+        for _ in range(12):
+            self.cu_push()
+            self.push_gata()
+        push = self.vedere()['push']
+        self.assertEqual(len(push['ultimele']), 12)
+        self.assertEqual(push['erori'], ['eroare-a', 'eroare-b'] * 5, 'cel mult 10, cele mai noi')
+        for _ in range(12):
+            self.cu_push()
+            self.push_gata()
+        self.assertEqual(len(self.vedere()['push']['ultimele']), 20)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.dir, 'push-rezultate.json')).st_mode), 0o600)
+
+    def test_rezultatele_ilizibile_se_ignora(self):
+        os.makedirs(self.dir, exist_ok=True)
+        bun = b'{"ultimele": [1, {"msg_id": 2}, {"msg_id": "m_1", "erori": [], "trimise": 1, "incercat": true}]}'
+        for continut, asteptat in ((b'nu e json', 0), (b'[]', 0), (b'{"ultimele": 5}', 0), (bun, 1)):
+            with open(os.path.join(self.dir, 'push-rezultate.json'), 'wb') as fh:
+                fh.write(continut)
+            self.assertEqual(len(self.vedere()['push']['ultimele']), asteptat, continut)
+
+    def test_lucratorul_e_un_fir_daemon_numit(self):
+        self.token_push()
+        self.cu_push()
+        self.push_gata()
+        fir = asistent._lucrator['fir']
+        self.assertTrue(fir.is_alive() and fir.daemon)
+        self.assertEqual(fir.name, 'asistent-push')
 
     @unittest_skip_openssl
     def test_cap_la_cap_cu_cheie_reala_si_retea_inlocuita(self):
@@ -954,8 +1063,10 @@ class Push(Baza):
         self.token_push('mort-' + 'b' * 40)
         self.assertTrue(self.vedere()['push']['configurat'])
         r = self.cu_push()
-        push = r.get_json()['push']
-        self.assertEqual((r.status_code, push['incercat'], push['trimise'], push['motiv']), (201, True, 1, None))
+        imediat = r.get_json()['push']
+        self.assertEqual((r.status_code, imediat['incercat'], imediat['trimise'], imediat['motiv']), (201, True, 2, 'in_coada'))
+        push = self.push_gata()
+        self.assertEqual((push['ultimele'][0]['incercat'], push['ultimele'][0]['trimise']), (True, 1))
         self.assertEqual(len(push['erori']), 1)
         self.assertIn('UNREGISTERED', push['erori'][0])
         self.assertEqual([t['token'] for t in self.tokenuri()], ['viu-' + 'a' * 40])
@@ -1701,6 +1812,7 @@ class MesajAsistentV11(Baza):
         with mock.patch.object(fcm, 'configurat', return_value=True), \
                 mock.patch.object(fcm, 'trimite_date', return_value={'trimise': 1, 'erori': [], 'nregistrate': []}) as t:
             r = self.scrie_asistent(tip='intrebare', optiuni=OPTIUNI, push={'prioritate': 'urgent'})
+            self.assertTrue(asistent.asteapta_push(5))                 # trimiterea e in firul de fundal (v1.9)
         self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
         self.assertEqual(t.call_args[0][1]['tip'], 'intrebare')
 
