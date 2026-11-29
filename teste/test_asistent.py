@@ -305,6 +305,7 @@ class Vedere(Baza):
     def test_fara_registru_totul_e_gol(self):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
+                             'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'],
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
                              'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False},
                              'masini': [{'id': i, 'nume': n, 'stare': 'offline', 'ultima': None, 'idle_min': None}
@@ -1530,6 +1531,74 @@ class RefTintaAlegere(Baza):
 
 
 # --------------------------------------------------------------------------- v1.1: mesajul asistentului
+
+class RefTaskProiectV16(Baza):
+    """v1.6: `ref.tip` primeste si `task` si `proiect` (asistentul din orice ecran Torqa)."""
+
+    def test_get_anunta_tipurile_de_ref(self):
+        tipuri = self.vedere()['ref_tipuri']
+        self.assertEqual(tipuri, ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'])
+        self.assertEqual(self.vedere(FULL)['ref_tipuri'], tipuri, 'la fel si cu tokenul de masina')
+
+    def test_task_si_proiect_se_stocheaza_si_se_intorc_cum_au_fost_trimise(self):
+        for tip, id_, sursa in (('task', 'torqa:task-42', 'torqa'), ('proiect', 'pif:proiect-7', 'pif')):
+            with self.subTest(tip=tip):
+                ref = {'tip': tip, 'id': id_, 'titlu': 'Titlu deschis', 'sursa': sursa, 'masina': None, 'mod': 'discuta'}
+                r = self.scrie_ion('Ce mai e de facut aici?', ref=ref)
+                self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+                self.assertEqual(self.randuri('fir.jsonl')[-1]['ref'], ref)
+                self.assertEqual(self.vedere()['fir'][-1]['ref'], ref)
+                self.assertEqual(self.noi()[-1]['ref'], ref)
+                self.acum += timedelta(minutes=2)
+
+    def test_ref_minim_de_task_primeste_valorile_implicite(self):
+        self.assertEqual(self.scrie_ion('x', ref={'tip': 'task', 'id': 't-1', 'titlu': 'T'}).status_code, 201)
+        self.assertEqual(self.noi()[0]['ref'], {'tip': 'task', 'id': 't-1', 'titlu': 'T', 'sursa': None,
+                                                'masina': None, 'mod': 'discuta'})
+
+    def test_mod_raspuns_refuzat_la_task_si_proiect(self):
+        for tip in ('task', 'proiect'):
+            with self.subTest(tip=tip):
+                r = self.scrie_ion('x', ref={'tip': tip, 'id': 'a', 'titlu': 'b', 'mod': 'raspuns'})
+                self.assertEqual(r.status_code, 400)
+                self.assertIn('corpul.ref.mod', r.get_json()['error'])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+
+    def test_tip_necunoscut_ramane_400(self):
+        for tip in ('altceva', 'Task', 'proiecte', 'lista', ''):
+            with self.subTest(tip=tip):
+                r = self.scrie_ion('x', ref={'tip': tip, 'id': 'a', 'titlu': 'b'})
+                self.assertEqual(r.status_code, 400)
+                self.assertIn('corpul.ref.tip', r.get_json()['error'])
+
+    def test_limitele_ref_raman_si_la_task(self):
+        ok = {'tip': 'task', 'id': 'i' * 160, 'titlu': 't' * 140, 'sursa': 's' * 40}
+        self.assertEqual(self.scrie_ion('x', ref=ok).status_code, 201)
+        for camp, valoare in (('id', 'i' * 161), ('titlu', 't' * 141), ('sursa', 's' * 41)):
+            with self.subTest(camp=camp):
+                r = self.scrie_ion('x', ref=dict(ok, **{camp: valoare}))
+                self.assertEqual(r.status_code, 400)
+                self.assertIn('corpul.ref.' + camp, r.get_json()['error'])
+
+    def test_fara_token_401(self):
+        r = self.client.post('/api/asistent/fir', json={'text': 'x', 'ref': {'tip': 'task', 'id': 'a', 'titlu': 'b'}})
+        self.assertEqual(r.status_code, 401)
+
+    def test_mesajul_asistentului_primeste_ref_task_si_proiect(self):
+        for tip in ('task', 'proiect'):
+            with self.subTest(tip=tip):
+                ref = {'tip': tip, 'id': 'x:1', 'titlu': 'T', 'sursa': 'torqa', 'masina': 'ionpc', 'mod': 'discuta'}
+                r = self.scrie_asistent(tip='rezultat', ref=ref)
+                self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+                self.assertEqual(self.vedere()['fir'][-1]['ref'], ref)
+                self.acum += timedelta(minutes=2)
+        r = self.scrie_asistent(tip='info', ref={'tip': 'proiect', 'id': 'a', 'titlu': 'b', 'mod': 'raspuns'})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('corpul.ref.mod', r.get_json()['error'])
+        r = self.scrie_asistent(tip='info', ref={'tip': 'nou', 'id': 'a', 'titlu': 'b'})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('corpul.ref.tip', r.get_json()['error'])
+
 
 class MesajAsistentV11(Baza):
 

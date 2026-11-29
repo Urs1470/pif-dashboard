@@ -40,13 +40,13 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 | PUT | `/api/asistent/fir/<id_>/live` | `put_live` | 1412 |
 | PUT | `/api/asistent/prezenta/<masina>` | `put_prezenta` | 1462 |
 | GET | `/api/asistent` | `get_asistent` | 1500 |
-| GET | `/api/asistent/fir/<id_>/detalii` | `get_detalii` | 1529 |
-| GET | `/api/asistent/fir/<id_>/live` | `get_live` | 1546 |
-| GET | `/api/asistent/fir/<id_>/live/flux` | `get_live_flux` | 1575 |
-| POST | `/api/asistent/actiune` | `post_actiune` | 1601 |
-| POST | `/api/asistent/fir` | `post_fir` | 1812 |
-| POST | `/api/asistent/push/token` | `post_token` | 1855 |
-| DELETE | `/api/asistent/push/token` | `sterge_token` | 1891 |
+| GET | `/api/asistent/fir/<id_>/detalii` | `get_detalii` | 1530 |
+| GET | `/api/asistent/fir/<id_>/live` | `get_live` | 1547 |
+| GET | `/api/asistent/fir/<id_>/live/flux` | `get_live_flux` | 1576 |
+| POST | `/api/asistent/actiune` | `post_actiune` | 1602 |
+| POST | `/api/asistent/fir` | `post_fir` | 1813 |
+| POST | `/api/asistent/push/token` | `post_token` | 1856 |
+| DELETE | `/api/asistent/push/token` | `sterge_token` | 1892 |
 
 ## blueprints/echipa.py (5 rute)
 

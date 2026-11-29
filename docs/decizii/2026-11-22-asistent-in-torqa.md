@@ -5,7 +5,7 @@ laptop-server), un fir de chat cu asistentul (mesajele lui Ion devin taskuri în
 vin înapoi în fir) și notificări push native prin FCM. pif-dashboard e doar **depozitul și poșta**: stochează
 registrul, acțiunile, firul și tokenurile și trimite push-ul. Nu rulează LLM și nu creează taskuri.
 Codul: `blueprints/asistent.py` (rutele), `blueprints/fcm.py` (transportul FCM, doar bibliotecă standard). v1.1 (aditiv: `ref`, `tinta`,
-`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”.
+`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”.
 
 Trei părți vorbesc prin pif-dashboard (fișiere ca `blueprints/sistem.py`, fără tabele, fără migrare):
 - **asistentul** de pe laptop-server (`tools/asistent/atentie.py` în Knowledge), cu tokenul de MAȘINĂ;
@@ -176,7 +176,7 @@ vechi ignoră câmpurile noi. O rută nouă (`PUT /api/asistent/prezenta/<masina
 Mașinile au id-uri fixe: `server` (Server), `pc-job` (PC job), `ionpc` (IONPC).
 
 **Mesajul lui Ion** (`POST /api/asistent/fir`), câmpuri noi opționale:
-- `ref`: `{"tip": "item|decizie|verificare|job|istoric", "id": "≤160", "titlu": "≤140", "sursa": "≤40", "masina": "server|pc-job|ionpc",
+- `ref`: `{"tip": "item|decizie|verificare|job|istoric" (din v1.6 și `task|proiect`), "id": "≤160", "titlu": "≤140", "sursa": "≤40", "masina": "server|pc-job|ionpc",
   "mod": "discuta|raspuns"}`. `tip`, `id`, `titlu` obligatorii; `sursa`, `masina` și `mod` pot lipsi **sau fi `null`** (`mod` lipsă/`null` = `discuta`): serverul
   întoarce ref-ul cu `sursa: null`, `masina: null` și `mod` pus, iar asistentul (pe răspuns, din `fir/noi`) și Torqa (din `GET`) îl retrimit
   neschimbat.
@@ -312,6 +312,28 @@ din 21:40, minutul 12: <pasul>”); rezultatul final rămâne mesaj nou `rezulta
 
 Fără schemă, fără migrare. Rollback: `git revert` al commitului v1.5; `actualizat` deja scris în `fir.jsonl` rămâne inofensiv (`_mesaj` nu-l mai întoarce),
 iar textele editate rămân cele din urmă.
+
+## v1.6 (2026-11-29, aditiv): asistentul din orice ecran Torqa, cu ce e deschis ca context
+
+Ion vrea să cheme asistentul din orice ecran al Torqa, iar mesajul să poarte ca referință taskul sau proiectul deschis. `ref.tip` primea până acum
+doar `item|decizie|verificare|job|istoric`; orice altă valoare dădea 400. Fără rută nouă, fără schemă, fără migrare.
+
+- **`ref.tip`** (`TIPURI_REF`, `blueprints/asistent.py`) primește `task` și `proiect`. Restul lui `ref` nu se schimbă: `id` ≤ 160, `titlu` ≤ 140, `sursa` ≤ 40
+  text liber (clientul trimite `pif` sau `torqa`), `masina`, `mod`. `mod: raspuns` rămâne doar la `tip: decizie` (400 `corpul.ref.mod` la `task` și `proiect`),
+  iar un tip necunoscut rămâne 400 `corpul.ref.tip`. Se stochează și se întoarce în `GET` și `fir/noi` cum a fost trimis (cu `sursa`/`masina` `null` și `mod` pus, ca în v1.1).
+- **Aceeași validare pentru mesajul asistentului:** `POST /api/asistent/fir` cu `cine: asistent` trece `ref` prin același `_ref`, deci primește aceleași tipuri
+  (asistentul își retrimite `ref`-ul din `fir/noi`, deci trebuie să-l primească și când e `task` sau `proiect`).
+- **`GET /api/asistent`** primește `ref_tipuri`: lista tipurilor de `ref` pe care le primește serverul, în ordinea din `TIPURI_REF`
+  (`["item","decizie","verificare","job","istoric","task","proiect"]`). Un server fără v1.6 nu are cheia; clientul care n-o găsește trimite doar tipurile din v1.1
+  (un `task` ar primi 400 acolo). Torqa decide deci pe răspunsul serverului, nu pe o versiune cusută în client.
+- **Compatibilitate:** un Torqa fără v1.6 ignoră `ref_tipuri` și nu trimite tipurile noi; un Torqa v1.6 pe un dashboard fără v1.6 nu găsește `ref_tipuri` și
+  rămâne la tipurile vechi. Un mesaj cu `ref.tip: task|proiect` deja scris rămâne citibil de un client vechi ca text, dar un client care îi retrimite `ref`-ul
+  pe un dashboard fără v1.6 primește 400; de aceea clientul nu trimite tipurile noi fără `ref_tipuri`.
+- **Asistentul** (Knowledge, `tools/asistent`): primește `ref` cu tipurile noi în `fir/noi`; ce face cu ele (de pildă să deschidă taskul din vault sau din Torqa)
+  e decizia lui, serverul doar le duce.
+
+Rollback: `git revert` al commitului v1.6; mesajele deja scrise cu `ref.tip: task|proiect` rămân în `fir.jsonl`, iar la citire nu se validează (`_mesaj` le întoarce
+cum sunt), deci nimic nu se strică; doar un client care le-ar retrimite ar primi 400.
 
 ## Ce nu intră
 

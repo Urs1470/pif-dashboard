@@ -136,7 +136,7 @@ MAX_TEXT_MESAJ, MAX_TITLU_MESAJ = 2000, 140               # v1.5: limitele textu
 MASINI = (('server', 'Server'), ('pc-job', 'PC job'), ('ionpc', 'IONPC'))   # ordinea din `masini`
 IDS_MASINI = tuple(m for m, _ in MASINI)
 TINTE = ('auto',) + IDS_MASINI
-TIPURI_REF = ('item', 'decizie', 'verificare', 'job', 'istoric')
+TIPURI_REF = ('item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect')   # v1.6: 'task' si 'proiect' (asistentul din orice ecran Torqa)
 MODURI_REF = ('discuta', 'raspuns')
 BUTOANE = ('claude', 'gata', 'amana', 'ignora', 'deschide')
 BUTOANE_ACTIUNE = ACTIUNI_ITEM                    # butoanele care sunt actiuni (`deschide` doar deschide)
@@ -1501,7 +1501,7 @@ def put_prezenta(masina):
 @login_required
 def get_asistent():
     """Vederea pentru pagina System: registrul (doar itemii activi), veghea, ultimele 100 de mesaje,
-    actiunile in asteptare, starea push-ului si `masini` (prezenta, v1.1). Sesiune sau orice Bearer valid
+    actiunile in asteptare, starea push-ului, `masini` (prezenta, v1.1) si `ref_tipuri` (v1.6: ce tipuri de `ref` primeste serverul). Sesiune sau orice Bearer valid
     (inclusiv dispozitivul). Fara registru urcat: `registru.generat = null`, `items = []`, `veghe = null`."""
     acum = _acum()
     cu_detalii = _ids_detalii()
@@ -1516,6 +1516,7 @@ def get_asistent():
         veghe = registru['veghe']
     return jsonify({
         'v': 1, 'acum': _z(acum),
+        'ref_tipuri': list(TIPURI_REF),
         'registru': vedere_registru,
         'veghe': veghe,
         'fir': [_mesaj(r, cu_detalii) for r in _citeste_fir()[-FIR_IN_VEDERE:]],
