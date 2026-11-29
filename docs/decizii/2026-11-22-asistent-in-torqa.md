@@ -358,6 +358,8 @@ Trei rute noi, două câmpuri pe mesajul asistentului, unul pe mesajul lui Ion; 
 - `GET /api/asistent/fir/<id>/oprire`: doar token de mașină sau sesiune, ca `fir/noi` (dispozitivul 403) → **200** `{"id", "oprire_ceruta": ts | null}`; 404 necunoscut, 409 mesajul nu e al lui Ion.
   Răspunde la fel și după `gata`/`eroare` (ce s-a scris rămâne). Asistentul îl interoghează cât lucrează la mesaj; limita generală de 60 de cereri pe minut pe IP se aplică (un poll la 2 s are loc).
 - `oprire_ceruta` apare pe fiecare mesaj din `GET /api/asistent` și din `fir/noi` (`null` când lipsește, și pe mesajele asistentului).
+- `PUT /api/asistent/fir/<id>/live` răspunde `{seq, oprire_ceruta}`: asistentul află de Stop din PUT-ul live pe care îl face oricum și
+  cheamă `GET …/oprire` doar când n-a pus nimic live de câteva secunde (o unealtă lungă), ca să nu treacă de limita de 60 de cereri pe minut.
 
 **3. Atașamente.**
 - `POST /api/asistent/atasamente`: sesiune (cu CSRF) sau orice Bearer valid; `multipart/form-data`, câmpul `fisier`. Numele fișierului trimis de client nu se folosește și nu se păstrează.

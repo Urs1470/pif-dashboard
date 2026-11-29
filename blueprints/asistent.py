@@ -1541,7 +1541,8 @@ def put_live(id_):
     sau sesiune; dispozitivul 403. 400 id invalid sau corp invalid (camp necunoscut, tip gresit), 404 mesajul nu e in fir
     sau nu e al lui Ion, 409 dupa `gata: true` (si la o retrimitere a PUT-ului final: clientul trateaza 409 ca „deja inchis”).
     O retrimitere inainte de `gata` e inofensiva: acelasi text cumulat, cu seq mai mare. Fiecare PUT sterge fisierele live
-    neatinse de 15 minute. Raspuns: {seq}."""
+    neatinse de 15 minute. Raspuns: {seq, oprire_ceruta} (v1.7: Stop-ul lui Ion pe mesaj, ca asistentul sa-l afle din PUT-ul pe
+    care il face oricum, fara un GET in plus la fiecare 1,5 s; null cand nu s-a cerut)."""
     if not _RE_MSG.fullmatch(id_):
         return _eroare(400, 'id de mesaj invalid')
     corp, eroare = _corp_json(MAX_CORP_DETALII)
@@ -1561,13 +1562,14 @@ def put_live(id_):
             if curent is not None and curent['gata']:
                 return _eroare(409, 'raspunsul live e inchis (gata)')
             seq = curent['seq'] + 1 if curent is not None else 1
+            oprire = rand.get('oprire_ceruta')
             acum = _acum()
             _scrie_atomic(_nume_live(id_), _json_bytes({'id': id_, 'text': text, 'unealta': unealta, 'gata': gata,
                                                          'seq': seq, 'la': _z(acum)}), acum)
     except OSError:
         logger.exception('Asistent: scrierea live a esuat pe disc')
         return _eroare(500, 'Eroare pe disc la salvarea textului live.')
-    return jsonify({'seq': seq})
+    return jsonify({'seq': seq, 'oprire_ceruta': oprire})
 
 
 def _idle_s(corp):

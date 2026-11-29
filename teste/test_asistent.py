@@ -3092,11 +3092,11 @@ class Live(Baza):
     def test_put_scrie_fisierul_cu_seq_crescator(self):
         id_ = self.mesaj_ion()
         self.assertEqual(self.pe_disc(), [], 'directorul se creeaza doar la nevoie')
-        self.assertEqual(self.pune_live(id_, 'Incep', unealta='stare').get_json(), {'seq': 1})
+        self.assertEqual(self.pune_live(id_, 'Incep', unealta='stare').get_json(), {'seq': 1, 'oprire_ceruta': None})
         self.assertEqual(json.loads(self.fisier('live/%s.json' % id_)),
                          {'id': id_, 'text': 'Incep', 'unealta': 'stare', 'gata': False, 'seq': 1, 'la': '2026-11-22T08:00:00Z'})
-        self.assertEqual(self.pune_live(id_, 'Incep si continui').get_json(), {'seq': 2})
-        self.assertEqual(self.pune_live(id_, 'Incep si continui', gata=True).get_json(), {'seq': 3})
+        self.assertEqual(self.pune_live(id_, 'Incep si continui').get_json(), {'seq': 2, 'oprire_ceruta': None})
+        self.assertEqual(self.pune_live(id_, 'Incep si continui', gata=True).get_json(), {'seq': 3, 'oprire_ceruta': None})
         scris = json.loads(self.fisier('live/%s.json' % id_))
         self.assertEqual((scris['seq'], scris['text'], scris['unealta'], scris['gata']), (3, 'Incep si continui', None, True))
         self.assertEqual(self.pe_disc(), [id_ + '.json'], 'niciun .tmp ramas')
@@ -3141,7 +3141,7 @@ class Live(Baza):
         self.assertEqual(r.status_code, 403)
         csrf = {'X-CSRF-Token': self.client.get_cookie('csrf_token').value}
         r = self.client.put('/api/asistent/fir/%s/live' % id_, json={'text': 'x', 'gata': False}, headers=csrf)
-        self.assertEqual((r.status_code, r.get_json()), (200, {'seq': 1}))
+        self.assertEqual((r.status_code, r.get_json()), (200, {'seq': 1, 'oprire_ceruta': None}))
 
     def test_put_pe_mesaj_inexistent_sau_al_asistentului_da_404(self):
         asistent_id = self.scrie_asistent().get_json()['id']
@@ -3208,7 +3208,7 @@ class Live(Baza):
         with mock.patch.object(asistent, '_scrie_atomic', side_effect=OSError('disc')):
             r = self.pune_live(id_, 'doi')
         self.assertEqual(r.status_code, 500)
-        self.assertEqual(self.pune_live(id_, 'doi').get_json(), {'seq': 2})
+        self.assertEqual(self.pune_live(id_, 'doi').get_json(), {'seq': 2, 'oprire_ceruta': None})
 
     def test_fisier_live_stricat_se_comporta_ca_lipsa(self):
         id_ = self.mesaj_ion()
@@ -3218,7 +3218,7 @@ class Live(Baza):
                 with open(os.path.join(self.dir, 'live', id_ + '.json'), 'wb') as fh:
                     fh.write(continut)
                 self.assertEqual(self.citeste(id_).status_code, 404)
-        self.assertEqual(self.pune_live(id_).get_json(), {'seq': 1})
+        self.assertEqual(self.pune_live(id_).get_json(), {'seq': 1, 'oprire_ceruta': None})
 
     # ----- matura
 
@@ -3249,7 +3249,7 @@ class Live(Baza):
         self.pune_ok(id_, 'Gata', gata=True)
         self.assertEqual(self.pune_live(id_).status_code, 409)
         self.acum = ACUM + timedelta(seconds=901)
-        self.assertEqual(self.pune_live(id_, 'din nou').get_json(), {'seq': 1})
+        self.assertEqual(self.pune_live(id_, 'din nou').get_json(), {'seq': 1, 'oprire_ceruta': None})
 
     def test_matura_care_nu_poate_sterge_nu_strica_put_ul(self):
         a, b = self.mesaj_ion(), self.mesaj_ion()
@@ -3629,6 +3629,13 @@ class OprireV17(Baza):
         m = self.mesaj(id_)
         self.assertEqual((m['oprire_ceruta'], m['stare']), ('2026-11-22T08:00:30Z', 'nou'), 'starea o schimba doar asistentul')
         self.assertEqual(self.noi()[0]['oprire_ceruta'], '2026-11-22T08:00:30Z')
+
+    def test_put_live_spune_asistentului_ca_s_a_cerut_oprirea(self):
+        id_ = self.ion()
+        put = lambda: self.client.put('/api/asistent/fir/%s/live' % id_, json={'text': 'Incep', 'gata': False}, headers=self.h(FULL))
+        self.assertEqual(put().get_json(), {'seq': 1, 'oprire_ceruta': None})
+        self.assertEqual(self.opreste(id_).status_code, 202)
+        self.assertEqual(put().get_json(), {'seq': 2, 'oprire_ceruta': '2026-11-22T08:00:00Z'})
 
     def test_cererea_pe_un_mesaj_preluat_da_202(self):
         id_ = self.ion()
