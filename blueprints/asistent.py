@@ -17,6 +17,7 @@
 #   actiuni.jsonl    actiunile lui Ion (asteapta -> consumat), atomic, max 500 de randuri
 #   fir.jsonl        mesajele firului, atomic, cu blocare, max 500
 #   push.json        tokenurile FCM, atomic, drepturi 600
+#   push-rezultate.json  rezultatul ultimelor 20 de trimiteri FCM (v1.9), atomic, drepturi 600
 #   prezenta.json    ultima raportare a fiecarei masini (v1.1), atomic
 #   asistent.lock    doar blocarea (fcntl): doi workeri nu rescriu deodata
 #   detalii/<id>.md  detaliile (Markdown) unui mesaj al asistentului, un fisier per mesaj (v1.2), atomic
@@ -64,6 +65,12 @@
 # mesajul obisnuit al lui Ion (POST /fir) = o cerere pe care Torq o da conducatorului. `conversatie` si `n` stau pe randul din fir.
 # `capabilitati` primeste `voce`. Fara schema.
 #
+# v1.9 (citire ieftina, un flux, push in fundal): fiecare rand din fir poarta `rev` (pus la scriere din amprenta continutului: `_stampileaza_rev`);
+# `GET /api/asistent?dupa=<rev>` da doar randurile schimbate, are `ETag` slab si 304 la `If-None-Match`, plus `fir_rev` si `fir_delta`;
+# `GET /api/asistent/evenimente` (SSE) trimite mesajele noi sau schimbate, textul live si schimbarile de registru/actiuni, reluabil cu
+# `Last-Event-ID`, mai multe fluxuri deodata dar doar sub un server cu fire (gunicorn `--worker-class gthread --threads 16`); push-ul FCM
+# pleaca dintr-un fir de fundal (`_pune_push_in_coada`), nu din cerere. `capabilitati`: `delta`, `evenimente`. Fara schema.
+#
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
 
@@ -78,6 +85,7 @@ import os
 import queue
 import re
 import secrets
+import signal
 import threading
 import time
 import urllib.parse
@@ -1037,6 +1045,32 @@ def _momente_atasamente(acum):
 
 # --------------------------------------------------------------------------- live (v1.3)
 
+_apagare = threading.Event()                      # v1.9: serverul se opreste (SIGTERM): fluxurile se inchid, clientii se reconecteaza la noul proces
+
+
+def _urmareste_oprirea(semnal=signal.SIGTERM):
+    """Lanteste un handler peste cel al serverului pentru `semnal`: pune `_apagare` si apoi cheama handlerul de dinainte. Un flux SSE
+    ar tine altfel un fir al workerului pana la `--graceful-timeout` (30 s implicit), deci fiecare restart (deploy) ar astepta atat
+    cat e un flux deschis. Doar cand exista deja un handler Python (gunicorn il pune inaintea importului aplicatiei, in procesul
+    workerului); fara el (teste, `flask run`) nu se schimba nimic. Doar din firul principal; altfel, sau pe o platforma fara semnalul,
+    nu face nimic (fluxurile se inchid atunci la plafonul lor de timp)."""
+    try:
+        anterior = signal.getsignal(semnal)
+        if not callable(anterior):
+            return False
+
+        def la_oprire(sig, cadru):
+            _apagare.set()
+            anterior(sig, cadru)
+        signal.signal(semnal, la_oprire)
+        return True
+    except (ValueError, OSError, AttributeError):
+        return False
+
+
+_urmareste_oprirea()
+
+
 def _somn(secunde):
     """Somnul fluxului SSE. Functie de modul, ca testele sa o inlocuiasca (impreuna cu `_monoton`) si sa nu astepte 60 s."""
     time.sleep(secunde)
@@ -1174,7 +1208,7 @@ def _flux_live_corp(id_, ultim):
     inceput = ultima = _monoton()                  # `ultima`: ultimul eveniment sau ping trimis
     aparut = logat = False
     yield 'retry: %d\n\n' % FLUX_RETRY_MS
-    while True:
+    while not _apagare.is_set():
         try:
             live = _citeste_live(id_)
         except OSError:                            # ex. Windows: cititorul se loveste de `os.replace`; ciclul urmator
@@ -1273,7 +1307,7 @@ def _flux_evenimente_corp(cursor):
     yield 'retry: %d\n\n' % FLUX_RETRY_MS
     while True:
         acum = _monoton()
-        if acum - inceput >= FLUX_EV_TOTAL_S:
+        if acum - inceput >= FLUX_EV_TOTAL_S or _apagare.is_set():
             return
         fereastra, citit = [], False
         try:

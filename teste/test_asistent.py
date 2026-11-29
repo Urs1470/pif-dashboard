@@ -65,6 +65,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import stat
 import queue
 import subprocess
@@ -5027,3 +5028,37 @@ class EvenimenteV19(Baza):
     def test_capabilitatea_evenimente_in_get(self):
         for token in (DEVICE, FULL):
             self.assertIn('evenimente', self.vedere(token)['capabilitati'])
+
+    # ----- oprirea serverului
+
+    @unittest.skipUnless(hasattr(signal, 'SIGUSR1'), 'fara SIGUSR1 pe aceasta platforma')
+    def test_oprirea_serverului_inchide_fluxurile_si_cheama_handlerul_de_dinainte(self):
+        """Gunicorn gthread asteapta `--graceful-timeout` (30 s) cat e un flux deschis: fiecare deploy ar sta atat.
+        `_urmareste_oprirea` lanteste un handler care pune `_apagare`; fluxurile se inchid la urmatorul pas."""
+        chemat = []
+        vechi = signal.signal(signal.SIGUSR1, lambda sig, cadru: chemat.append(sig))
+        self.addCleanup(signal.signal, signal.SIGUSR1, vechi)
+        self.addCleanup(asistent._apagare.clear)
+        self.assertTrue(asistent._urmareste_oprirea(signal.SIGUSR1))
+        g, vechi_flux = asistent._flux_evenimente(None, True), asistent._flux_live('m_000000', 0)
+        self.assertEqual(next(g), 'retry: 2000\n\n')
+        self.assertEqual(next(vechi_flux), 'retry: 2000\n\n')
+        signal.getsignal(signal.SIGUSR1)(signal.SIGUSR1, None)
+        self.assertEqual(chemat, [signal.SIGUSR1], 'handlerul de dinainte (cel al serverului) tot se cheama')
+        self.assertTrue(asistent._apagare.is_set())
+        self.assertEqual(list(g), [], 'fluxul nou se termina')
+        self.assertEqual(list(vechi_flux), [])
+        self.assertEqual(asistent._fluxuri_ev['n'], 0, 'locul s-a eliberat')
+
+    @unittest.skipUnless(hasattr(signal, 'SIGUSR1'), 'fara SIGUSR1 pe aceasta platforma')
+    def test_dupa_oprire_un_flux_nou_se_inchide_imediat(self):
+        self.addCleanup(asistent._apagare.clear)
+        asistent._apagare.set()
+        self.assertEqual(list(asistent._flux_evenimente(None, True))[1:], [], 'dupa `retry`, nimic: se termina')
+
+    @unittest.skipUnless(hasattr(signal, 'SIGUSR1'), 'fara SIGUSR1 pe aceasta platforma')
+    def test_fara_handler_python_nu_se_schimba_nimic(self):
+        vechi = signal.signal(signal.SIGUSR1, signal.SIG_DFL)
+        self.addCleanup(signal.signal, signal.SIGUSR1, vechi)
+        self.assertFalse(asistent._urmareste_oprirea(signal.SIGUSR1))
+        self.assertEqual(signal.getsignal(signal.SIGUSR1), signal.SIG_DFL)
