@@ -135,7 +135,7 @@ ONLINE_S = 180                                    # o masina e online daca a rap
 ACTIV_IDLE_S = 900                                # activ = online, `activ: true` si ultima intrare acum cel mult 900 s
 DATE_PUSH_OCTETI = 4000                           # `data` din mesajul FCM are 4096 de octeti pe tot; textul se taie sub asta
 
-SURSE_ITEM = ('torqa', 'mail', 'sistem', 'server', 'netdata', 'vault', 'backlog', 'finante', 'ci', 'claude', 'pagina')
+SURSE_ITEM = ('torqa', 'mail', 'sistem', 'server', 'netdata', 'vault', 'backlog', 'finante', 'ci', 'claude', 'pagina', 'erori')
 GRAVITATI = ('critic', 'urgent', 'azi', 'info')
 STARI_ITEM = ('nou', 'vazut', 'amanat', 'gata', 'ignorat', 'la_claude')
 STARI_ACTIVE = ('nou', 'vazut')

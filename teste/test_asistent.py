@@ -194,6 +194,10 @@ class Registru(Baza):
         self.assertEqual(stocat['generat'], '2026-11-22T07:35:00Z')
         self.assertEqual(stocat['items'][0]['link'], None, 'campurile optionale lipsa se completeaza cu null')
 
+    def test_sursa_erori_a_erorilor_din_torqa_e_acceptata(self):
+        r = self.pune(registru(item('erori:torqa', sursa='erori')))
+        self.assertEqual((r.status_code, r.get_json()), (200, {'ok': True, 'items': 1}))
+
     def test_registru_gol_de_itemi_e_valid(self):
         r = self.pune(registru(surse={}, veghe=None))
         self.assertEqual(r.get_json(), {'ok': True, 'items': 0})
