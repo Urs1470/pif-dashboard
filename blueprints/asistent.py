@@ -124,6 +124,10 @@ FLUX_PING_S = 15                                   # `: ping` cand nu s-a schimb
 FLUX_TOTAL_S = 60                                  # plafonul unui flux: gunicorn are 2 workeri sync, fluxul tine unul
 FLUX_FARA_FISIER_S = 20                            # fisierul nu apare in atatea secunde: `event: gol` si inchidere
 FLUX_RETRY_MS = 2000
+FLUX_EV_PAS_S = 0.5                                # v1.9: cat de des se uita fluxul de evenimente la fisiere (doar `stat`, fara citire)
+FLUX_EV_TOTAL_S = 300                              # v1.9: un flux de evenimente se inchide dupa 5 minute; browserul se reconecteaza cu Last-Event-ID
+FLUX_EV_REVERIFICA_S = 10                          # v1.9: firul se reciteste si fara schimbare de semnatura, la atatea secunde (plasa de siguranta)
+FLUXURI_EV_MAX = 8                                 # v1.9: fluxuri de evenimente deschise pe proces; gunicorn gthread are 16 de fire, restul raman cererilor
 F_FLUX_LOC = 'flux.lock'                           # sub `live/`: locul unicului flux deschis (vezi `_ia_locul_fluxului`)
 MAX_ITEMI = 300
 MAX_SURSE = 30
@@ -164,7 +168,7 @@ ATASAMENTE_PE_ORA = 20
 MAX_ATASAMENTE_MESAJ = 4
 EXTENSII_ATASAMENT = {'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf'}
 TIPURI_DECLARATE = frozenset(EXTENSII_ATASAMENT) | {'image/jpg', 'application/octet-stream', ''}   # ce poate spune clientul
-CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta')   # v1.7-v1.9: ce stie serverul; clientul se poarta dupa lista
+CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente')   # v1.7-v1.9: ce stie serverul; clientul se poarta dupa lista
 RANDURI_VOCE_PE_CERERE = 50                         # v1.8: transcrierea vocala
 RANDURI_VOCE_PE_ORA = 300
 MAX_TEXT_VOCE = 2000
@@ -1197,6 +1201,141 @@ def _flux_live_corp(id_, ultim):
         _somn(FLUX_PAS_S)
 
 
+# --------------------------------------------------------------------------- fluxul de evenimente (v1.9)
+#
+# `GET /api/asistent/evenimente` (SSE): un singur flux pentru tot asistentul, in locul pollingului. Spre deosebire de
+# `.../live/flux` (un singur flux pe tot serverul, ca sa ramana mereu un worker sync liber), aici sunt permise mai multe fluxuri
+# deodata, dar NUMAI sub un server cu fire (gunicorn `--worker-class gthread --threads 16`): un flux tine un fir al workerului,
+# nu workerul. Sub un worker sync (`wsgi.multithread` fals) fluxul nu se deschide: `event: ocupat` cu `motiv: fara_fire`, ca
+# la fluxul vechi, si clientul citeste prin polling. Plafon pe proces: FLUXURI_EV_MAX (8 din cele 16 de fire).
+
+def _semnatura(nume):
+    """(inode, marime, data modificarii in ns) a unui fisier al asistentului, sau None cand lipseste. Fiecare scriere inlocuieste
+    fisierul (`os.replace`), deci inode-ul sau data se schimba; `_flux_evenimente` mai reciteste firul si la FLUX_EV_REVERIFICA_S."""
+    try:
+        st = os.stat(_cale(nume))
+    except OSError:
+        return None
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def _eveniment(nume, date, id_=None):
+    """Un bloc SSE: `id:` (doar pentru mesajele din fir: `rev`), `event:`, `data:` pe un singur rand (JSON compact: un `\\n` din text
+    e scapat de `json.dumps`)."""
+    return '%sevent: %s\ndata: %s\n\n' % ('id: %d\n' % id_ if id_ is not None else '', nume,
+                                          json.dumps(date, ensure_ascii=False, separators=(',', ':')))
+
+
+_fluxuri_ev = {'n': 0}
+_bloc_fluxuri_ev = threading.Lock()
+
+
+def _ia_loc_ev():
+    with _bloc_fluxuri_ev:
+        if _fluxuri_ev['n'] >= FLUXURI_EV_MAX:
+            return False
+        _fluxuri_ev['n'] += 1
+        return True
+
+
+def _lasa_loc_ev():
+    with _bloc_fluxuri_ev:
+        _fluxuri_ev['n'] = max(0, _fluxuri_ev['n'] - 1)
+
+
+def _flux_evenimente(cursor, cu_fire):
+    """Fluxul de evenimente, cu locul luat in interiorul generatorului (un generator care nu porneste niciodata nu poate lasa
+    un loc luat). Locul se elibereaza cand generatorul se termina sau cand serverul il inchide (clientul a plecat: prima
+    scriere esuata). Fara fire sau fara loc: `retry` + `event: ocupat` si inchidere."""
+    if not cu_fire or not _ia_loc_ev():
+        yield 'retry: %d\n\n%s' % (FLUX_RETRY_MS, _eveniment('ocupat', {'motiv': 'fara_fire' if not cu_fire else 'prea_multe'}))
+        return
+    try:
+        yield from _flux_evenimente_corp(cursor)
+    finally:
+        _lasa_loc_ev()
+
+
+def _flux_evenimente_corp(cursor):
+    """Generatorul SSE al asistentului. `cursor` = `rev`-ul cel mai mare pe care clientul il are deja (`Last-Event-ID` sau `?dupa=`),
+    sau None (fara cursor: doar ce se schimba de acum incolo). La fiecare FLUX_EV_PAS_S:
+      - `event: mesaj` (cu `id: <rev>`, in ordinea rev): un mesaj din ultimele 100 al firului nou sau schimbat (mesaj nou, stare,
+        Stop, editare pe loc, raspuns la intrebare, are_detalii); data = mesajul ca in `GET /api/asistent` (upsert dupa `id`);
+      - `event: live` (fara `id`): textul partial al unui raspuns in lucru (`{id, text, unealta, gata, seq, la}`), cate unul la fiecare
+        `seq` nou; la conectare se trimite starea curenta a celor in lucru, nu a celor deja terminate (ele sunt in fir);
+      - `event: schimbat` `{ce: registru|actiuni}`: registrul sau actiunile in asteptare s-au schimbat: clientul reciteste `GET`.
+    Primul bloc dupa `retry` e `event: conectat` `{fir_rev}` (sau `event: resetare` daca cursorul clientului e din viitor: baza
+    restaurata; clientul reciteste tot). `: ping` la FLUX_PING_S fara nimic de spus. Se termina dupa FLUX_EV_TOTAL_S: browserul se
+    reconecteaza singur cu `Last-Event-ID`. Timpul vine din `_monoton`/`_somn` (inlocuibile in teste)."""
+    inceput = ultima = reverificat = _monoton()
+    sig_fir = sig_reg = sig_act = None
+    primul, live_vazut, live_deschis, deschise, logat = True, {}, set(), set(), False
+    yield 'retry: %d\n\n' % FLUX_RETRY_MS
+    while True:
+        acum = _monoton()
+        if acum - inceput >= FLUX_EV_TOTAL_S:
+            return
+        fereastra, citit = [], False
+        try:
+            sf = _semnatura(F_FIR)
+            if primul or sf != sig_fir or acum - reverificat >= FLUX_EV_REVERIFICA_S:
+                reverificat, sig_fir, citit = acum, sf, True
+                fir = _citeste_fir()
+                fereastra = fir[-FIR_IN_VEDERE:]
+                fir_rev = max((_rev(r) for r in fir), default=0)
+            sr, sa = _semnatura(F_REGISTRU), _semnatura(F_ACTIUNI)
+        except OSError:                              # ex. Windows: cititorul se loveste de `os.replace`; ciclul urmator
+            if not logat:
+                logat = True
+                logger.warning('Asistent: fluxul de evenimente nu poate citi firul', exc_info=True)
+            _somn(FLUX_EV_PAS_S)
+            continue
+        if primul:
+            if cursor is None or cursor > fir_rev:
+                yield _eveniment('resetare' if cursor is not None else 'conectat', {'fir_rev': fir_rev})
+                cursor = fir_rev
+            else:
+                yield _eveniment('conectat', {'fir_rev': fir_rev})
+            ultima = acum
+            sig_reg, sig_act = sr, sa
+        else:
+            for ce, nou, vechi in (('registru', sr, sig_reg), ('actiuni', sa, sig_act)):
+                if nou != vechi:
+                    yield _eveniment('schimbat', {'ce': ce})
+                    ultima = acum
+            sig_reg, sig_act = sr, sa
+        if citit:
+            noi = sorted((r for r in fereastra if _rev(r) > cursor), key=_rev)
+            if noi:
+                cu_detalii = _ids_detalii()
+                for r in noi:
+                    cursor = _rev(r)
+                    yield _eveniment('mesaj', _mesaj(r, cu_detalii), cursor)
+                ultima = acum
+            deschise = {r['id'] for r in fereastra if r.get('cine') == 'ion' and r.get('stare') in ('nou', 'preluat')}
+        for id_ in sorted(deschise | live_deschis):
+            try:
+                live = _citeste_live(id_)
+            except OSError:
+                continue
+            if live is None:
+                continue
+            vazut = live_vazut.get(id_)
+            if vazut is None and live['gata']:
+                live_vazut[id_] = live['seq']        # deja terminat cand ne-am conectat: raspunsul e in fir
+                continue
+            if vazut is None or live['seq'] > vazut:
+                live_vazut[id_] = live['seq']
+                (live_deschis.discard if live['gata'] else live_deschis.add)(id_)
+                yield _eveniment('live', live)
+                ultima = acum
+        primul = False
+        if acum - ultima >= FLUX_PING_S:
+            ultima = acum
+            yield ': ping\n\n'
+        _somn(FLUX_EV_PAS_S)
+
+
 # --------------------------------------------------------------------------- prezenta masinilor
 
 def _citeste_prezenta(strict=False):
@@ -1940,6 +2079,32 @@ def get_live_flux(id_):
     if live is not None and live['gata'] and live['seq'] <= ultim:
         return Response(status=204)
     raspuns = Response(stream_with_context(_flux_live(id_, ultim)), content_type='text/event-stream; charset=utf-8')
+    raspuns.headers['Cache-Control'] = 'no-cache'
+    raspuns.headers['X-Accel-Buffering'] = 'no'
+    return raspuns
+
+
+@asistent_bp.route('/api/asistent/evenimente', methods=['GET'])
+@login_required
+def get_evenimente():
+    """v1.9: fluxul SSE al intregului asistent (mesaje din fir noi sau schimbate, text live, registru/actiuni schimbate), cu
+    batai de inima si reluare. Sesiune sau orice Bearer valid (inclusiv dispozitivul). Cursorul: `Last-Event-ID` (il pune
+    browserul la reconectare) sau `?dupa=<rev>` (prima conectare, ca `EventSource` nu poate pune antete; intreg >= 0, altfel 400);
+    fara niciunul, doar ce se schimba de acum. Blocurile si regulile: `_flux_evenimente_corp`. Mai multe fluxuri deodata (cel mult
+    FLUXURI_EV_MAX pe worker), dar doar sub un server cu fire; altfel `event: ocupat` si clientul citeste prin polling.
+    Fluxul vechi `.../live/flux` ramane neschimbat."""
+    brut = request.args.get('dupa')
+    if brut is not None and not _RE_REV.fullmatch(brut):
+        return _eroare(400, 'dupa: intreg >= 0 (rev-ul cel mai mare vazut, din fir_rev)')
+    antet = request.headers.get('Last-Event-ID', '').strip()
+    if _RE_REV.fullmatch(antet):
+        cursor = int(antet)                            # reconectarea: ce a primit clientul pana acum
+    elif brut is not None:
+        cursor = int(brut)
+    else:
+        cursor = None
+    raspuns = Response(stream_with_context(_flux_evenimente(cursor, bool(request.environ.get('wsgi.multithread')))),
+                       content_type='text/event-stream; charset=utf-8')
     raspuns.headers['Cache-Control'] = 'no-cache'
     raspuns.headers['X-Accel-Buffering'] = 'no'
     return raspuns

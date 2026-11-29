@@ -340,7 +340,7 @@ class Vedere(Baza):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
                              'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'],
-                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta'],
+                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente'],
                              'fir_rev': 0, 'fir_delta': False,
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
                              'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False, 'ultimele': [], 'erori': []},
@@ -4162,7 +4162,7 @@ class CapabilitatiV17(Baza):
     def test_get_anunta_capabilitatile_si_pastreaza_ref_tipuri(self):
         for token in (DEVICE, FULL):
             v = self.vedere(token)
-            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta'])
+            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente'])
             self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'])
 
     def test_un_client_vechi_scrie_ca_inainte(self):
@@ -4705,3 +4705,325 @@ class CitireIeftinaV19(Baza):
         taiate = n + 1 - asistent.RANDURI_CU_AMPRENTA
         self.assertEqual([('_h' in r) for r in randuri[:taiate]], [False] * taiate)
         self.assertTrue(all('_h' in r for r in randuri[taiate:]))
+
+
+# --------------------------------------------------------------------------- v1.9: fluxul de evenimente
+
+class EvenimenteV19(Baza):
+    """`GET /api/asistent/evenimente` (SSE). Ceasul fluxului (`_monoton`, `_somn`) e inlocuit ca la `Live`: `self.t` avanseaza doar
+    cand fluxul „doarme”, iar `self.la(t, fn)` ruleaza `fn` cand ceasul trece de `t` (o scriere facuta de alt client in mijlocul
+    fluxului). Raspunsul testului e bufferat, deci fluxul trebuie sa se si termine: plafonul de timp e coborat la 20 s."""
+
+    def setUp(self):
+        super().setUp()
+        self.t = 0.0
+        self.programate = []
+        self.patch(asistent, '_monoton', lambda: self.t)
+        self.patch(asistent, '_somn', self.somn)
+        self.patch(asistent, 'FLUX_EV_TOTAL_S', 20)
+        self.masina = self.app_module.app.test_client()          # al doilea client: scrierile din mijlocul fluxului
+
+    def somn(self, secunde):
+        self.t += secunde
+        gata = [p for p in self.programate if p[0] <= self.t]
+        self.programate = [p for p in self.programate if p[0] > self.t]
+        for _, fn in gata:
+            fn()
+
+    def la(self, t, fn):
+        self.programate.append((t, fn))
+
+    def flux(self, query=None, token=DEVICE, ultim=None, fire=True):
+        antete = self.h(token)
+        if ultim is not None:
+            antete['Last-Event-ID'] = str(ultim)
+        return self.client.get('/api/asistent/evenimente', headers=antete, query_string=query,
+                               environ_overrides={'wsgi.multithread': fire})
+
+    @staticmethod
+    def blocuri(r):
+        return [b.split('\n') for b in r.get_data(as_text=True).split('\n\n') if b]
+
+    @staticmethod
+    def data(bloc):
+        return json.loads(next(l for l in bloc if l.startswith('data: '))[len('data: '):])
+
+    def tipuri(self, r):
+        """Numele evenimentelor, in ordine (fara `retry` si `: ping`)."""
+        return [next(l for l in b if l.startswith('event: '))[7:] for b in self.blocuri(r) if any(l.startswith('event: ') for l in b)]
+
+    def ion(self, text='mesaj', **camp):
+        r = self.scrie_ion(text, **camp)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        return r.get_json()['id']
+
+    def asistent(self, client=None, **camp):
+        r = (client or self.client).post('/api/asistent/fir', json=dict({'cine': 'asistent', 'tip': 'info', 'text': 'Salut'}, **camp),
+                                         headers=self.h(FULL))
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        return r.get_json()['id']
+
+    def fir_rev(self):
+        return self.vedere()['fir_rev']
+
+    def pune_live(self, id_, text='Salut', **camp):
+        return self.masina.put('/api/asistent/fir/%s/live' % id_, json=dict({'text': text, 'gata': False}, **camp), headers=self.h(FULL))
+
+    # ----- antete, conectare, cursor
+
+    def test_antete_retry_si_conectat_fara_cursor(self):
+        self.ion('vechi')
+        r = self.flux()
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers['Content-Type'], 'text/event-stream; charset=utf-8')
+        self.assertEqual(r.headers['Cache-Control'], 'no-cache')
+        self.assertEqual(r.headers['X-Accel-Buffering'], 'no')
+        blocuri = self.blocuri(r)
+        self.assertEqual(blocuri[0], ['retry: 2000'])
+        self.assertEqual(blocuri[1][0], 'event: conectat')
+        self.assertNotIn('id: ', r.get_data(as_text=True).split('event: conectat')[0], 'conectat nu are id')
+        self.assertEqual(self.data(blocuri[1]), {'fir_rev': self.fir_rev()})
+        self.assertEqual(self.tipuri(r), ['conectat'], 'nimic din ce era deja in fir')
+
+    def test_mesajul_nou_vine_cu_id_rev_si_forma_din_get(self):
+        self.ion('vechi')
+        self.la(1.0, lambda: self.asistent(client=self.masina, text='Nou', tip='raspuns'))
+        r = self.flux()
+        blocuri = self.blocuri(r)
+        mesaje = [b for b in blocuri if 'event: mesaj' in b]
+        self.assertEqual(len(mesaje), 1)
+        noul = self.vedere()['fir'][-1]
+        self.assertEqual(mesaje[0][0], 'id: %d' % noul['rev'])
+        self.assertEqual(self.data(mesaje[0]), noul)
+        self.assertEqual(self.data(mesaje[0])['text'], 'Nou')
+
+    def test_dupa_la_conectare_trimite_ce_a_ratat_clientul_in_ordinea_rev(self):
+        a = self.ion('a')
+        self.ion('b')
+        rev = self.fir_rev()
+        self.stare(a, 'preluat')                                   # a: rev nou, dupa b
+        c = self.asistent()
+        r = self.flux({'dupa': rev})
+        mesaje = [b_ for b_ in self.blocuri(r) if 'event: mesaj' in b_]
+        self.assertEqual([self.data(m)['id'] for m in mesaje], [a, c])
+        ids = [int(m[0][4:]) for m in mesaje]
+        self.assertEqual(ids, sorted(ids))
+        self.assertEqual(self.data(mesaje[0])['stare'], 'preluat')
+        self.assertEqual(self.data(mesaje[0])['rev'], ids[0])
+
+    def test_last_event_id_are_intaietate_fata_de_dupa(self):
+        a, b = self.ion('a'), self.ion('b')
+        rev_a = self.rev_al(a)
+        r = self.flux({'dupa': 0 + 1}, ultim=rev_a)
+        self.assertEqual([self.data(m)['id'] for m in self.blocuri(r) if 'event: mesaj' in m], [b])
+
+    def rev_al(self, id_):
+        return {m['id']: m['rev'] for m in self.vedere()['fir']}[id_]
+
+    def test_reluarea_cu_last_event_id_nu_repeta_nimic(self):
+        self.la(1.0, lambda: self.asistent(client=self.masina, text='unu'))
+        self.la(2.0, lambda: self.asistent(client=self.masina, text='doi'))
+        primul = self.blocuri(self.flux())
+        ids = [int(b[0][4:]) for b in primul if 'event: mesaj' in b]
+        self.assertEqual(len(ids), 2)
+        self.t, self.programate = 0.0, []
+        self.la(1.0, lambda: self.asistent(client=self.masina, text='trei'))
+        al_doilea = self.blocuri(self.flux(ultim=ids[0]))
+        self.assertEqual([self.data(b)['text'] for b in al_doilea if 'event: mesaj' in b], ['doi', 'trei'])
+
+    def test_cursor_din_viitor_da_resetare_si_continua_de_la_fir_rev(self):
+        self.ion('a')
+        rev = self.fir_rev()
+        self.la(1.0, lambda: self.asistent(client=self.masina, text='dupa'))
+        r = self.flux({'dupa': rev + 10 ** 6})
+        self.assertEqual(self.tipuri(r), ['resetare', 'mesaj'])
+        self.assertEqual(self.data(self.blocuri(r)[1]), {'fir_rev': rev})
+
+    def test_dupa_invalid_da_400_iar_last_event_id_prost_se_ignora(self):
+        for dupa in ('-1', 'x', '1.5', '', '9' * 16):
+            with self.subTest(dupa=dupa):
+                self.assertEqual(self.flux({'dupa': dupa}).status_code, 400)
+        self.ion('a')
+        for ultim in ('abc', '-5', '1.5'):
+            with self.subTest(ultim=ultim):
+                self.assertEqual(self.tipuri(self.flux(ultim=ultim)), ['conectat'], 'ca fara cursor')
+
+    # ----- ce se schimba in fir
+
+    def test_stare_stop_editare_si_raspuns_la_intrebare_ajung_ca_mesaj(self):
+        ion = self.ion('fa ceva')
+        lucreaza = self.asistent(tip='lucreaza', text='pas 1')
+        intrebare = self.asistent(tip='intrebare', text='care?', optiuni=[{'id': 'a', 'eticheta': 'A'}])
+        self.la(1.0, lambda: self.masina.post('/api/asistent/fir/%s/stare' % ion, json={'stare': 'preluat'}, headers=self.h(FULL)))
+        self.la(2.0, lambda: self.masina.post('/api/asistent/fir/%s/oprire' % ion, headers=self.h(DEVICE)))
+        self.la(3.0, lambda: self.masina.put('/api/asistent/fir/%s' % lucreaza, json={'text': 'pas 2'}, headers=self.h(FULL)))
+        self.la(4.0, lambda: self.masina.post('/api/asistent/fir', json={'text': 'A', 'raspuns_la': intrebare, 'alegere': 'a'},
+                                              headers=self.h(DEVICE)))
+        r = self.flux()
+        mesaje = [self.data(b) for b in self.blocuri(r) if 'event: mesaj' in b]
+        self.assertEqual([(m['id'], m.get('stare'), bool(m['oprire_ceruta']), m['text']) for m in mesaje[:3]],
+                         [(ion, 'preluat', False, 'fa ceva'), (ion, 'preluat', True, 'fa ceva'), (lucreaza, None, False, 'pas 2')])
+        ultimele = {m['id']: m for m in mesaje}
+        self.assertEqual(ultimele[intrebare]['raspuns']['optiune'], 'a', 'intrebarea primeste raspunsul')
+        self.assertEqual(len(mesaje), 5, [m['id'] for m in mesaje])
+        ids = [m['rev'] for m in mesaje]
+        self.assertEqual(ids, sorted(ids))
+
+    def test_un_rand_din_afara_celor_100_nu_se_trimite(self):
+        vechi = self.ion('vechi')
+        for i in range(105):
+            self.asistent(text='m%d' % i)
+        self.la(1.0, lambda: self.masina.post('/api/asistent/fir/%s/stare' % vechi, json={'stare': 'preluat'}, headers=self.h(FULL)))
+        self.assertEqual(self.tipuri(self.flux()), ['conectat'])
+
+    def test_plasa_de_siguranta_reciteste_firul_fara_schimbare_de_semnatura(self):
+        self.patch(asistent, '_semnatura', lambda nume: (1, 1, 1))
+        self.la(2.0, lambda: self.asistent(client=self.masina, text='ascuns'))
+        r = self.flux()
+        self.assertEqual(self.tipuri(r), ['conectat', 'mesaj'])
+        mesaj_la = [b for b in self.blocuri(r) if 'event: mesaj' in b]
+        self.assertEqual(self.data(mesaj_la[0])['text'], 'ascuns')
+
+    # ----- live
+
+    def test_live_cat_se_scrie_si_se_opreste_la_gata(self):
+        ion = self.ion('intreaba')
+        self.la(1.0, lambda: self.pune_live(ion, 'Incep', unealta='stare'))
+        self.la(2.0, lambda: self.pune_live(ion, 'Incep si continui'))
+        self.la(3.0, lambda: self.pune_live(ion, 'Incep si continui pana la capat', gata=True))
+        self.la(4.0, lambda: self.pune_live(ion, 'ignorat'))               # dupa gata: 409, fisierul ramane
+        r = self.flux()
+        live = [b for b in self.blocuri(r) if 'event: live' in b]
+        self.assertEqual([self.data(b)['seq'] for b in live], [1, 2, 3])
+        self.assertEqual([self.data(b)['gata'] for b in live], [False, False, True])
+        self.assertTrue(all(not b[0].startswith('id: ') for b in live), 'live nu are id: nu strica Last-Event-ID')
+        self.assertEqual(self.data(live[0]), {'id': ion, 'text': 'Incep', 'unealta': 'stare', 'gata': False, 'seq': 1,
+                                              'la': '2026-11-22T08:00:00Z'})
+
+    def test_la_conectare_live_in_lucru_se_trimite_iar_cel_terminat_nu(self):
+        in_lucru, terminat = self.ion('a'), self.ion('b')
+        self.assertEqual(self.pune_live(in_lucru, 'pe jumatate').status_code, 200)
+        self.assertEqual(self.pune_live(terminat, 'gata de mult', gata=True).status_code, 200)
+        r = self.flux({'dupa': self.fir_rev()})
+        live = [self.data(b) for b in self.blocuri(r) if 'event: live' in b]
+        self.assertEqual([(l['id'], l['text']) for l in live], [(in_lucru, 'pe jumatate')])
+
+    def test_live_al_unui_mesaj_care_a_trecut_pe_gata_in_fir_ajunge_totusi(self):
+        ion = self.ion('a')
+        self.assertEqual(self.pune_live(ion, 'scriu').status_code, 200)
+        self.la(1.0, lambda: (self.pune_live(ion, 'scriu tot', gata=True),
+                              self.masina.post('/api/asistent/fir/%s/stare' % ion, json={'stare': 'gata'}, headers=self.h(FULL))))
+        r = self.flux({'dupa': self.fir_rev()})
+        self.assertEqual([self.data(b)['seq'] for b in self.blocuri(r) if 'event: live' in b], [1, 2])
+        self.assertEqual([self.data(b)['stare'] for b in self.blocuri(r) if 'event: mesaj' in b], ['gata'])
+
+    # ----- registru, actiuni
+
+    def test_registrul_si_actiunile_schimbate_dau_schimbat(self):
+        self.la(1.0, lambda: self.masina.put('/api/asistent/registru', json=registru(item()), headers=self.h(FULL)))
+        self.la(2.0, lambda: self.masina.post('/api/asistent/actiune', json={'item_id': 'torqa:task-9', 'actiune': 'gata'},
+                                              headers=self.h(DEVICE)))
+        r = self.flux()
+        self.assertEqual([self.data(b) for b in self.blocuri(r) if 'event: schimbat' in b], [{'ce': 'registru'}, {'ce': 'actiuni'}])
+
+    def test_registrul_deja_existent_nu_da_schimbat_la_conectare(self):
+        self.pune_ok(item())
+        self.assertEqual(self.tipuri(self.flux()), ['conectat'])
+
+    # ----- ping, durata
+
+    def test_ping_la_15_s_fara_nimic_si_inchidere_la_plafon(self):
+        r = self.flux()
+        text = r.get_data(as_text=True)
+        self.assertEqual(text.count(': ping\n\n'), 1, text)
+        self.assertGreaterEqual(self.t, 20.0)
+        self.assertLess(self.t, 21.0)
+
+    def test_evenimentul_amana_pingul(self):
+        self.la(10.0, lambda: self.asistent(client=self.masina))
+        text = self.flux().get_data(as_text=True)
+        self.assertEqual(text.count(': ping\n\n'), 0, 'un eveniment la 10 s: urmatorul ping la 25 s, dupa plafon')
+
+    # ----- mai multe fluxuri, fire, loc
+
+    def test_mai_multe_fluxuri_deodata_sunt_permise(self):
+        generatoare = [asistent._flux_evenimente(None, True) for _ in range(3)]
+        try:
+            for g in generatoare:
+                self.assertEqual(next(g), 'retry: 2000\n\n')
+            self.assertEqual(asistent._fluxuri_ev['n'], 3)
+            for g in generatoare:
+                self.assertTrue(next(g).startswith('event: conectat'))
+        finally:
+            for g in generatoare:
+                g.close()
+        self.assertEqual(asistent._fluxuri_ev['n'], 0, 'locurile s-au eliberat la inchidere')
+
+    def test_peste_plafonul_pe_proces_primeste_ocupat_prea_multe(self):
+        self.patch(asistent, 'FLUXURI_EV_MAX', 2)
+        deschise = [asistent._flux_evenimente(None, True) for _ in range(2)]
+        for g in deschise:
+            next(g)
+        try:
+            r = self.flux()
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(self.blocuri(r), [['retry: 2000'], ['event: ocupat', 'data: {"motiv":"prea_multe"}']])
+            deschise[0].close()
+            self.assertEqual(self.tipuri(self.flux())[0], 'conectat', 'un loc eliberat se poate lua din nou')
+        finally:
+            for g in deschise:
+                g.close()
+        self.assertEqual(asistent._fluxuri_ev['n'], 0)
+
+    def test_fara_fire_sub_un_worker_sync_fluxul_nu_se_deschide(self):
+        r = self.flux(fire=False)
+        self.assertEqual(self.blocuri(r), [['retry: 2000'], ['event: ocupat', 'data: {"motiv":"fara_fire"}']])
+        self.assertEqual(asistent._fluxuri_ev['n'], 0)
+        self.assertEqual(self.t, 0.0, 'nu doarme')
+
+    def test_fluxul_abandonat_de_client_elibereaza_locul(self):
+        g = asistent._flux_evenimente(None, True)
+        next(g)
+        next(g)
+        self.assertEqual(asistent._fluxuri_ev['n'], 1)
+        g.close()
+        self.assertEqual(asistent._fluxuri_ev['n'], 0)
+
+    def test_un_generator_care_nu_a_pornit_nu_tine_loc(self):
+        g = asistent._flux_evenimente(None, True)
+        self.assertEqual(asistent._fluxuri_ev['n'], 0)
+        g.close()
+        self.assertEqual(asistent._fluxuri_ev['n'], 0)
+
+    def test_fluxul_vechi_si_cel_nou_nu_isi_iau_locul(self):
+        id_ = self.ion('a')
+        self.pune_live(id_, 'x', gata=True)
+        loc = asistent._ia_locul_fluxului()                        # fluxul vechi, deschis in alt worker
+        try:
+            self.assertEqual(self.tipuri(self.flux())[0], 'conectat')
+        finally:
+            asistent._lasa_locul_fluxului(loc)
+        g = asistent._flux_evenimente(None, True)
+        next(g)
+        try:
+            r = self.client.get('/api/asistent/fir/%s/live/flux' % id_, headers=dict(self.h(DEVICE), **{'Last-Event-ID': '0'}))
+            self.assertEqual(r.status_code, 200)
+            self.assertIn('event: live', r.get_data(as_text=True), 'fluxul vechi merge cat ruleaza unul nou')
+        finally:
+            g.close()
+
+    # ----- acces
+
+    def test_acces_sesiune_dispozitiv_masina_si_401_fara_token(self):
+        self.assertEqual(self.flux(token=None).status_code, 401)
+        self.assertEqual(self.flux(token='gresit').status_code, 401)
+        for token in (DEVICE, FULL):
+            self.assertEqual(self.tipuri(self.flux(token=token))[0], 'conectat', token)
+        self.login()
+        r = self.client.get('/api/asistent/evenimente', environ_overrides={'wsgi.multithread': True})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.tipuri(r)[0], 'conectat')
+
+    def test_capabilitatea_evenimente_in_get(self):
+        for token in (DEVICE, FULL):
+            self.assertIn('evenimente', self.vedere(token)['capabilitati'])
