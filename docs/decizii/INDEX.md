@@ -14,6 +14,10 @@ Unde aceeași decizie a fost scrisă de două ori (o dată în `CLAUDE.md`, o da
 din `CLAUDE.md`; un fișier de aici poate descrie o stare depășită (multe chiar o fac — vezi
 toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
+## 2026-11-29
+
+- [2026-11-29 CORS ingust pentru fluxul de evenimente](2026-11-29-cors-evenimente.md) — aplicatia Android citeste `GET /api/asistent/evenimente` cu `fetch`-ul WebView-ului, de pe originea `https://localhost`: `cors.py` raspunde CORS doar pe calea asta, doar pentru `https://localhost` si `capacitor://localhost` (potrivire exacta, `Vary: Origin`, fara `Allow-Credentials`, `ETag` expus), preflight 204 fara autentificare si inaintea limitei de cereri, antetele si pe 401/429; restul API-ului neschimbat (citirea ieftina trece prin CapacitorHttp, fara CORS). Lista de verificat dupa deploy prin tunel.
+
 ## 2026-11-28
 
 - [2026-11-28 Erorile Torqa pe server: `/api/torqa/erori` v1](2026-11-28-erori-torqa.md) — erorile necapturate din Torqa (web, Android) se raporteaza deduplicate pe amprenta (calculata pe client) si stau intr-un fisier `uploads/torqa-erori/erori.json` (fara tabela, fara migrare, cel mult 500); `POST` (si cu tokenul de dispozitiv, doar scriere) numara, `GET` si `POST /<fp>/stare` doar cu tokenul de masina (`utils.DEVICE_TOKEN_WRITE_ONLY`); stari `nou` -> `in_reparat` (cu `job`, `job_la`) -> `inchis`; fara continut al lui Ion: mesaj <= 300, corp <= 4 KiB, camp in plus = 400; limite pe token (30 raportari/ora, 10 amprente noi/zi, peste = 429); o amprenta `inchis` care reapare intr-o versiune noua revine `nou`. Jobul din Knowledge pune cel mult 2 lucrari pe zi.
