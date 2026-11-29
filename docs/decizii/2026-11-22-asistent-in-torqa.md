@@ -5,7 +5,7 @@ laptop-server), un fir de chat cu asistentul (mesajele lui Ion devin taskuri în
 vin înapoi în fir) și notificări push native prin FCM. pif-dashboard e doar **depozitul și poșta**: stochează
 registrul, acțiunile, firul și tokenurile și trimite push-ul. Nu rulează LLM și nu creează taskuri.
 Codul: `blueprints/asistent.py` (rutele), `blueprints/fcm.py` (transportul FCM, doar bibliotecă standard). v1.1 (aditiv: `ref`, `tinta`,
-`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”. v1.7 (aditiv: `pasi` și `durata_s` pe răspuns, butonul Stop, poze și PDF atașate la mesaj, `capabilitati` în `GET`): secțiunea „v1.7”. v1.8 (aditiv: conversația vocală cu Torq intră în același fir, `POST /api/asistent/fir/voce`, `sursa: voce`): secțiunea „v1.8”. v1.9 (aditiv, cu o schimbare de sens la `push`: `rev`, `?dupa=` și `ETag` pe `GET /api/asistent`, fluxul `GET /api/asistent/evenimente`, push-ul trimis din fundal): secțiunea „v1.9”. v1.10 (aditiv: `carduri` pe mesajul `brief`, `POST /api/asistent/fir/<id>/carduri/<card_id>` cu „da” / „nu”, `card` pe răspunsul lui Ion): secțiunea „v1.10”.
+`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”. v1.7 (aditiv: `pasi` și `durata_s` pe răspuns, butonul Stop, poze și PDF atașate la mesaj, `capabilitati` în `GET`): secțiunea „v1.7”. v1.8 (aditiv: conversația vocală cu Torq intră în același fir, `POST /api/asistent/fir/voce`, `sursa: voce`): secțiunea „v1.8”. v1.9 (aditiv, cu o schimbare de sens la `push`: `rev`, `?dupa=` și `ETag` pe `GET /api/asistent`, fluxul `GET /api/asistent/evenimente`, push-ul trimis din fundal): secțiunea „v1.9”. v1.10 (aditiv: `carduri` pe mesajul `brief`, `POST /api/asistent/fir/<id>/carduri/<card_id>` cu „da” / „nu”, `card` pe răspunsul lui Ion): secțiunea „v1.10”. v1.11 (aditiv: `resurse` în prezența mașinilor, cât de ocupat e fiecare PC, pentru plasarea lucrărilor cozii): secțiunea „v1.11”.
 
 Trei părți vorbesc prin pif-dashboard (fișiere ca `blueprints/sistem.py`, fără tabele, fără migrare):
 - **asistentul** de pe laptop-server (`tools/asistent/atentie.py` în Knowledge), cu tokenul de MAȘINĂ;
@@ -554,6 +554,33 @@ două butoane „Da” / „Nu” (la „Nu”, un câmp opțional „De ce?” 
 
 **Compatibilitate.** Un Torqa fără v1.10 ignoră `carduri` și `card` și arată `text`-ul briefului (aceleași puncte, ca înainte). Un dashboard fără v1.10 respinge `carduri` cu 400 (câmp necunoscut): `atentie.py` repetă imediat
 postarea fără carduri (`CAMPURI_OPTIONALE_FIR`), deci brieful tot ajunge. Rollback: `git revert`; rândurile cu `carduri` și `card` rămân în `fir.jsonl` (câmpuri pe care un dashboard fără v1.10 le ignoră).
+
+## v1.11 (2026-11-30, aditiv): resursele mașinii în prezență
+
+Ion, 2026-11-29, noaptea: „o ierarhizare pentru unde să se facă joburile în funcție de resursele PC-ului … IONPC > job PC > server PC … automat să aleagă și să se
+comute dacă trebuie, să urmărească și să intervină dacă trebuie” (`Knowledge/references/decizii/2026-11-29-torq-asistent-central.md` § „Unde rulează lucrările”). Coada
+(`tools/coada_plasare.py`, Knowledge) are nevoie să știe cât de ocupată e fiecare mașină, nu doar dacă e pornită: prezența poartă acum și resursele ei.
+
+- **`resurse` în `PUT /api/asistent/prezenta/<masina>`** (opțional, ca `claude` din v1.3; token de mașină sau sesiune, dispozitivul primește 403). Obiect cu grupurile de mai jos, **fiecare
+  opțional sau `null`** (mașina care nu poate măsura un grup îl omite); un grup prezent are toate câmpurile lui:
+  - `cpu` `{nuclee: 1–4096, utilizare_pct: întreg 0–100, incarcare_1m: număr ≥ 0 | null | lipsă}`: `utilizare_pct` = procentul de timp ocupat într-un eșantion de ~0,5 s,
+    `incarcare_1m` = load average pe un minut (doar Linux);
+  - `ram` `{total_mb, disponibil_mb}` (`disponibil_mb` ≤ `total_mb`; `MemAvailable` pe Linux, memoria fizică disponibilă pe Windows);
+  - `swap` `{total_mb, folosit_mb}` (doar Linux; pe Windows lipsește: fișierul de paginare nu e un swap);
+  - `grele` `{ocupate, total, emulator: bool}`: sloturile de lucrări grele ale IONPC (`~/Work/torqa-wt/heavy.sh`), cele ținute acum din total (1 cât rulează emulatorul);
+  - `coada` `{ruleaza: 0–1000}`: lucrările cozii care rulează acum pe mașină;
+  - `limita` `{atinsa: bool, pana_la: moment ISO cu fus | null}`: Claude a lovit limita de utilizare (textul din ultima sesiune, „You've hit your session limit · resets …”), până la resetare.
+  Valorile în MB sunt întregi ≤ 16 777 216. Câmp necunoscut, tip greșit, valoare în afara intervalului sau un `disponibil_mb` mai mare decât `total_mb` → 400 cu calea (`corpul.resurse.ram.disponibil_mb`),
+  iar starea veche rămâne. `resurse: null` sau lipsă = nimic nou; o raportare fără `resurse` șterge resursele de la raportarea dinainte (fiecare raportare înlocuiește rândul mașinii).
+- **În `GET /api/asistent`**, `masini[]` primește `resurse` (aceeași formă, doar grupurile raportate, `incarcare_1m` mereu prezent la `cpu`) **numai cât mașina e online**: la una offline
+  cheia lipsește, fiindcă valoarea veche ar minti (rămâne stocată în `prezenta.json`). La o mașină care n-a raportat niciodată resurse (client vechi) cheia lipsește, deci un Torqa sau un
+  asistent fără v1.11 nu vede nicio schimbare. `capabilitati` primește **`resurse`**.
+- **Cine le citește:** `coada.py` (`coada_plasare.alege`) pune o lucrare fără mașină fixă pe prima mașină liberă în ordinea IONPC, PC-ul de job, server; pragurile sunt în `tools/coada.json` § `plasare`.
+  Mesajul de stare din Torq spune unde și de ce.
+
+**Compatibilitate.** Un dashboard fără v1.11 respinge `resurse` cu 400 (câmp necunoscut): `tools/asistent/prezenta.py` (PC-uri) și `atentie.pune_prezenta` (server) repetă PUT-ul fără el, deci
+prezența nu cade. Un client fără `resurse` pe un dashboard cu v1.11 merge ca înainte; coada tratează o mașină fără resurse ca „pornită și logată, fără date” (liberă, cu mențiunea în motiv).
+Rollback: `git revert`; `resurse` rămâne în `prezenta.json` (câmp pe care un dashboard fără v1.11 îl ignoră la citire). Fără schemă, fără migrare.
 
 ## Ce nu intră
 
