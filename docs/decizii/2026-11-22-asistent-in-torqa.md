@@ -5,7 +5,7 @@ laptop-server), un fir de chat cu asistentul (mesajele lui Ion devin taskuri în
 vin înapoi în fir) și notificări push native prin FCM. pif-dashboard e doar **depozitul și poșta**: stochează
 registrul, acțiunile, firul și tokenurile și trimite push-ul. Nu rulează LLM și nu creează taskuri.
 Codul: `blueprints/asistent.py` (rutele), `blueprints/fcm.py` (transportul FCM, doar bibliotecă standard). v1.1 (aditiv: `ref`, `tinta`,
-`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”. v1.7 (aditiv: `pasi` și `durata_s` pe răspuns, butonul Stop, poze și PDF atașate la mesaj, `capabilitati` în `GET`): secțiunea „v1.7”.
+`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”. v1.7 (aditiv: `pasi` și `durata_s` pe răspuns, butonul Stop, poze și PDF atașate la mesaj, `capabilitati` în `GET`): secțiunea „v1.7”. v1.8 (aditiv: conversația vocală cu Torq intră în același fir, `POST /api/asistent/fir/voce`, `sursa: voce`): secțiunea „v1.8”.
 
 Trei părți vorbesc prin pif-dashboard (fișiere ca `blueprints/sistem.py`, fără tabele, fără migrare):
 - **asistentul** de pe laptop-server (`tools/asistent/atentie.py` în Knowledge), cu tokenul de MAȘINĂ;
@@ -394,6 +394,49 @@ ar primi 400, deci asistentul trimite câmpurile doar când `capabilitati` le co
 
 Rollback: `git revert` al commitului v1.7. Rândurile deja scrise cu `pasi`, `durata_s`, `oprire_ceruta` sau `atasamente` rămân în `fir.jsonl` și nu se validează la citire (un dashboard fără v1.7 nu le întoarce);
 fișierele din `atasamente/` rămân pe disc și se pot șterge cu directorul. Fără schemă, fără migrare.
+
+## v1.8 (2026-11-29, aditiv): conversația vocală intră în același fir
+
+Ion vorbește cu asistentul în două feluri: cu vocea (Torq, un agent ElevenLabs care rulează în aplicația Torqa) și în chat (firul `/api/asistent/fir`,
+la care răspunde conducătorul de pe laptop-server). Până acum erau două conversații separate: ce spunea în mașină nu apărea în chat, iar conducătorul
+nu știa de el. v1.8 pune transcrierea vocală în același fir, ca Ion să o vadă în chat și conducătorul să o poată citi. Când Torq dă o treabă
+conducătorului, e mesajul obișnuit al lui Ion cu `sursa: voce`. O rută nouă, un câmp de `sursa`, două câmpuri pe mesaj; fără schemă, fără migrare
+(firul rămâne `fir.jsonl`). Torqa și conducătorul (`tools/asistent` din Knowledge) se scriu în paralel pe contractul de mai jos.
+
+- **`sursa: "voce"` pe mesajul obișnuit al lui Ion** (`POST /api/asistent/fir`, `SURSE_MESAJ` = `scris|dictat|voce`): o cerere pe care Torq o dă conducătorului.
+  Nimic altceva nu se schimbă: stare `nou`, o preia conducătorul, intră în cele 30 de mesaje pe oră.
+- **`POST /api/asistent/fir/voce`**: sesiune (cu CSRF) sau orice Bearer valid (dispozitiv, mașină), ca mesajul lui Ion; fără autentificare 401. Corp strict
+  (`{"conversatie": "…", "randuri": [{"n": 0, "cine": "ion", "text": "…"}]}`; câmp necunoscut → 400 cu calea, ca `corpul.randuri[1].n`):
+  - `conversatie`: 1–80 de caractere din `A-Za-z0-9_-`; `randuri`: 1–50; `n`: întreg 0–10^9 (bool, text sau zecimal → 400); `cine`: `ion` sau `torq`;
+    `text`: 1–2000 de caractere, nevid după strip, fără caractere de control (`\n`, `\t`, `\r` trec, ca la mesajul lui Ion), fără surogate singure.
+    Un `n` repetat în aceeași cerere → 400 (două texte pe aceeași cheie nu se pot împăca fără să se piardă unul). Corp peste 2 MiB → 413
+    (50 × 2000 de caractere pot fi 1,2 MB cu emoji scăpate). Un rând invalid respinge toată cererea: nu se scrie nimic.
+  - `cine: ion` → mesaj `{cine: "ion", tip: "mesaj", sursa: "voce", stare: "gata", via: <din token: sesiune|dispozitiv|masina>, conversatie, n}`. Stare `gata`
+    pentru că Torq a răspuns deja: `GET /fir/noi` întoarce doar `stare: nou`, deci conducătorul nu-l preia, iar tranzițiile din `gata` rămân 409.
+  - `cine: torq` → mesaj `{cine: "asistent", tip: "raspuns", sursa: "voce", conversatie, n}`, textul cum a fost spus, **fără push** (răspunsul nu are cheia `push`, nu se
+    trimite nimic prin FCM: Ion tocmai l-a auzit).
+  - **Ordinea:** rândurile unei cereri se scriu în ordinea lui `n`, indiferent de ordinea din corp; `ts` e momentul cererii (același pentru toate).
+  - **Idempotență pe `(conversatie, n)`**: un rând cu cheia deja în fir se sare (clientul retrimite după o eroare de rețea), indiferent de `cine`, de text sau de token;
+    firul nu se rescrie dacă nu e nimic nou. Răspuns **201** `{"adaugate": k, "sarite": m, "ids": [...]}`; `ids` = doar mesajele nou scrise, în ordinea lui `n`
+    (deci `len(ids) == adaugate`). Limită: cheia se caută în fir, care ține 500 de mesaje; un rând căzut din fir la plafon s-ar scrie din nou la o retrimitere.
+  - **Limită proprie: 300 de rânduri noi pe oră** (fereastră glisantă, numără rândurile din fir cu `conversatie`, ion și torq la un loc). Peste ea → **429** cu `Retry-After`
+    (secundele până iese din fereastră destule rânduri), cererea întreagă se refuză, nu se scrie nimic. Rândurile sărite nu se numără, deci o retrimitere nu atinge plafonul.
+    Cele 30 de mesaje ale lui Ion pe oră **nu** numără rândurile vocale (cele cu `conversatie`), iar rândurile vocale nu consumă limita aceea; un mesaj obișnuit al lui Ion, chiar cu `sursa: voce`, o consumă ca înainte.
+  - Eroare de disc → 500, firul neatins.
+- **`GET /api/asistent` și `fir/noi`:** fiecare mesaj are `sursa` (și la mesajele asistentului: `voce` sau `null`), `conversatie` și `n` (`null` când lipsesc).
+- **Mesajul asistentului din `POST /fir` (token de mașină)** păstrează câmpurile de până acum (`CAMPURI_FIR_ASISTENT` nu s-a atins). **Alegere:** `sursa`, `conversatie` și `n` pe el rămân
+  „câmp necunoscut” (400): `sursa: voce` pe un mesaj al asistentului există doar prin ruta nouă, unde `cine: torq` o pune serverul; nu am găsit un motiv să o deschidem și pe ruta mașinii.
+- **`capabilitati`** în `GET /api/asistent` devine `["ref-task", "pasi", "oprire", "atasamente", "voce"]`. Torqa trimite transcrierea doar când `voce` e în listă.
+
+**Compatibilitate.** Pur aditiv. Un Torqa fără v1.8 ignoră `voce`, `conversatie` și `n`; un Torqa v1.8 pe un dashboard fără v1.8 nu găsește `voce` în `capabilitati` și nu trimite nimic
+(ruta ar da 404, iar `sursa: voce` ar da 400). Un client vechi care citește firul vede mesajele vocale ca mesaje obișnuite (ale lui Ion, `gata`, și răspunsuri ale asistentului).
+Conducătorul fără v1.8 nu vede rândurile vocale în `fir/noi` (sunt `gata`), deci nu se schimbă nimic pentru el.
+
+**Capcană.** 300 de rânduri pe oră pot umple firul de 500 de mesaje: la plafon cad întâi cele terminate (rândurile vocale ale lui Ion sunt `gata`, deci cad printre primele), nu munca deschisă.
+La o conversație vocală lungă, mesajele scrise mai vechi pot ieși mai repede din fir decât înainte.
+
+Rollback: `git revert` al commitului v1.8. Rândurile vocale deja scrise rămân în `fir.jsonl` (cu `conversatie` și `n`, pe care un dashboard fără v1.8 nu le mai întoarce) și se citesc ca mesaje obișnuite;
+nimic nu se validează la citire. Fără schemă, fără migrare.
 
 ## Ce nu intră
 

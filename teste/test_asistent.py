@@ -49,6 +49,14 @@ v1.7 (clasa `PasiV17`, `OprireV17`, `AtasamenteV17`, `CapabilitatiV17`):
   - `POST /api/asistent/atasamente`: tipul dupa primii octeti, 10 MB, 20 pe ora, 600 pe disc, atomic, token de sesiune cu CSRF, de
     dispozitiv si de masina; `GET .../atasamente/<id>` cu antetele cerute si fara iesire din director; `atasamente` pe mesajul lui Ion;
   - `capabilitati` in GET.
+v1.8 (clasa `VoceV18`):
+  - `sursa: voce` pe mesajul obisnuit al lui Ion: `nou`, il preia conducatorul, intra in limita de 30 pe ora; pe mesajul asistentului
+    din ruta masinii ramane camp necunoscut (400), ca `conversatie` si `n`;
+  - `POST /api/asistent/fir/voce`: sesiune cu CSRF, dispozitiv si masina (fara token 401), corp strict (conversatie 1-80 din A-Za-z0-9_-,
+    1-50 de randuri {n >= 0, cine ion|torq, text 1-2000 fara caractere de control}), `ion` -> mesaj `gata` cu `via` din token si
+    `sursa: voce`, `torq` -> `raspuns` al asistentului fara push; `fir/noi` nu le intoarce; idempotent pe `(conversatie, n)`; ordinea
+    dupa `n`; 300 de randuri pe ora (429 + Retry-After, nimic scris) separat de cele 30 ale lui Ion; `conversatie` si `n` in GET;
+  - `voce` in `capabilitati`.
 Directorul datelor e unul temporar: un test nu scrie niciodata in `uploads/` din proiect. Nicio proba nu atinge
 reteaua: `fcm.trimite_date` sau `fcm._http_post` sunt inlocuite.
 """
@@ -314,7 +322,7 @@ class Vedere(Baza):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
                              'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'],
-                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente'],
+                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce'],
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
                              'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False},
                              'masini': [{'id': i, 'nume': n, 'stare': 'offline', 'ultima': None, 'idle_min': None}
@@ -362,7 +370,7 @@ class Vedere(Baza):
         self.assertEqual(set(fir[0]), {'id', 'ts', 'cine', 'tip', 'titlu', 'text', 'sursa', 'item_id', 'task_id',
                                         'link', 'butoane', 'raspuns_la', 'stare', 'stare_detaliu', 'via',
                                         'ref', 'tinta', 'alegere', 'optiuni', 'masina', 'raspuns', 'are_detalii', 'sugestii', 'actualizat',
-                                    'pasi', 'durata_s', 'oprire_ceruta', 'atasamente'})
+                                    'pasi', 'durata_s', 'oprire_ceruta', 'atasamente', 'conversatie', 'n'})
         self.assertEqual(fir[0]['butoane'], [])
 
     def test_sesiunea_si_tokenul_de_masina_citesc_la_fel(self):
@@ -584,7 +592,8 @@ class Fir(Baza):
                              'butoane': [], 'raspuns_la': None, 'stare': 'nou', 'stare_detaliu': None,
                              'via': 'dispozitiv', 'ref': None, 'tinta': 'auto', 'alegere': None, 'optiuni': [],
                              'masina': None, 'raspuns': None, 'are_detalii': False, 'sugestii': [],
-                             'actualizat': None, 'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': []})
+                             'actualizat': None, 'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': [],
+                             'conversatie': None, 'n': None})
 
     def test_sursa_implicita_scris_si_cine_ion_acceptat(self):
         self.scrie_ion(cine='ion')
@@ -4025,7 +4034,7 @@ class CapabilitatiV17(Baza):
     def test_get_anunta_capabilitatile_si_pastreaza_ref_tipuri(self):
         for token in (DEVICE, FULL):
             v = self.vedere(token)
-            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente'])
+            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce'])
             self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'])
 
     def test_un_client_vechi_scrie_ca_inainte(self):
@@ -4034,3 +4043,298 @@ class CapabilitatiV17(Baza):
         m = self.vedere()['fir'][0]
         self.assertEqual((m['pasi'], m['durata_s'], m['oprire_ceruta'], m['atasamente']), ([], None, None, []))
         self.assertEqual(self.scrie_asistent().status_code, 201)
+
+
+class VoceV18(Baza):
+    """v1.8: conversatia vocala cu Torq in acelasi fir. `POST /api/asistent/fir/voce` si `sursa: voce` pe mesajul lui Ion."""
+
+    def setUp(self):
+        super().setUp()
+        self.date = []
+        self.patch(fcm, 'trimite_date', lambda tokeni, date, prioritate, **kw: self.date.append((tokeni, date)) or
+                   {'trimise': 1, 'erori': [], 'nregistrate': []})
+        configurat = mock.patch.object(fcm, 'configurat', return_value=True)
+        configurat.start()
+        self.addCleanup(configurat.stop)
+
+    def voce(self, randuri=None, conversatie='conv_1', token=DEVICE, **extra):
+        corp = {'conversatie': conversatie, 'randuri': randuri if randuri is not None else [{'n': 0, 'cine': 'ion', 'text': 'Ce am azi?'}]}
+        corp.update(extra)
+        return self.client.post('/api/asistent/fir/voce', json=corp, headers=self.h(token))
+
+    def voce_ok(self, *args, **kw):
+        r = self.voce(*args, **kw)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        return r.get_json()
+
+    def fir(self):
+        return self.vedere()['fir']
+
+    def ion_voce(self, n, text='x'):
+        return {'n': n, 'cine': 'ion', 'text': text}
+
+    # ----- `sursa: voce` pe mesajul obisnuit al lui Ion
+
+    def test_cererea_data_conducatorului_e_un_mesaj_obisnuit_nou(self):
+        r = self.scrie_ion('Fa-mi un rezumat', sursa='voce')
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        m = self.noi()[0]
+        self.assertEqual((m['id'], m['sursa'], m['stare'], m['via'], m['conversatie'], m['n']),
+                         (r.get_json()['id'], 'voce', 'nou', 'dispozitiv', None, None))
+
+    def test_cererea_cu_sursa_voce_intra_in_cele_30_pe_ora(self):
+        for ix in range(30):
+            self.assertEqual(self.scrie_ion('m%d' % ix, sursa='voce').status_code, 201)
+        self.assertEqual(self.scrie_ion('a 31-a', sursa='voce').status_code, 429)
+
+    def test_sursa_necunoscuta_ramane_400(self):
+        r = self.scrie_ion(sursa='telepatie')
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('corpul.sursa: una din scris|dictat|voce', r.get_json()['error'])
+
+    def test_masina_nu_scrie_sursa_pe_mesajul_asistentului(self):
+        for camp in ({'sursa': 'voce'}, {'conversatie': 'c1'}, {'n': 0}):
+            with self.subTest(camp=camp):
+                r = self.scrie_asistent(**camp)
+                self.assertEqual(r.status_code, 400)
+                self.assertIn('camp necunoscut', r.get_json()['error'])
+        self.assertEqual(self.fir(), [])
+
+    def test_mesajul_asistentului_obisnuit_intoarce_sursa_conversatie_si_n_null(self):
+        self.scrie_asistent()
+        m = self.fir()[0]
+        self.assertEqual((m['sursa'], m['conversatie'], m['n']), (None, None, None))
+
+    # ----- acces
+
+    def test_fara_token_401_si_nimic_scris(self):
+        self.assertEqual(self.voce(token=None).status_code, 401)
+        self.assertEqual(self.voce(token='gresit').status_code, 401)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+
+    def test_dispozitiv_masina_si_sesiune_trec_cu_via_din_token(self):
+        self.assertEqual(self.voce_ok(token=DEVICE, randuri=[self.ion_voce(0)])['adaugate'], 1)
+        self.assertEqual(self.voce_ok(token=FULL, randuri=[self.ion_voce(1)])['adaugate'], 1)
+        self.login()
+        self.client.get('/api/asistent')
+        csrf = {'X-CSRF-Token': self.client.get_cookie('csrf_token').value}
+        r = self.client.post('/api/asistent/fir/voce', json={'conversatie': 'conv_1', 'randuri': [self.ion_voce(2)]}, headers=csrf)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertEqual([(m['n'], m['via']) for m in self.fir()], [(0, 'dispozitiv'), (1, 'masina'), (2, 'sesiune')])
+
+    def test_sesiunea_fara_csrf_e_refuzata(self):
+        self.login()
+        r = self.client.post('/api/asistent/fir/voce', json={'conversatie': 'c', 'randuri': [self.ion_voce(0)]})
+        self.assertIn(r.status_code, (400, 403))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+
+    # ----- ce se scrie
+
+    def test_randul_ion_e_mesaj_al_lui_ion_gata_cu_sursa_voce(self):
+        r = self.voce_ok(randuri=[{'n': 3, 'cine': 'ion', 'text': 'Cat e ora?'}], conversatie='ab-12_Z')
+        self.assertEqual((r['adaugate'], r['sarite'], len(r['ids'])), (1, 0, 1))
+        self.assertRegex(r['ids'][0], r'^m_[0-9a-f]{6}$')
+        m = self.fir()[0]
+        self.assertEqual(m, {'id': r['ids'][0], 'ts': '2026-11-22T08:00:00Z', 'cine': 'ion', 'tip': 'mesaj', 'titlu': None,
+                             'text': 'Cat e ora?', 'sursa': 'voce', 'item_id': None, 'task_id': None, 'link': None,
+                             'butoane': [], 'raspuns_la': None, 'stare': 'gata', 'stare_detaliu': None, 'via': 'dispozitiv',
+                             'ref': None, 'tinta': 'auto', 'alegere': None, 'optiuni': [], 'sugestii': [], 'actualizat': None,
+                             'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': [], 'conversatie': 'ab-12_Z',
+                             'n': 3, 'masina': None, 'raspuns': None, 'are_detalii': False})
+
+    def test_randul_torq_e_raspuns_al_asistentului_cu_sursa_voce(self):
+        r = self.voce_ok(randuri=[{'n': 4, 'cine': 'torq', 'text': 'Sunt 8 fara zece.'}])
+        m = self.fir()[0]
+        self.assertEqual((m['id'], m['cine'], m['tip'], m['sursa'], m['text'], m['conversatie'], m['n']),
+                         (r['ids'][0], 'asistent', 'raspuns', 'voce', 'Sunt 8 fara zece.', 'conv_1', 4))
+        self.assertEqual((m['stare'], m['via'], m['butoane'], m['pasi'], m['durata_s'], m['sugestii']), (None, None, [], [], None, []))
+        self.assertNotIn('push', self.randuri('fir.jsonl')[0])
+
+    def test_randurile_voce_nu_ajung_la_conducator(self):
+        self.voce_ok(randuri=[self.ion_voce(0, 'Zis in masina'), {'n': 1, 'cine': 'torq', 'text': 'Am inteles'}])
+        self.assertEqual(self.noi(), [], 'fir/noi intoarce doar stare nou')
+        self.scrie_ion('Un mesaj scris', sursa='scris')
+        self.scrie_ion('O cerere data de Torq', sursa='voce')
+        self.assertEqual([m['text'] for m in self.noi()], ['Un mesaj scris', 'O cerere data de Torq'])
+
+    def test_conducatorul_nu_poate_schimba_un_rand_voce_gata(self):
+        id_ = self.voce_ok()['ids'][0]
+        self.assertEqual(self.stare(id_, 'preluat').status_code, 409)
+        self.assertEqual(self.client.post('/api/asistent/fir/%s/oprire' % id_, headers=self.h(DEVICE)).status_code, 409)
+
+    def test_torq_nu_trimite_push_nici_cu_tokenuri_inregistrate(self):
+        self.assertEqual(self.token_push().status_code, 200)
+        r = self.voce_ok(randuri=[self.ion_voce(0), {'n': 1, 'cine': 'torq', 'text': 'Raspuns'}])
+        self.assertEqual(sorted(r), ['adaugate', 'ids', 'sarite'], 'raspunsul nu are cheia push')
+        self.assertEqual(self.date, [])
+        self.assertTrue(all('push' not in x for x in self.randuri('fir.jsonl')))
+
+    def test_ordinea_in_fir_urmeaza_lui_n(self):
+        r = self.voce_ok(randuri=[{'n': 2, 'cine': 'torq', 'text': 'trei'}, self.ion_voce(0, 'unu'),
+                                  {'n': 1, 'cine': 'torq', 'text': 'doi'}])
+        self.assertEqual([m['text'] for m in self.fir()], ['unu', 'doi', 'trei'])
+        self.assertEqual(r['ids'], [m['id'] for m in self.fir()], 'ids in aceeasi ordine')
+
+    def test_n_zero_si_text_cu_diacritice_si_linii_noi_trec(self):
+        self.voce_ok(randuri=[self.ion_voce(0, 'Pornește STO\nși apoi oprește')])
+        self.assertEqual(self.fir()[0]['text'], 'Pornește STO\nși apoi oprește')
+
+    # ----- idempotenta
+
+    def test_acelasi_corp_de_doua_ori_nu_dubleaza(self):
+        randuri = [self.ion_voce(0), {'n': 1, 'cine': 'torq', 'text': 'r'}]
+        prima = self.voce_ok(randuri=randuri)
+        continut = self.fisier('fir.jsonl')
+        a_doua = self.voce_ok(randuri=randuri)
+        self.assertEqual(a_doua, {'adaugate': 0, 'sarite': 2, 'ids': []})
+        self.assertEqual((prima['adaugate'], prima['sarite']), (2, 0))
+        self.assertEqual(self.fisier('fir.jsonl'), continut, 'nimic nu se rescrie')
+        self.assertEqual(len(self.fir()), 2)
+
+    def test_retrimiterea_cu_randuri_noi_scrie_doar_ce_lipseste(self):
+        self.voce_ok(randuri=[self.ion_voce(0, 'unu'), self.ion_voce(1, 'doi')])
+        r = self.voce_ok(randuri=[self.ion_voce(1, 'doi'), self.ion_voce(2, 'trei')])
+        self.assertEqual((r['adaugate'], r['sarite'], len(r['ids'])), (1, 1, 1))
+        self.assertEqual([m['text'] for m in self.fir()], ['unu', 'doi', 'trei'])
+
+    def test_cheia_e_conversatie_si_n_nu_cine_nici_textul(self):
+        self.voce_ok(randuri=[self.ion_voce(0, 'unu')])
+        self.assertEqual(self.voce_ok(randuri=[{'n': 0, 'cine': 'torq', 'text': 'alt text'}])['sarite'], 1)
+        self.assertEqual(self.voce_ok(randuri=[self.ion_voce(0, 'unu')], conversatie='conv_2')['adaugate'], 1, 'alta conversatie, alt n 0')
+        self.assertEqual([(m['conversatie'], m['text']) for m in self.fir()], [('conv_1', 'unu'), ('conv_2', 'unu')])
+
+    def test_idempotenta_nu_depinde_de_tokenul_cu_care_se_retrimite(self):
+        self.voce_ok(token=DEVICE)
+        self.assertEqual(self.voce_ok(token=FULL)['sarite'], 1)
+
+    def test_acelasi_n_de_doua_ori_in_cerere_da_400(self):
+        r = self.voce(randuri=[self.ion_voce(0, 'a'), self.ion_voce(0, 'b')])
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('corpul.randuri[1].n: duplicat', r.get_json()['error'])
+        self.assertEqual(self.fir(), [])
+
+    # ----- validare
+
+    def test_corpuri_gresite_dau_400_cu_calea_si_nu_scriu_nimic(self):
+        bun = self.ion_voce(0)
+        cazuri = [
+            ({'randuri': [bun]}, 'corpul.conversatie'),
+            ({'conversatie': '', 'randuri': [bun]}, 'corpul.conversatie'),
+            ({'conversatie': 'a' * 81, 'randuri': [bun]}, 'corpul.conversatie'),
+            ({'conversatie': 'cu spatiu', 'randuri': [bun]}, 'corpul.conversatie'),
+            ({'conversatie': 'a/b', 'randuri': [bun]}, 'corpul.conversatie'),
+            ({'conversatie': 'conv\u0103', 'randuri': [bun]}, 'corpul.conversatie'),
+            ({'conversatie': 5, 'randuri': [bun]}, 'corpul.conversatie'),
+            ({'conversatie': 'c'}, 'corpul.randuri'),
+            ({'conversatie': 'c', 'randuri': []}, 'corpul.randuri'),
+            ({'conversatie': 'c', 'randuri': 'x'}, 'corpul.randuri'),
+            ({'conversatie': 'c', 'randuri': [bun] * 0 + [self.ion_voce(i) for i in range(51)]}, 'corpul.randuri'),
+            ({'conversatie': 'c', 'randuri': [bun], 'extra': 1}, 'corpul.extra'),
+            ({'conversatie': 'c', 'randuri': ['x']}, 'corpul.randuri[0]'),
+            ({'conversatie': 'c', 'randuri': [{'cine': 'ion', 'text': 'x'}]}, 'corpul.randuri[0].n'),
+            ({'conversatie': 'c', 'randuri': [{'n': -1, 'cine': 'ion', 'text': 'x'}]}, 'corpul.randuri[0].n'),
+            ({'conversatie': 'c', 'randuri': [{'n': 1.5, 'cine': 'ion', 'text': 'x'}]}, 'corpul.randuri[0].n'),
+            ({'conversatie': 'c', 'randuri': [{'n': '1', 'cine': 'ion', 'text': 'x'}]}, 'corpul.randuri[0].n'),
+            ({'conversatie': 'c', 'randuri': [{'n': True, 'cine': 'ion', 'text': 'x'}]}, 'corpul.randuri[0].n'),
+            ({'conversatie': 'c', 'randuri': [{'n': 0, 'cine': 'asistent', 'text': 'x'}]}, 'corpul.randuri[0].cine'),
+            ({'conversatie': 'c', 'randuri': [{'n': 0, 'text': 'x'}]}, 'corpul.randuri[0].cine'),
+            ({'conversatie': 'c', 'randuri': [{'n': 0, 'cine': 'ion'}]}, 'corpul.randuri[0].text'),
+            ({'conversatie': 'c', 'randuri': [{'n': 0, 'cine': 'ion', 'text': ''}]}, 'corpul.randuri[0].text'),
+            ({'conversatie': 'c', 'randuri': [{'n': 0, 'cine': 'ion', 'text': '  \n '}]}, 'corpul.randuri[0].text'),
+            ({'conversatie': 'c', 'randuri': [{'n': 0, 'cine': 'ion', 'text': 'x' * 2001}]}, 'corpul.randuri[0].text'),
+            ({'conversatie': 'c', 'randuri': [{'n': 0, 'cine': 'ion', 'text': 7}]}, 'corpul.randuri[0].text'),
+            ({'conversatie': 'c', 'randuri': [{'n': 0, 'cine': 'ion', 'text': 'a\x00b'}]}, 'corpul.randuri[0].text'),
+            ({'conversatie': 'c', 'randuri': [{'n': 0, 'cine': 'ion', 'text': 'a\x1bb'}]}, 'corpul.randuri[0].text'),
+            ({'conversatie': 'c', 'randuri': [{'n': 0, 'cine': 'ion', 'text': 'a\x7fb'}]}, 'corpul.randuri[0].text'),
+            ({'conversatie': 'c', 'randuri': [{'n': 0, 'cine': 'ion', 'text': 'x', 'ts': 'azi'}]}, 'corpul.randuri[0].ts'),
+            ({'conversatie': 'c', 'randuri': [self.ion_voce(0), {'n': 1, 'cine': 'torq', 'text': ''}]}, 'corpul.randuri[1].text'),
+            ({'conversatie': 'c', 'randuri': [{'n': 0, 'cine': 'ion', 'text': 'a\ud83db'}]}, 'corpul.randuri[0].text'),
+        ]
+        for corp, cale in cazuri:
+            with self.subTest(corp=str(corp)[:90]):
+                r = self.client.post('/api/asistent/fir/voce', json=corp, headers=self.h(DEVICE))
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                self.assertIn(cale, r.get_json()['error'])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+
+    def test_corp_care_nu_e_obiect_sau_nu_e_json_da_400(self):
+        for brut in ('[]', '5', 'nu e json', ''):
+            with self.subTest(brut=brut):
+                r = self.client.post('/api/asistent/fir/voce', data=brut, content_type='application/json', headers=self.h(DEVICE))
+                self.assertEqual(r.status_code, 400)
+
+    def test_cincizeci_de_randuri_trec_si_corpul_mare_da_413(self):
+        self.assertEqual(self.voce_ok(randuri=[self.ion_voce(i, 'x' * 2000) for i in range(50)])['adaugate'], 50)
+        r = self.client.post('/api/asistent/fir/voce', data=b'{"conversatie":"c","randuri":[],"x":"' + b'a' * (2 * 1024 * 1024) + b'"}',
+                             content_type='application/json', headers=self.h(DEVICE))
+        self.assertEqual(r.status_code, 413)
+
+    def test_randul_respins_nu_lasa_scris_nici_un_rand_bun_din_cerere(self):
+        r = self.voce(randuri=[self.ion_voce(0), {'n': 1, 'cine': 'ion', 'text': ''}])
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.fir(), [])
+
+    # ----- limite
+
+    def test_trei_sute_pe_ora_apoi_429_cu_retry_after_si_nimic_scris(self):
+        for lot in range(6):
+            self.assertEqual(self.voce_ok(randuri=[self.ion_voce(lot * 50 + i) for i in range(50)])['adaugate'], 50)
+        self.acum += timedelta(minutes=10)
+        r = self.voce(randuri=[self.ion_voce(300)])
+        self.assertEqual(r.status_code, 429, r.get_data(as_text=True))
+        self.assertEqual(r.headers['Retry-After'], '3001')                 # primele 300 au ts 08:00:00; ies la 09:00:00; acum 08:10:00
+        self.assertEqual(len(self.randuri('fir.jsonl')), 300)
+        self.acum += timedelta(minutes=50, seconds=1)
+        self.assertEqual(self.voce_ok(randuri=[self.ion_voce(300)])['adaugate'], 1)
+
+    def test_o_cerere_care_depaseste_se_refuza_intreaga(self):
+        for lot in range(5):
+            self.voce_ok(randuri=[self.ion_voce(lot * 50 + i) for i in range(50)])
+        self.assertEqual(self.voce_ok(randuri=[self.ion_voce(250 + i) for i in range(40)])['adaugate'], 40)   # 290
+        r = self.voce(randuri=[self.ion_voce(290 + i) for i in range(11)])                                      # 301
+        self.assertEqual(r.status_code, 429)
+        self.assertEqual(len(self.randuri('fir.jsonl')), 290)
+        self.assertEqual(self.voce_ok(randuri=[self.ion_voce(290 + i) for i in range(10)])['adaugate'], 10)  # exact 300
+
+    def test_randurile_sarite_nu_se_numara_si_o_retrimitere_trece_la_plafon(self):
+        lot = [self.ion_voce(i) for i in range(50)]
+        for k in range(6):
+            self.voce_ok(randuri=[self.ion_voce(k * 50 + i) for i in range(50)])
+        r = self.voce(randuri=lot)
+        self.assertEqual((r.status_code, r.get_json()), (201, {'adaugate': 0, 'sarite': 50, 'ids': []}))
+
+    def test_voce_nu_consuma_cele_30_de_mesaje_ale_lui_ion(self):
+        for k in range(6):
+            self.voce_ok(randuri=[self.ion_voce(k * 50 + i) for i in range(50)])
+        for ix in range(30):
+            self.assertEqual(self.scrie_ion('m%d' % ix).status_code, 201, 'mesajul %d' % ix)
+        self.assertEqual(self.scrie_ion('a 31-a').status_code, 429)
+
+    def test_mesajele_lui_ion_nu_consuma_limita_vocala(self):
+        for ix in range(30):
+            self.scrie_ion('m%d' % ix)
+        for k in range(6):
+            self.assertEqual(self.voce_ok(randuri=[self.ion_voce(k * 50 + i) for i in range(50)])['adaugate'], 50)
+
+    def test_randurile_torq_intra_in_limita_vocala(self):
+        for k in range(6):
+            self.voce_ok(randuri=[{'n': k * 50 + i, 'cine': 'torq', 'text': 'r'} for i in range(50)])
+        self.assertEqual(self.voce(randuri=[self.ion_voce(300)]).status_code, 429)
+
+    # ----- citire
+
+    def test_get_intoarce_conversatie_si_n_pentru_toate_tokenurile(self):
+        self.voce_ok(randuri=[self.ion_voce(7), {'n': 8, 'cine': 'torq', 'text': 'r'}])
+        for token in (DEVICE, FULL):
+            with self.subTest(token=token):
+                self.assertEqual([(m['conversatie'], m['n'], m['sursa']) for m in self.vedere(token)['fir']],
+                                 [('conv_1', 7, 'voce'), ('conv_1', 8, 'voce')])
+
+    def test_capabilitatea_voce_in_get(self):
+        for token in (DEVICE, FULL):
+            self.assertIn('voce', self.vedere(token)['capabilitati'])
+
+    def test_randurile_voce_si_cele_scrise_se_amesteca_in_acelasi_fir(self):
+        self.scrie_ion('Scris')
+        self.voce_ok(randuri=[self.ion_voce(0, 'Zis')])
+        self.assertEqual([(m['text'], m['sursa']) for m in self.fir()], [('Scris', 'scris'), ('Zis', 'voce')])

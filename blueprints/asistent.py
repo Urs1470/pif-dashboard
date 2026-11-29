@@ -8,7 +8,7 @@
 #   - asistentul (token de MASINA, sesiune): PUT registru, GET/POST actiuni, POST fir (cine=asistent),
 #     GET fir/noi, POST fir/<id>/stare, PUT fir/<id> (v1.5), PUT fir/<id>/detalii, PUT fir/<id>/live. Tokenul de DISPOZITIV primeste 403 pe ele.
 #   - Torqa (sesiune sau token de dispozitiv): GET /api/asistent, POST actiune, POST fir (mesajul lui
-#     Ion), push/token, GET fir/<id>/detalii, GET fir/<id>/live si live/flux. Serviciul nativ Android foloseste acelasi
+#     Ion), POST fir/voce (transcrierea vocala, v1.8), push/token, GET fir/<id>/detalii, GET fir/<id>/live si live/flux. Serviciul nativ Android foloseste acelasi
 #     token de dispozitiv.
 #
 # Fisiere, nu tabele (tiparul `blueprints/sistem.py`: fiecare rulare trimite starea completa, se reface
@@ -56,6 +56,13 @@
 # /api/asistent/atasamente` (poza sau PDF, verificat dupa primii octeti, <= 10 MB, 20 pe ora) si `GET .../atasamente/<id>`;
 # mesajul lui Ion poarta `atasamente` (1-4 id-uri existente). `GET /api/asistent` anunta `capabilitati`. Fisiere sub
 # `atasamente/<id>.<ext>` (nu se matura inca); `oprire_ceruta`, `pasi`, `atasamente` stau pe randul din fir.jsonl. Fara schema.
+#
+# v1.8 (voce): conversatia vocala cu Torq (agentul ElevenLabs din Torqa) intra in acelasi fir. `POST /api/asistent/fir/voce`
+# {conversatie, randuri: [{n, cine: ion|torq, text}]}: fiecare rand devine un mesaj (`ion` -> mesajul lui Ion, `sursa: voce`, stare
+# `gata`, deci conducatorul nu-l preia; `torq` -> `raspuns` al asistentului, `sursa: voce`, fara push). Idempotent pe
+# `(conversatie, n)`, limita proprie de 300 de randuri pe ora (nu intra in cele 30 de mesaje ale lui Ion pe ora). `sursa: voce` pe
+# mesajul obisnuit al lui Ion (POST /fir) = o cerere pe care Torq o da conducatorului. `conversatie` si `n` stau pe randul din fir.
+# `capabilitati` primeste `voce`. Fara schema.
 #
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
@@ -149,7 +156,13 @@ ATASAMENTE_PE_ORA = 20
 MAX_ATASAMENTE_MESAJ = 4
 EXTENSII_ATASAMENT = {'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf'}
 TIPURI_DECLARATE = frozenset(EXTENSII_ATASAMENT) | {'image/jpg', 'application/octet-stream', ''}   # ce poate spune clientul
-CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente')   # v1.7: ce stie serverul; clientul se poarta dupa lista
+CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce')   # v1.7/v1.8: ce stie serverul; clientul se poarta dupa lista
+RANDURI_VOCE_PE_CERERE = 50                         # v1.8: transcrierea vocala
+RANDURI_VOCE_PE_ORA = 300
+MAX_TEXT_VOCE = 2000
+MAX_N_VOCE = 10 ** 9                                # o garda de tip (n e numarul randului in conversatie), nu o regula de produs
+MAX_CORP_VOCE = 2 * 1024 * 1024                     # 50 x 2000 de caractere pot fi 1,2 MB cu emoji scapate (\ud83d\ude00 = 12 octeti)
+CINE_VOCE = ('ion', 'torq')
 MAX_TEXT_MESAJ, MAX_TITLU_MESAJ = 2000, 140               # v1.5: limitele textului si titlului la PUT /fir/<id> (ca la POST)
 MASINI = (('server', 'Server'), ('pc-job', 'PC job'), ('ionpc', 'IONPC'))   # ordinea din `masini`
 IDS_MASINI = tuple(m for m, _ in MASINI)
@@ -160,7 +173,7 @@ BUTOANE = ('claude', 'gata', 'amana', 'ignora', 'deschide')
 BUTOANE_ACTIUNE = ACTIUNI_ITEM                    # butoanele care sunt actiuni (`deschide` doar deschide)
 REPETARE_TERMINALA = {'gata': 'gata', 'ignorat': 'ignora'}   # stare de registru -> actiunea care o repeta fara efect nou
 PRIORITATI = ('urgent', 'normal', 'silent')
-SURSE_MESAJ = ('scris', 'dictat')
+SURSE_MESAJ = ('scris', 'dictat', 'voce')          # `voce` (v1.8): o cerere pe care Torq o da conducatorului
 STARI_MESAJ = ('preluat', 'gata', 'eroare')
 TRANZITII = {'nou': ('preluat', 'gata', 'eroare'), 'preluat': ('gata', 'eroare')}
 
@@ -170,6 +183,7 @@ _RE_FISIER_DETALII = re.compile(r'(m_[0-9a-f]{6,16})\.md')
 _RE_NUME_LIVE = re.compile(r'm_[0-9a-f]{6,16}\.json(\.[0-9a-f]{6}\.tmp)?')   # ce are voie sa stearga matura din `live/`
 _RE_ATASAMENT = re.compile(r'a_[0-9a-f]{12}')
 _RE_FISIER_ATASAMENT = re.compile(r'a_[0-9a-f]{12}\.(jpg|png|webp|pdf)')
+_RE_CONVERSATIE = re.compile(r'[A-Za-z0-9_-]{1,80}')
 _RE_NUMAR = re.compile(r'[0-9]{1,9}')
 _RE_TMP_DETALII = re.compile(r'm_[0-9a-f]{6,16}\.md\.[0-9a-f]{6}\.tmp')   # ce lasa `_scrie_atomic` cand procesul moare la mijloc
 TMP_VECHI_S = 300                                  # un .tmp mai vechi de 5 minute nu mai e al nimanui
@@ -193,6 +207,8 @@ CAMPURI_FIR_ASISTENT = frozenset(('cine', 'tip', 'text', 'titlu', 'item_id', 'ta
                                   'raspuns_la', 'push', 'optiuni', 'masina', 'ref', 'detalii', 'sugestii', 'pasi', 'durata_s'))
 CAMPURI_FIR_ION = frozenset(('cine', 'text', 'sursa', 'raspuns_la', 'ref', 'tinta', 'alegere', 'atasamente'))
 CAMPURI_PAS = frozenset(('unealta', 'eticheta'))
+CAMPURI_VOCE = frozenset(('conversatie', 'randuri'))
+CAMPURI_RAND_VOCE = frozenset(('n', 'cine', 'text'))
 CAMPURI_REF = frozenset(('tip', 'id', 'titlu', 'sursa', 'masina', 'mod'))
 CAMPURI_OPTIUNE = frozenset(('id', 'eticheta'))
 CAMPURI_PREZENTA = frozenset(('activ', 'idle_s', 'versiune', 'claude'))
@@ -815,6 +831,8 @@ def _mesaj(r, cu_detalii):
             'durata_s': r.get('durata_s') if isinstance(r.get('durata_s'), int) and not isinstance(r.get('durata_s'), bool) else None,
             'oprire_ceruta': r.get('oprire_ceruta') if isinstance(r.get('oprire_ceruta'), str) else None,
             'atasamente': r.get('atasamente') if isinstance(r.get('atasamente'), list) else [],
+            'conversatie': r.get('conversatie') if isinstance(r.get('conversatie'), str) else None,
+            'n': r.get('n') if isinstance(r.get('n'), int) and not isinstance(r.get('n'), bool) else None,
             'masina': r.get('masina'),
             'raspuns': r.get('raspuns') if isinstance(r.get('raspuns'), dict) else None,
             'are_detalii': r['id'] in cu_detalii}
@@ -1624,7 +1642,7 @@ def put_prezenta(masina):
 @login_required
 def get_asistent():
     """Vederea pentru pagina System: registrul (doar itemii activi), veghea, ultimele 100 de mesaje,
-    actiunile in asteptare, starea push-ului, `masini` (prezenta, v1.1), `ref_tipuri` (v1.6: ce tipuri de `ref` primeste serverul) si `capabilitati` (v1.7). Sesiune sau orice Bearer valid
+    actiunile in asteptare, starea push-ului, `masini` (prezenta, v1.1), `ref_tipuri` (v1.6: ce tipuri de `ref` primeste serverul) si `capabilitati` (v1.7, `voce` din v1.8). Sesiune sau orice Bearer valid
     (inclusiv dispozitivul). Fara registru urcat: `registru.generat = null`, `items = []`, `veghe = null`."""
     acum = _acum()
     cu_detalii = _ids_detalii()
@@ -1821,7 +1839,8 @@ def _fir_ion(corp, via):
                 ids = [o.get('id') for o in intrebare.get('optiuni') or [] if isinstance(o, dict)]
                 if alegere not in ids:
                     return _eroare(400, 'corpul.alegere: una din %s' % '|'.join(map(str, ids)))
-            recente = sorted(m for m in (_moment_sau_none(r.get('ts')) for r in randuri if r.get('cine') == 'ion')
+            recente = sorted(m for m in (_moment_sau_none(r.get('ts')) for r in randuri
+                                         if r.get('cine') == 'ion' and r.get('conversatie') is None)   # randurile din transcrierea vocala (v1.8) au limita lor
                              if m is not None and m > acum - timedelta(hours=1))
             if len(recente) >= MESAJE_PE_ORA:
                 # Se elibereaza un loc cand iese din fereastra al (len - 29)-lea cel mai vechi.
@@ -1949,7 +1968,8 @@ def _corp_json_masina():
 @login_required
 def post_fir():
     """Un mesaj in fir. Cu sesiune sau token de dispozitiv e mesajul lui Ion (`cine` e forțat `ion`;
-    `cine=asistent` da 403): {text, sursa?, raspuns_la?} -> 201 {id}, stare `nou`, 30 pe ora (429).
+    `cine=asistent` da 403): {text, sursa?, raspuns_la?} -> 201 {id}, stare `nou`, 30 pe ora (429); `sursa` scris|dictat|voce (v1.8: voce = o cerere
+    data de Torq conducatorului, tot `nou`; transcrierea vocala are ruta ei, `fir/voce`).
     Cu token de masina: `asistent` -> {tip, text, ...push?} -> 201 {id, push}; `ion` sau `cine` lipsa (Torqa cu
     tokenul de masina) -> ca mai sus. Retrimiterea aceluiasi mesaj il dubleaza (contractul n-are cheie de idempotenta)."""
     ca_ion = 'authenticated' in session or _este_dispozitiv()
@@ -1999,6 +2019,82 @@ def post_oprire(id_):
         logger.exception('Asistent: scrierea firului a esuat pe disc')
         return _eroare(500, 'Eroare pe disc la salvarea cererii de oprire.')
     return jsonify({'id': id_, 'oprire_ceruta': ts}), 202
+
+
+def _randuri_voce(corp):
+    """v1.8: `conversatie` (1-80 din A-Za-z0-9_-) si 1-50 de randuri {n >= 0, cine ion|torq, text 1-2000}; intoarce (conversatie, randuri
+    sortate dupa `n`). Textul nu poate fi gol si nu are caractere de control (`\\n`, `\\t`, `\\r` trec, ca la mesajul lui Ion). Un `n` repetat in
+    aceeasi cerere e 400: doua texte pe aceeasi cheie nu se pot rezolva fara sa se piarda unul."""
+    _obiect(corp, 'corpul', CAMPURI_VOCE)
+    conversatie = _text(corp, 'conversatie', 'corpul', 80, nevid=True)
+    if not _RE_CONVERSATIE.fullmatch(conversatie):
+        raise EroareCorp('corpul.conversatie: 1-80 de caractere din A-Za-z0-9_-')
+    randuri, vazute = [], set()
+    for ix, r in enumerate(_lista(corp, 'randuri', 'corpul', RANDURI_VOCE_PE_CERERE)):
+        c = 'corpul.randuri[%d]' % ix
+        _obiect(r, c, CAMPURI_RAND_VOCE)
+        n = _intreg(r, 'n', c, 0, MAX_N_VOCE)
+        cine = _enum(r, 'cine', c, CINE_VOCE)
+        text = _text(r, 'text', c, MAX_TEXT_VOCE, nevid=True)
+        _fara_control(text.replace('\n', ' ').replace('\t', ' ').replace('\r', ' '), c + '.text')
+        if n in vazute:
+            raise EroareCorp('%s.n: duplicat in cerere' % c)
+        vazute.add(n)
+        randuri.append({'n': n, 'cine': cine, 'text': text})
+    if not randuri:
+        raise EroareCorp('corpul.randuri: minimum 1 rand')
+    randuri.sort(key=lambda r: r['n'])
+    return conversatie, randuri
+
+
+@asistent_bp.route('/api/asistent/fir/voce', methods=['POST'])
+@login_required
+def post_voce():
+    """v1.8: transcrierea conversatiei vocale cu Torq intra in fir. Sesiune (cu CSRF) sau orice Bearer valid (dispozitiv, masina), ca mesajul
+    lui Ion. Corp {conversatie, randuri: [{n, cine: ion|torq, text}]}, 1-50 de randuri. `ion` -> mesajul lui Ion cu `sursa: voce`, stare `gata`
+    (Torq a raspuns deja: conducatorul nu-l preia, `fir/noi` il ignora), `via` din token; `torq` -> `raspuns` al asistentului cu `sursa: voce`,
+    fara push. Randurile se scriu in ordinea lui `n`. Idempotent pe `(conversatie, n)`: un rand deja in fir se sare (clientul retrimite dupa
+    o eroare de retea). Limita proprie: 300 de randuri NOI pe ora (429 cu Retry-After, cererea intreaga se refuza, nu se scrie nimic); nu se
+    amesteca cu cele 30 de mesaje ale lui Ion pe ora. 201 {adaugate, sarite, ids} (`ids` = mesajele nou scrise, in ordinea lui `n`)."""
+    corp, eroare = _corp_json(MAX_CORP_VOCE)
+    if eroare:
+        return eroare
+    try:
+        conversatie, noi = _randuri_voce(corp)
+    except EroareCorp as e:
+        return _eroare(400, str(e))
+    via = 'sesiune' if 'authenticated' in session else 'dispozitiv' if _este_dispozitiv() else 'masina'
+    acum = _acum()
+    ids = []
+    try:
+        with _blocat():
+            randuri = _citeste_fir(True)
+            existente = {(r.get('conversatie'), r.get('n')) for r in randuri if r.get('conversatie') is not None}
+            de_scris = [r for r in noi if (conversatie, r['n']) not in existente]
+            if de_scris:
+                recente = sorted(m for m in (_moment_sau_none(r.get('ts')) for r in randuri if r.get('conversatie') is not None)
+                                 if m is not None and m > acum - timedelta(hours=1))
+                if len(recente) + len(de_scris) > RANDURI_VOCE_PE_ORA:
+                    # Se elibereaza destule locuri cand iese din fereastra al (len + k - 300)-lea cel mai vechi.
+                    exces = len(recente) + len(de_scris) - RANDURI_VOCE_PE_ORA
+                    asteapta = int((recente[exces - 1] + timedelta(hours=1) - acum).total_seconds()) + 1
+                    return _eroare(429, 'prea multe randuri vocale (maxim %d pe ora)' % RANDURI_VOCE_PE_ORA, **{'Retry-After': max(1, asteapta)})
+                for r in de_scris:
+                    comun = {'id': _id_mesaj(randuri), 'ts': _z(acum), 'titlu': None, 'text': r['text'], 'sursa': 'voce',
+                             'item_id': None, 'task_id': None, 'link': None, 'butoane': [], 'raspuns_la': None,
+                             'stare_detaliu': None, 'ref': None, 'conversatie': conversatie, 'n': r['n']}
+                    if r['cine'] == 'ion':
+                        comun.update(cine='ion', tip='mesaj', stare='gata', via=via, tinta='auto', alegere=None, atasamente=[])
+                    else:
+                        comun.update(cine='asistent', tip='raspuns', stare=None, via=None, optiuni=[], masina=None, raspuns=None,
+                                     sugestii=[], pasi=[], durata_s=None)
+                    randuri.append(comun)
+                    ids.append(comun['id'])
+                _scrie_fir(randuri)
+    except OSError:
+        logger.exception('Asistent: scrierea firului a esuat pe disc')
+        return _eroare(500, 'Eroare pe disc la salvarea transcrierii.')
+    return jsonify({'adaugate': len(ids), 'sarite': len(noi) - len(ids), 'ids': ids}), 201
 
 
 @asistent_bp.route('/api/asistent/atasamente', methods=['POST'])
