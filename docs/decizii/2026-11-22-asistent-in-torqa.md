@@ -5,7 +5,7 @@ laptop-server), un fir de chat cu asistentul (mesajele lui Ion devin taskuri în
 vin înapoi în fir) și notificări push native prin FCM. pif-dashboard e doar **depozitul și poșta**: stochează
 registrul, acțiunile, firul și tokenurile și trimite push-ul. Nu rulează LLM și nu creează taskuri.
 Codul: `blueprints/asistent.py` (rutele), `blueprints/fcm.py` (transportul FCM, doar bibliotecă standard). v1.1 (aditiv: `ref`, `tinta`,
-`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”. v1.7 (aditiv: `pasi` și `durata_s` pe răspuns, butonul Stop, poze și PDF atașate la mesaj, `capabilitati` în `GET`): secțiunea „v1.7”. v1.8 (aditiv: conversația vocală cu Torq intră în același fir, `POST /api/asistent/fir/voce`, `sursa: voce`): secțiunea „v1.8”. v1.9 (aditiv, cu o schimbare de sens la `push`: `rev`, `?dupa=` și `ETag` pe `GET /api/asistent`, fluxul `GET /api/asistent/evenimente`, push-ul trimis din fundal): secțiunea „v1.9”.
+`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”. v1.7 (aditiv: `pasi` și `durata_s` pe răspuns, butonul Stop, poze și PDF atașate la mesaj, `capabilitati` în `GET`): secțiunea „v1.7”. v1.8 (aditiv: conversația vocală cu Torq intră în același fir, `POST /api/asistent/fir/voce`, `sursa: voce`): secțiunea „v1.8”. v1.9 (aditiv, cu o schimbare de sens la `push`: `rev`, `?dupa=` și `ETag` pe `GET /api/asistent`, fluxul `GET /api/asistent/evenimente`, push-ul trimis din fundal): secțiunea „v1.9”. v1.10 (aditiv: `carduri` pe mesajul `brief`, `POST /api/asistent/fir/<id>/carduri/<card_id>` cu „da” / „nu”, `card` pe răspunsul lui Ion): secțiunea „v1.10”.
 
 Trei părți vorbesc prin pif-dashboard (fișiere ca `blueprints/sistem.py`, fără tabele, fără migrare):
 - **asistentul** de pe laptop-server (`tools/asistent/atentie.py` în Knowledge), cu tokenul de MAȘINĂ;
@@ -521,6 +521,39 @@ Singura schimbare de sens: `push.trimise` din răspunsul `POST /fir` (numără d
 dashboard fără v1.9 nu găsește `delta` / `evenimente` în `capabilitati` și rămâne pe citirea completă.
 
 Rollback: `git revert` al commiturilor v1.9. Rândurile din `fir.jsonl` rămân cu `rev` și `_h` (câmpuri pe care un dashboard fără v1.9 le ignoră); `push-rezultate.json` se poate șterge. Fără schemă, fără migrare.
+
+## v1.10 (2026-11-29, aditiv): brieful viu, cu carduri și „da” / „nu” pe propuneri
+
+Etapa 3 din planul Torq („Proactivitatea”, `Knowledge/references/decizii/2026-11-29-torq-asistent-central.md`). Brieful de dimineață nu mai e un bloc de text: e 1–5
+carduri pe care Torqa le arată sus pe pagina Torq (ce te așteaptă azi, ce a făcut asistentul de ieri, 1–3 propuneri). Fiecare propunere are „Da” și „Nu”: „Da” = conducătorul
+o face, „Nu” = se ține minte și nu mai revine. Serverul doar stochează cardurile și răspunsurile; ce propune, ce ține minte și când face singur o propunere acceptată
+de mai multe ori e treaba conducătorului (`tools/asistent/propuneri.py`, Knowledge). Fără schemă, fără migrare (firul rămâne `fir.jsonl`).
+
+- **`carduri` pe mesajul `brief`** al asistentului (`POST /api/asistent/fir`, token de mașină): listă de 1–5 `{id, titlu, text, propunere?}`; pe orice alt `tip` → 400
+  (`corpul.carduri: doar la brief`). `id`: 1–40 din `A-Za-z0-9_-`, unic în mesaj; `titlu`: 1–80; `text`: 1–400 (fără caractere de control; `\n` trece);
+  `propunere`: lipsă sau `null` (cardul doar informează) sau `{actiune, descriere}`, `actiune` 1–40 din `a-z0-9_-` (felul propunerii, ex. `curata-inbox`), `descriere` 1–200
+  (ce face asistentul dacă Ion zice da, la persoana I: „Arhivez știrile mai vechi de o lună”). Câmp necunoscut → 400 cu calea (`corpul.carduri[1].propunere.x`).
+  Mesajul poartă în continuare `text` (brieful ca text simplu, pentru notificare și pentru un Torqa fără `carduri`) și `push: {prioritate: "silent"}`.
+- **În `GET /api/asistent` și `fir/noi`**, fiecare mesaj are `carduri` (listă; `[]` la mesajele fără) și `card` (`null` în afară de răspunsurile lui Ion la un card, mai jos).
+  Un card: `{id, titlu, text, propunere: {actiune, descriere} | null, raspuns: null | {valoare: "da"|"nu", ts, motiv: text|null, mesaj}}`; `mesaj` = id-ul mesajului lui Ion
+  pus de răspuns. Un card cu `raspuns` se arată închis (răspunsul ales, fără butoane). `capabilitati` primește **`carduri`**: Torqa arată cardurile doar dacă îl găsește
+  acolo și mesajul are `carduri` nevid; altfel rămâne pe `text`.
+- **`POST /api/asistent/fir/<id>/carduri/<card_id>`** (`<id>` = mesajul `brief`): corp `{"raspuns": "da"|"nu", "motiv": "…"}`; `motiv` e opțional, doar la `nu`, 1–200 (omis sau `null`
+  cât Ion n-a scris unul; un text gol sau doar spații → 400). Sesiune (cu CSRF), token de dispozitiv sau de mașină, fără autentificare 401. În **aceeași scriere** a firului se
+  pun răspunsul pe card și un mesaj al lui Ion (`cine: ion`, `tip: mesaj`, `stare: nou`, `raspuns_la` = brief, `text` = `Da: <descriere>` / `Nu: <descriere> (<motiv>)`,
+  `card: {mesaj, id, raspuns, actiune, descriere, motiv}`), exact ca la răspunsul la o întrebare cu opțiuni: conducătorul îl preia ca pe orice mesaj (la `da` face propunerea și răspunde în fir;
+  la `nu` o ține minte și nu răspunde nimic). Mesajul apare în chat ca o replică a lui Ion și nu intră în cele 30 pe oră.
+  Răspuns `201 {id, raspuns: {valoare, ts, motiv}}` (`id` = mesajul lui Ion). `404`: mesajul nu există, nu e al asistentului sau n-are cardul; `409`: cardul n-are `propunere`
+  sau a primit deja celălalt răspuns; **același răspuns a doua oară** (dublu-tap): `200 {id, raspuns, repetat: true}`, fără scriere. Briefului cu răspuns nu i se aplică plafonul de 500 de rânduri
+  în scrierea răspunsului (ca la întrebarea la care s-a răspuns). `rev` se mișcă pe brief și pe mesajul lui Ion, deci `?dupa=` și fluxul `evenimente` le aduc.
+
+**Ce trebuie să randeze Torqa.** Sus pe Torq se arată brieful cel mai nou cu `carduri` nevid (`tip: brief`, cel mai mare `ts`), ca un șir de carduri: `titlu` (rând îngroșat), `text`, iar la cardul cu `propunere`
+două butoane „Da” / „Nu” (la „Nu”, un câmp opțional „De ce?” trimis ca `motiv`; câmpul poate lipsi și nu blochează apăsarea). După răspuns (din `raspuns` al cardului, nu dintr-o stare locală: așa îl vede
+și al doilea dispozitiv) cardul arată alegerea făcută și nimic altceva de apăsat. Briefului nu i se răspunde ca într-o conversație: nu are bulă de răspuns și nu cere „Undo”; rezultatul unui „Da” vine ca un răspuns obișnuit al asistentului
+în fir, cu „Undo”-ul lui. Notificarea briefului e silențioasă (`silent`).
+
+**Compatibilitate.** Un Torqa fără v1.10 ignoră `carduri` și `card` și arată `text`-ul briefului (aceleași puncte, ca înainte). Un dashboard fără v1.10 respinge `carduri` cu 400 (câmp necunoscut): `atentie.py` repetă imediat
+postarea fără carduri (`CAMPURI_OPTIONALE_FIR`), deci brieful tot ajunge. Rollback: `git revert`; rândurile cu `carduri` și `card` rămân în `fir.jsonl` (câmpuri pe care un dashboard fără v1.10 le ignoră).
 
 ## Ce nu intră
 
