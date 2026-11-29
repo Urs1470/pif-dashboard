@@ -79,6 +79,12 @@
 # in ACEEASI scriere, un mesaj al lui Ion (`card: {mesaj, id, raspuns, actiune, descriere, motiv}`, stare `nou`) intra in coada conducatorului,
 # ca la raspunsul la o intrebare. Idempotent (acelasi raspuns de doua ori = 200), alt raspuns dupa primul = 409. `capabilitati`: `carduri`. Fara schema.
 #
+# v1.11 (resursele masinii): prezenta poate purta `resurse` {cpu, ram, swap, grele, coada, limita}: cat de ocupat e PC-ul (procesor, memorie, swap,
+# sloturile de lucrari grele ale IONPC, lucrarea cozii care ruleaza, limita de utilizare Claude). Coada (`tools/coada_plasare.py`) alege din ele pe ce
+# masina ruleaza o lucrare fara masina fixa: IONPC, apoi PC-ul de job, apoi serverul. Optional, ca `claude` din v1.3: un client care nu-l trimite nu
+# schimba nimic (cheia lipseste din GET); `GET /api/asistent` il da pe `masini[]` doar cat masina e online (o valoare veche ar minti). `capabilitati`:
+# `resurse`. Fara schema, fara migrare.
+#
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
 
@@ -188,7 +194,7 @@ ATASAMENTE_PE_ORA = 20
 MAX_ATASAMENTE_MESAJ = 4
 EXTENSII_ATASAMENT = {'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf'}
 TIPURI_DECLARATE = frozenset(EXTENSII_ATASAMENT) | {'image/jpg', 'application/octet-stream', ''}   # ce poate spune clientul
-CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri')   # v1.7-v1.10: ce stie serverul; clientul se poarta dupa lista
+CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse')   # v1.7-v1.11: ce stie serverul; clientul se poarta dupa lista
 RANDURI_VOCE_PE_CERERE = 50                         # v1.8: transcrierea vocala
 RANDURI_VOCE_PE_ORA = 300
 MAX_TEXT_VOCE = 2000
@@ -249,8 +255,10 @@ CAMPURI_VOCE = frozenset(('conversatie', 'randuri'))
 CAMPURI_RAND_VOCE = frozenset(('n', 'cine', 'text'))
 CAMPURI_REF = frozenset(('tip', 'id', 'titlu', 'sursa', 'masina', 'mod'))
 CAMPURI_OPTIUNE = frozenset(('id', 'eticheta'))
-CAMPURI_PREZENTA = frozenset(('activ', 'idle_s', 'versiune', 'claude'))
+CAMPURI_PREZENTA = frozenset(('activ', 'idle_s', 'versiune', 'claude', 'resurse'))
 CAMPURI_CLAUDE = frozenset(('logat', 'expira', 'verificat'))
+CAMPURI_RESURSE = frozenset(('cpu', 'ram', 'swap', 'grele', 'coada', 'limita'))          # v1.11: grupurile din `resurse` (fiecare optional sau null)
+MAX_MB = 16 * 1024 * 1024                         # v1.11: 16 TB in MB: o garda de tip, nu o regula de produs
 CAMPURI_PUSH = frozenset(('prioritate',))
 CAMPURI_DETALII = frozenset(('detalii',))
 CAMPURI_EDITARE = frozenset(('text', 'titlu'))                  # v1.5: PUT /api/asistent/fir/<id>
@@ -1441,7 +1449,7 @@ def _flux_evenimente_corp(cursor):
 # --------------------------------------------------------------------------- prezenta masinilor
 
 def _citeste_prezenta(strict=False):
-    """{id_masina: {ultima, activ, idle_s, versiune[, claude]}} din `prezenta.json`. Lipsa sau continut care nu se
+    """{id_masina: {ultima, activ, idle_s, versiune[, claude][, resurse]}} din `prezenta.json`. Lipsa sau continut care nu se
     poate citi = nicio masina n-a raportat (fiecare retrimite la un minut, deci nu are rost o copie `.corupt`).
     `strict` (sub blocare): o eroare de citire a fisierului (permisiuni, disc) se ridica, ca sa nu se rescrie
     fisierul cu o singura masina."""
@@ -1479,6 +1487,86 @@ def _claude_prezenta(corp):
     return {'logat': v['logat'], 'expira': v.get('expira'), 'verificat': v.get('verificat')}
 
 
+def _numar(obj, camp, cale, maxim, intreg=True, nul=False):
+    """v1.11: numar finit intre 0 si `maxim` (intreg sau, cu `intreg=False`, si fractionar; fractiile se rotunjesc la 2 zecimale). `nul`: null permis."""
+    v = obj.get(camp)
+    if v is None and nul:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or (isinstance(v, float) and not math.isfinite(v)) or not 0 <= v <= maxim \
+            or (intreg and not isinstance(v, int)):
+        raise EroareCorp('%s.%s: %s intre 0 si %s' % (cale, camp, 'intreg' if intreg else 'numar', maxim))
+    return v if intreg else round(float(v), 2)
+
+
+def _bool(obj, camp, cale):
+    if not isinstance(obj.get(camp), bool):
+        raise EroareCorp('%s.%s: trebuie sa fie true sau false' % (cale, camp))
+    return obj[camp]
+
+
+def _grup(resurse, nume, campuri):
+    """Grupul `nume` din `resurse`: None cand lipseste sau e null, altfel obiectul cu exact `campuri` (fara campuri in plus)."""
+    if resurse.get(nume) is None:
+        return None
+    return _obiect(resurse[nume], 'corpul.resurse.%s' % nume, campuri)
+
+
+def _resurse_prezenta(corp):
+    """Campul optional `resurse` al prezentei (v1.11): {cpu?: {nuclee 1-4096, utilizare_pct 0-100, incarcare_1m?: numar >= 0 | null}, ram?: {total_mb,
+    disponibil_mb <= total}, swap?: {total_mb, folosit_mb <= total}, grele?: {ocupate <= total, total, emulator: bool}, coada?: {ruleaza 0-1000},
+    limita?: {atinsa: bool, pana_la?: moment | null}}. Fiecare grup lipseste sau e null cand masina nu l-a putut masura (swap pe Windows, grele in afara
+    IONPC). -> dict normalizat (doar grupurile prezente) sau None cand campul lipseste (client vechi); camp necunoscut, tip gresit sau valoare in
+    afara intervalului: 400 cu calea."""
+    if corp.get('resurse') is None:
+        return None
+    r = _obiect(corp['resurse'], 'corpul.resurse', CAMPURI_RESURSE)
+    out = {}
+    g = _grup(r, 'cpu', frozenset(('nuclee', 'utilizare_pct', 'incarcare_1m')))
+    if g is not None:
+        c = 'corpul.resurse.cpu'
+        nuclee = _numar(g, 'nuclee', c, 4096)
+        if nuclee < 1:
+            raise EroareCorp('%s.nuclee: intreg intre 1 si 4096' % c)
+        out['cpu'] = {'nuclee': nuclee, 'utilizare_pct': _numar(g, 'utilizare_pct', c, 100),
+                      'incarcare_1m': _numar(g, 'incarcare_1m', c, 100000, intreg=False, nul=True)}
+    for nume, camp_folosit in (('ram', 'disponibil_mb'), ('swap', 'folosit_mb')):
+        g = _grup(r, nume, frozenset(('total_mb', camp_folosit)))
+        if g is not None:
+            c = 'corpul.resurse.%s' % nume
+            total, folosit = _numar(g, 'total_mb', c, MAX_MB), _numar(g, camp_folosit, c, MAX_MB)
+            if folosit > total:
+                raise EroareCorp('%s.%s: nu poate depasi total_mb' % (c, camp_folosit))
+            out[nume] = {'total_mb': total, camp_folosit: folosit}
+    g = _grup(r, 'grele', frozenset(('ocupate', 'total', 'emulator')))
+    if g is not None:
+        c = 'corpul.resurse.grele'
+        ocupate, total = _numar(g, 'ocupate', c, 1000), _numar(g, 'total', c, 1000)
+        if ocupate > total:
+            raise EroareCorp('%s.ocupate: nu poate depasi total' % c)
+        out['grele'] = {'ocupate': ocupate, 'total': total, 'emulator': _bool(g, 'emulator', c)}
+    g = _grup(r, 'coada', frozenset(('ruleaza',)))
+    if g is not None:
+        out['coada'] = {'ruleaza': _numar(g, 'ruleaza', 'corpul.resurse.coada', 1000)}
+    g = _grup(r, 'limita', frozenset(('atinsa', 'pana_la')))
+    if g is not None:
+        c = 'corpul.resurse.limita'
+        atinsa = _bool(g, 'atinsa', c)
+        if g.get('pana_la') is not None:
+            _moment(g['pana_la'], '%s.pana_la' % c)
+        out['limita'] = {'atinsa': atinsa, 'pana_la': g.get('pana_la')}
+    return out
+
+
+def _resurse_din_prezenta(r):
+    """`resurse` stocat -> forma din GET (acelasi validator ca la scriere), sau None daca masina nu le-a raportat sau randul stocat nu are forma buna."""
+    if not isinstance(r.get('resurse'), dict):
+        return None
+    try:
+        return _resurse_prezenta({'resurse': r['resurse']}) or None
+    except EroareCorp:
+        return None
+
+
 def _claude_din_prezenta(r):
     """`claude` stocat -> forma din GET, sau None daca masina nu l-a raportat sau randul stocat nu are forma buna."""
     c = r.get('claude')
@@ -1493,7 +1581,8 @@ def _masini(acum):
     ONLINE_S secunde; activ = online, `activ: true` si `idle_s` <= ACTIV_IDLE_S; altfel offline. O masina care n-a
     raportat niciodata e offline cu `ultima: null`. `idle_min` (minute intregi, rotunjite in jos) doar cand e online:
     la o masina offline valoarea raportata e veche, deci null. `claude` ({logat, expira, verificat}: loginul CLI al masinii, v1.3)
-    apare doar la masinile care l-au raportat; cheia lipseste altfel, deci un client vechi nu vede nicio schimbare."""
+    apare doar la masinile care l-au raportat; cheia lipseste altfel, deci un client vechi nu vede nicio schimbare. `resurse` (v1.11) la fel, si doar cat
+    masina e online."""
     prezenta = _citeste_prezenta()
     iesire = []
     for id_, nume in MASINI:
@@ -1511,6 +1600,9 @@ def _masini(acum):
         claude = _claude_din_prezenta(r)
         if claude is not None:
             masina['claude'] = claude
+        resurse = _resurse_din_prezenta(r) if stare != 'offline' else None      # v1.11: o masina offline n-are resurse (valoarea veche ar minti)
+        if resurse:
+            masina['resurse'] = resurse
         iesire.append(masina)
     return iesire
 
@@ -2025,8 +2117,8 @@ def _idle_s(corp):
 @login_required
 @_doar_masina
 def put_prezenta(masina):
-    """O masina spune ca e pornita: {activ: bool, idle_s: int >= 0, versiune?: <=40, claude?: {logat: bool, expira?, verificat?}}
-    (`claude` = loginul Claude CLI al masinii, optional: un client care nu-l trimite nu schimba nimic). Token de masina sau sesiune;
+    """O masina spune ca e pornita: {activ: bool, idle_s: int >= 0, versiune?: <=40, claude?: {logat: bool, expira?, verificat?}, resurse?: {...}}
+    (`claude` = loginul Claude CLI al masinii, `resurse` = cat de ocupata e, v1.11; ambele optionale: un client care nu le trimite nu schimba nimic). Token de masina sau sesiune;
     dispozitivul primeste 403; masina trebuie sa fie server, pc-job sau ionpc (404). `ultima` o pune serverul.
     Idempotent: aceeasi cerere de doua ori lasa aceeasi stare (doar `ultima` avanseaza). Raspuns: {ok, masina}."""
     if masina not in IDS_MASINI:
@@ -2041,11 +2133,14 @@ def put_prezenta(masina):
         idle_s = _idle_s(corp)
         versiune = _text(corp, 'versiune', 'corpul', 40, nevid=True) if corp.get('versiune') is not None else None
         claude = _claude_prezenta(corp)
+        resurse = _resurse_prezenta(corp)
     except EroareCorp as e:
         return _eroare(400, str(e))
     rand = {'ultima': _z(_acum()), 'activ': corp['activ'], 'idle_s': idle_s, 'versiune': versiune}
     if claude is not None:
         rand['claude'] = claude
+    if resurse is not None:
+        rand['resurse'] = resurse
     try:
         with _blocat():
             prezenta = _citeste_prezenta(True)

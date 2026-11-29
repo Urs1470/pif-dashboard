@@ -376,7 +376,7 @@ class Vedere(Baza):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
                              'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'],
-                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri'],
+                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse'],
                              'fir_rev': 0, 'fir_delta': False,
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
                              'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False, 'ultimele': [], 'erori': []},
@@ -2658,6 +2658,121 @@ class PrezentaClaude(Baza):
         self.assertNotIn('claude', m['server'])
 
 
+class PrezentaResurse(Baza):
+    """v1.11: `resurse` optional in prezenta = cat de ocupata e masina (procesor, memorie, swap, lucrari grele, lucrarea cozii, limita Claude). Compatibil in
+    ambele sensuri: un client care nu-l trimite nu schimba nimic (cheia lipseste din GET), iar cel care il trimite e validat strict."""
+
+    def raporteaza(self, masina='ionpc', token=FULL, **corp):
+        corp = dict({'activ': True, 'idle_s': 30}, **corp)
+        return self.client.put('/api/asistent/prezenta/%s' % masina, json=corp, headers=self.h(token))
+
+    def masini(self):
+        return {m['id']: m for m in self.vedere()['masini']}
+
+    COMPLET = {'cpu': {'nuclee': 32, 'utilizare_pct': 12, 'incarcare_1m': 3.14159},
+               'ram': {'total_mb': 31667, 'disponibil_mb': 20226}, 'swap': {'total_mb': 8191, 'folosit_mb': 4603},
+               'grele': {'ocupate': 2, 'total': 6, 'emulator': False}, 'coada': {'ruleaza': 1},
+               'limita': {'atinsa': True, 'pana_la': '2026-11-22T20:10:00Z'}}
+
+    def test_resursele_se_stocheaza_si_apar_in_get_doar_la_masina_care_le_a_raportat(self):
+        r = self.raporteaza('ionpc', resurse=self.COMPLET)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.raporteaza('server')
+        m = self.masini()
+        self.assertEqual(m['ionpc']['resurse'], dict(self.COMPLET, cpu={'nuclee': 32, 'utilizare_pct': 12, 'incarcare_1m': 3.14}), 'incarcarea se rotunjeste la 2 zecimale')
+        self.assertEqual(json.loads(self.fisier('prezenta.json'))['masini']['ionpc']['resurse'], m['ionpc']['resurse'])
+        self.assertNotIn('resurse', m['server'], 'un client vechi: cheia lipseste')
+        self.assertNotIn('resurse', m['pc-job'], 'nereportata niciodata: nici cheia')
+        self.assertEqual(set(m['server']), {'id', 'nume', 'stare', 'ultima', 'idle_min'}, 'forma veche, neschimbata')
+
+    def test_grupurile_lipsa_sau_null_nu_apar_si_incarcarea_poate_fi_null(self):
+        r = self.raporteaza('pc-job', resurse={'cpu': {'nuclee': 8, 'utilizare_pct': 5, 'incarcare_1m': None}, 'ram': {'total_mb': 16000, 'disponibil_mb': 9000},
+                                               'swap': None, 'grele': None})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(self.masini()['pc-job']['resurse'], {'cpu': {'nuclee': 8, 'utilizare_pct': 5, 'incarcare_1m': None},
+                                                              'ram': {'total_mb': 16000, 'disponibil_mb': 9000}})
+        self.assertEqual(self.raporteaza('pc-job', resurse={'cpu': {'nuclee': 8, 'utilizare_pct': 5}}).status_code, 200, 'incarcare_1m poate lipsi')
+        self.assertEqual(self.raporteaza('pc-job', resurse={}).status_code, 200)
+        self.assertNotIn('resurse', self.masini()['pc-job'], 'obiect gol = nimic de aratat')
+        self.assertEqual(self.raporteaza('pc-job', resurse=None).status_code, 200, 'null = lipsa')
+
+    def test_o_masina_offline_nu_arata_resurse(self):
+        self.raporteaza('ionpc', resurse=self.COMPLET)
+        self.acum = ACUM + timedelta(seconds=181)
+        m = self.masini()['ionpc']
+        self.assertEqual(m['stare'], 'offline')
+        self.assertNotIn('resurse', m, 'o valoare veche ar minti')
+        self.assertIn('resurse', json.loads(self.fisier('prezenta.json'))['masini']['ionpc'], 'ramane stocata')
+
+    def test_idempotent_si_ultima_raportare_inlocuieste_pe_cea_veche(self):
+        self.raporteaza('ionpc', resurse=self.COMPLET)
+        prima = self.fisier('prezenta.json')
+        self.assertEqual(self.raporteaza('ionpc', resurse=self.COMPLET).status_code, 200)
+        self.assertEqual(self.fisier('prezenta.json'), prima)
+        self.raporteaza('ionpc', resurse={'ram': {'total_mb': 100, 'disponibil_mb': 1}})
+        self.assertEqual(self.masini()['ionpc']['resurse'], {'ram': {'total_mb': 100, 'disponibil_mb': 1}})
+        self.raporteaza('ionpc')
+        self.assertNotIn('resurse', self.masini()['ionpc'], 'o raportare fara resurse nu le tine pe cele vechi')
+
+    def test_resurse_invalide_dau_400_cu_calea_si_nu_ating_fisierul(self):
+        ok = self.COMPLET
+        cazuri = (
+            ('x', 'corpul.resurse'), ([1], 'corpul.resurse'), ({'gpu': {}}, 'corpul.resurse.gpu'),
+            ({'cpu': 5}, 'corpul.resurse.cpu'), ({'cpu': {'nuclee': 0, 'utilizare_pct': 1}}, 'corpul.resurse.cpu.nuclee'),
+            ({'cpu': {'nuclee': 4, 'utilizare_pct': 101}}, 'corpul.resurse.cpu.utilizare_pct'),
+            ({'cpu': {'nuclee': 4, 'utilizare_pct': -1}}, 'corpul.resurse.cpu.utilizare_pct'),
+            ({'cpu': {'nuclee': 4, 'utilizare_pct': 1.5}}, 'corpul.resurse.cpu.utilizare_pct'),
+            ({'cpu': {'nuclee': 4, 'utilizare_pct': True}}, 'corpul.resurse.cpu.utilizare_pct'),
+            ({'cpu': {'nuclee': 4}}, 'corpul.resurse.cpu.utilizare_pct'),
+            ({'cpu': {'nuclee': 4, 'utilizare_pct': 1, 'incarcare_1m': 'mare'}}, 'corpul.resurse.cpu.incarcare_1m'),
+            ({'cpu': {'nuclee': 4, 'utilizare_pct': 1, 'incarcare_1m': -0.5}}, 'corpul.resurse.cpu.incarcare_1m'),
+            ({'cpu': {'nuclee': 4, 'utilizare_pct': 1, 'x': 1}}, 'corpul.resurse.cpu.x'),
+            ({'ram': {'total_mb': 100, 'disponibil_mb': 101}}, 'corpul.resurse.ram.disponibil_mb'),
+            ({'ram': {'total_mb': '100', 'disponibil_mb': 1}}, 'corpul.resurse.ram.total_mb'),
+            ({'ram': {'total_mb': 100}}, 'corpul.resurse.ram.disponibil_mb'),
+            ({'ram': {'total_mb': 10 ** 9, 'disponibil_mb': 1}}, 'corpul.resurse.ram.total_mb'),
+            ({'swap': {'total_mb': 10, 'folosit_mb': 11}}, 'corpul.resurse.swap.folosit_mb'),
+            ({'grele': {'ocupate': 7, 'total': 6, 'emulator': False}}, 'corpul.resurse.grele.ocupate'),
+            ({'grele': {'ocupate': 1, 'total': 6, 'emulator': 'nu'}}, 'corpul.resurse.grele.emulator'),
+            ({'coada': {'ruleaza': -1}}, 'corpul.resurse.coada.ruleaza'),
+            ({'coada': {'ruleaza': 1, 'x': 1}}, 'corpul.resurse.coada.x'),
+            ({'limita': {'atinsa': 1}}, 'corpul.resurse.limita.atinsa'),
+            ({'limita': {'atinsa': True, 'pana_la': 'maine'}}, 'corpul.resurse.limita.pana_la'),
+            ({'limita': {'atinsa': True, 'pana_la': '2026-11-22'}}, 'corpul.resurse.limita.pana_la'),
+            ({'limita': {'pana_la': None}}, 'corpul.resurse.limita.atinsa'),
+        )
+        for resurse, cale in cazuri:
+            with self.subTest(resurse=resurse):
+                r = self.raporteaza('ionpc', resurse=resurse)
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                self.assertIn(cale, r.get_json()['error'])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'prezenta.json')))
+        self.assertEqual(self.raporteaza('ionpc', resurse=ok).status_code, 200)
+
+    def test_un_client_fara_resurse_nu_vede_nicio_schimbare_si_cel_cu_claude_si_resurse_merge(self):
+        self.assertEqual(self.raporteaza('server').status_code, 200)
+        self.assertEqual(set(self.masini()['server']), {'id', 'nume', 'stare', 'ultima', 'idle_min'})
+        r = self.raporteaza('ionpc', claude={'logat': True}, resurse=self.COMPLET)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        m = self.masini()['ionpc']
+        self.assertTrue(m['claude']['logat'])
+        self.assertEqual(m['resurse']['ram'], {'total_mb': 31667, 'disponibil_mb': 20226})
+
+    def test_dispozitivul_nu_poate_raporta_resurse_si_capabilitatea_e_anuntata(self):
+        self.assertEqual(self.raporteaza('ionpc', token=DEVICE, resurse=self.COMPLET).status_code, 403)
+        self.assertIn('resurse', self.vedere()['capabilitati'])
+
+    def test_un_rand_stocat_cu_resurse_stricate_nu_strica_get(self):
+        os.makedirs(self.dir, exist_ok=True)
+        with open(os.path.join(self.dir, 'prezenta.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'masini': {'ionpc': {'ultima': '2026-11-22T08:00:00Z', 'activ': True, 'idle_s': 1, 'versiune': None, 'resurse': 'x'},
+                                  'server': {'ultima': '2026-11-22T08:00:00Z', 'activ': True, 'idle_s': 1, 'versiune': None,
+                                             'resurse': {'ram': {'total_mb': 1, 'disponibil_mb': 5}}}}}, fh)
+        m = self.masini()
+        self.assertNotIn('resurse', m['ionpc'])
+        self.assertNotIn('resurse', m['server'])
+
+
 # --------------------------------------------------------------------------- v1.2: detaliile unui mesaj
 
 class Detalii(Baza):
@@ -4207,7 +4322,7 @@ class CapabilitatiV17(Baza):
     def test_get_anunta_capabilitatile_si_pastreaza_ref_tipuri(self):
         for token in (DEVICE, FULL):
             v = self.vedere(token)
-            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri'])
+            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse'])
             self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'])
 
     def test_un_client_vechi_scrie_ca_inainte(self):
