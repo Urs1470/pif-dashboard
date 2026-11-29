@@ -20,6 +20,7 @@
 #   prezenta.json    ultima raportare a fiecarei masini (v1.1), atomic
 #   asistent.lock    doar blocarea (fcntl): doi workeri nu rescriu deodata
 #   detalii/<id>.md  detaliile (Markdown) unui mesaj al asistentului, un fisier per mesaj (v1.2), atomic
+#   atasamente/<id>.<ext>  pozele si PDF-urile mesajelor lui Ion (v1.7), atomic; nu se sterg (inca)
 #   live/<id>.json   textul partial al raspunsului la un mesaj al lui Ion, cat il scrie asistentul (v1.3), atomic;
 #                    efemer: se matura la 15 minute
 #
@@ -50,6 +51,12 @@
 # sub aceeasi blocare ca firul. Un text si un titlu identice cu cele de pe disc nu rescriu firul (200 cu `actualizat` vechi).
 # Fara schema, fara migrare; Torqa citeste tot firul la fiecare reimprospatare, deci un mesaj editat se vede fara schimbare in client.
 #
+# v1.7 (pasi, oprire, atasamente): mesajul asistentului `raspuns|info|rezultat` poate purta `pasi` (pana la 30 de {unealta, eticheta})
+# si `durata_s`; `POST/GET /api/asistent/fir/<id>/oprire` (Ion cere oprirea raspunsului, asistentul o citeste); `POST
+# /api/asistent/atasamente` (poza sau PDF, verificat dupa primii octeti, <= 10 MB, 20 pe ora) si `GET .../atasamente/<id>`;
+# mesajul lui Ion poarta `atasamente` (1-4 id-uri existente). `GET /api/asistent` anunta `capabilitati`. Fisiere sub
+# `atasamente/<id>.<ext>` (nu se matura inca); `oprire_ceruta`, `pasi`, `atasamente` stau pe randul din fir.jsonl. Fara schema.
+#
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
 
@@ -72,7 +79,8 @@ except ImportError:                               # Windows
     fcntl = None
     import msvcrt
 
-from flask import Blueprint, Response, g, jsonify, request, session, stream_with_context
+from flask import Blueprint, Response, g, jsonify, request, send_file, session, stream_with_context
+from werkzeug.exceptions import RequestEntityTooLarge
 
 from blueprints import fcm
 from blueprints.sistem import EroareCorp, _corp_json as _corp_json_brut, _lista, _obiect, _text
@@ -91,6 +99,7 @@ F_PREZENTA = 'prezenta.json'
 F_BLOCARE = 'asistent.lock'
 D_DETALII = 'detalii'
 D_LIVE = 'live'
+D_ATASAMENTE = 'atasamente'
 
 MAX_CORP_REGISTRU = 1024 * 1024
 MAX_CORP = 32 * 1024
@@ -132,6 +141,15 @@ TIPURI_ASISTENT = ('brief', 'alerta', 'raspuns', 'lucreaza', 'rezultat', 'info',
 TIPURI_CU_OPTIUNI = ('intrebare', 'asteapta')
 TIPURI_CU_SUGESTII = ('raspuns', 'info')            # v1.4: raspunsurile rapide (conversatia), nu deciziile (`optiuni`)
 MAX_SUGESTII, MAX_SUGESTIE = 3, 40
+TIPURI_CU_PASI = ('raspuns', 'info', 'rezultat')    # v1.7: pasii unui raspuns (cum a ajuns asistentul la el)
+MAX_PASI, MAX_ETICHETA_PAS, MAX_DURATA_S = 30, 120, 86400
+MAX_ATASAMENT = 10 * 1024 * 1024                    # v1.7: octeti pe fisier
+MARGINA_MULTIPART = 64 * 1024                       # antetele si delimitatorii formularului, peste fisier
+ATASAMENTE_PE_ORA = 20
+MAX_ATASAMENTE_MESAJ = 4
+EXTENSII_ATASAMENT = {'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf'}
+TIPURI_DECLARATE = frozenset(EXTENSII_ATASAMENT) | {'image/jpg', 'application/octet-stream', ''}   # ce poate spune clientul
+CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente')   # v1.7: ce stie serverul; clientul se poarta dupa lista
 MAX_TEXT_MESAJ, MAX_TITLU_MESAJ = 2000, 140               # v1.5: limitele textului si titlului la PUT /fir/<id> (ca la POST)
 MASINI = (('server', 'Server'), ('pc-job', 'PC job'), ('ionpc', 'IONPC'))   # ordinea din `masini`
 IDS_MASINI = tuple(m for m, _ in MASINI)
@@ -150,6 +168,8 @@ _RE_UID = re.compile(r'[0-9a-f]{12}')
 _RE_MSG = re.compile(r'm_[0-9a-f]{6,16}')
 _RE_FISIER_DETALII = re.compile(r'(m_[0-9a-f]{6,16})\.md')
 _RE_NUME_LIVE = re.compile(r'm_[0-9a-f]{6,16}\.json(\.[0-9a-f]{6}\.tmp)?')   # ce are voie sa stearga matura din `live/`
+_RE_ATASAMENT = re.compile(r'a_[0-9a-f]{12}')
+_RE_FISIER_ATASAMENT = re.compile(r'a_[0-9a-f]{12}\.(jpg|png|webp|pdf)')
 _RE_NUMAR = re.compile(r'[0-9]{1,9}')
 _RE_TMP_DETALII = re.compile(r'm_[0-9a-f]{6,16}\.md\.[0-9a-f]{6}\.tmp')   # ce lasa `_scrie_atomic` cand procesul moare la mijloc
 TMP_VECHI_S = 300                                  # un .tmp mai vechi de 5 minute nu mai e al nimanui
@@ -170,8 +190,9 @@ CAMPURI_PICAT = frozenset(('nume', 'detaliu'))
 CAMPURI_ACTIUNE = frozenset(('item_id', 'actiune', 'zile', 'din'))
 CAMPURI_CONSUMAT = frozenset(('rezultat', 'mesaj'))
 CAMPURI_FIR_ASISTENT = frozenset(('cine', 'tip', 'text', 'titlu', 'item_id', 'task_id', 'link', 'butoane',
-                                  'raspuns_la', 'push', 'optiuni', 'masina', 'ref', 'detalii', 'sugestii'))
-CAMPURI_FIR_ION = frozenset(('cine', 'text', 'sursa', 'raspuns_la', 'ref', 'tinta', 'alegere'))
+                                  'raspuns_la', 'push', 'optiuni', 'masina', 'ref', 'detalii', 'sugestii', 'pasi', 'durata_s'))
+CAMPURI_FIR_ION = frozenset(('cine', 'text', 'sursa', 'raspuns_la', 'ref', 'tinta', 'alegere', 'atasamente'))
+CAMPURI_PAS = frozenset(('unealta', 'eticheta'))
 CAMPURI_REF = frozenset(('tip', 'id', 'titlu', 'sursa', 'masina', 'mod'))
 CAMPURI_OPTIUNE = frozenset(('id', 'eticheta'))
 CAMPURI_PREZENTA = frozenset(('activ', 'idle_s', 'versiune', 'claude'))
@@ -501,6 +522,38 @@ def _sugestii(corp, cale):
     return sugestii
 
 
+def _pasi(corp, cale):
+    """v1.7: cel mult 30 de pasi {unealta 1-80, eticheta 1-120}, fara caractere de control, camp necunoscut = 400. Se stocheaza fara
+    spatiile de la capete. Lista goala e valida (raspuns fara pasi)."""
+    pasi = []
+    for ix, p in enumerate(_lista(corp, 'pasi', cale, MAX_PASI)):
+        c = '%s.pasi[%d]' % (cale, ix)
+        _obiect(p, c, CAMPURI_PAS)
+        pas = {}
+        for camp, maxim in (('unealta', MAX_UNEALTA), ('eticheta', MAX_ETICHETA_PAS)):
+            v = _text(p, camp, c, maxim, nevid=True).strip()
+            _fara_control(v, '%s.%s' % (c, camp))
+            pas[camp] = v
+        pasi.append(pas)
+    return pasi
+
+
+def _atasamente(corp, cale):
+    """v1.7: 1-4 id-uri `a_<12 hex>` unice, fiecare cu fisier pe disc (altfel 400, cu calea elementului)."""
+    ids = _lista(corp, 'atasamente', cale, MAX_ATASAMENTE_MESAJ)
+    if not ids:
+        raise EroareCorp('%s.atasamente: minimum 1 atasament' % cale)
+    for ix, id_ in enumerate(ids):
+        c = '%s.atasamente[%d]' % (cale, ix)
+        if not isinstance(id_, str) or not _RE_ATASAMENT.fullmatch(id_):
+            raise EroareCorp('%s: id de atasament (a_...)' % c)
+        if ids.index(id_) != ix:
+            raise EroareCorp('%s: duplicat' % c)
+        if _gaseste_atasament(id_) is None:
+            raise EroareCorp('%s: atasament necunoscut' % c)
+    return list(ids)
+
+
 # Caractere care nu au ce cauta intr-un link: de control (C0, DEL, C1), separatoare de linie si de paragraf,
 # marcajele de directie (bidi) cu care un nume de fisier sau un host se poate rasturna la afisare.
 _LINK_INTERZISE = frozenset(chr(c) for c in (*range(0, 32), *range(127, 160), 0x061C, 0x200E, 0x200F,
@@ -758,6 +811,10 @@ def _mesaj(r, cu_detalii):
             'optiuni': r.get('optiuni') if isinstance(r.get('optiuni'), list) else [],
             'sugestii': r.get('sugestii') if isinstance(r.get('sugestii'), list) else [],
             'actualizat': r.get('actualizat'),
+            'pasi': r.get('pasi') if isinstance(r.get('pasi'), list) else [],
+            'durata_s': r.get('durata_s') if isinstance(r.get('durata_s'), int) and not isinstance(r.get('durata_s'), bool) else None,
+            'oprire_ceruta': r.get('oprire_ceruta') if isinstance(r.get('oprire_ceruta'), str) else None,
+            'atasamente': r.get('atasamente') if isinstance(r.get('atasamente'), list) else [],
             'masina': r.get('masina'),
             'raspuns': r.get('raspuns') if isinstance(r.get('raspuns'), dict) else None,
             'are_detalii': r['id'] in cu_detalii}
@@ -861,6 +918,52 @@ def _matura_detalii(ramase):
             sterge(ce)
         except OSError:
             logger.warning('Asistent: %s/%s nu s-a putut sterge', D_DETALII, ce, exc_info=True)
+
+
+# --------------------------------------------------------------------------- atasamente (v1.7)
+
+def _gaseste_atasament(id_):
+    """(cale absoluta, tip) al fisierului unui atasament, sau None. Id-ul se potriveste STRICT cu `a_<12 hex>` (nu poate contine
+    `/`, `\\`, `..` sau NUL), iar extensia vine dintr-o lista inchisa: numele nu iese din `atasamente/`. Cale absoluta, fiindca
+    `send_file` socoteste o cale relativa fata de directorul aplicatiei, nu al procesului."""
+    if not isinstance(id_, str) or not _RE_ATASAMENT.fullmatch(id_):
+        return None
+    for tip, ext in EXTENSII_ATASAMENT.items():
+        cale = os.path.abspath(_cale(os.path.join(D_ATASAMENTE, '%s.%s' % (id_, ext))))
+        if os.path.isfile(cale):
+            return cale, tip
+    return None
+
+
+def _tip_dupa_octeti(octeti):
+    """Tipul fisierului dupa primii octeti (nu dupa ce spune clientul), sau None."""
+    if octeti.startswith(b'\xff\xd8\xff'):
+        return 'image/jpeg'
+    if octeti.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'image/png'
+    if octeti[:4] == b'RIFF' and octeti[8:12] == b'WEBP':
+        return 'image/webp'
+    if octeti.startswith(b'%PDF-'):
+        return 'application/pdf'
+    return None
+
+
+def _momente_atasamente(acum):
+    """Momentele (timestamp) ale incarcarilor din ultima ora, crescator: data modificarii fisierului, pusa de `_scrie_atomic`
+    din ceasul aplicatiei. OSError se ridica (sub blocare: fara numaratoare, fara scriere)."""
+    limita = acum.timestamp() - 3600
+    try:
+        nume = os.listdir(_cale(D_ATASAMENTE))
+    except FileNotFoundError:
+        return []
+    momente = []
+    for n in nume:
+        if _RE_FISIER_ATASAMENT.fullmatch(n):
+            with contextlib.suppress(FileNotFoundError):
+                m = os.stat(_cale(os.path.join(D_ATASAMENTE, n))).st_mtime
+                if m > limita:
+                    momente.append(m)
+    return sorted(momente)
 
 
 # --------------------------------------------------------------------------- live (v1.3)
@@ -1282,6 +1385,24 @@ def get_fir_noi():
     return jsonify([_mesaj(r, cu_detalii) for r in _citeste_fir() if r.get('cine') == 'ion' and r.get('stare') == 'nou'])
 
 
+@asistent_bp.route('/api/asistent/fir/<id_>/oprire', methods=['GET'])
+@login_required
+@_doar_masina
+def get_oprire(id_):
+    """v1.7: asistentul intreaba daca Ion a cerut oprirea raspunsului la mesajul `<id_>`: {id, oprire_ceruta: ISO | null}. Token de masina
+    sau sesiune; dispozitivul 403. 404 id invalid sau necunoscut, 409 mesajul nu e al lui Ion. Citire pura, fara blocare. Raspunsul nu
+    depinde de stare: dupa `gata` sau `eroare` tot da valoarea scrisa (sau null)."""
+    if not _RE_MSG.fullmatch(id_):
+        return _eroare(404, 'mesaj necunoscut')
+    rand = next((r for r in _citeste_fir() if r['id'] == id_), None)
+    if rand is None:
+        return _eroare(404, 'mesaj necunoscut')
+    if rand.get('cine') != 'ion':
+        return _eroare(409, 'mesajul nu e al lui Ion: nu are oprire')
+    ts = rand.get('oprire_ceruta')
+    return jsonify({'id': id_, 'oprire_ceruta': ts if isinstance(ts, str) else None})
+
+
 @asistent_bp.route('/api/asistent/fir/<id_>/stare', methods=['POST'])
 @login_required
 @_doar_masina
@@ -1501,7 +1622,7 @@ def put_prezenta(masina):
 @login_required
 def get_asistent():
     """Vederea pentru pagina System: registrul (doar itemii activi), veghea, ultimele 100 de mesaje,
-    actiunile in asteptare, starea push-ului, `masini` (prezenta, v1.1) si `ref_tipuri` (v1.6: ce tipuri de `ref` primeste serverul). Sesiune sau orice Bearer valid
+    actiunile in asteptare, starea push-ului, `masini` (prezenta, v1.1), `ref_tipuri` (v1.6: ce tipuri de `ref` primeste serverul) si `capabilitati` (v1.7). Sesiune sau orice Bearer valid
     (inclusiv dispozitivul). Fara registru urcat: `registru.generat = null`, `items = []`, `veghe = null`."""
     acum = _acum()
     cu_detalii = _ids_detalii()
@@ -1517,6 +1638,7 @@ def get_asistent():
     return jsonify({
         'v': 1, 'acum': _z(acum),
         'ref_tipuri': list(TIPURI_REF),
+        'capabilitati': list(CAPABILITATI),
         'registru': vedere_registru,
         'veghe': veghe,
         'fir': [_mesaj(r, cu_detalii) for r in _citeste_fir()[-FIR_IN_VEDERE:]],
@@ -1676,6 +1798,7 @@ def _fir_ion(corp, via):
         alegere = _text(corp, 'alegere', 'corpul', 40, nevid=True) if corp.get('alegere') is not None else None
         if alegere is not None and raspuns_la is None:
             raise EroareCorp('corpul.alegere: doar impreuna cu raspuns_la')
+        atasamente = _atasamente(corp, 'corpul') if corp.get('atasamente') is not None else []
     except EroareCorp as e:
         return _eroare(400, str(e))
     acum = _acum()
@@ -1705,7 +1828,7 @@ def _fir_ion(corp, via):
             rand = {'id': _id_mesaj(randuri), 'ts': _z(acum), 'cine': 'ion', 'tip': 'mesaj', 'titlu': None,
                     'text': text, 'sursa': sursa, 'item_id': None, 'task_id': None, 'link': None,
                     'butoane': [], 'raspuns_la': raspuns_la, 'stare': 'nou', 'stare_detaliu': None, 'via': via,
-                    'ref': ref, 'tinta': tinta, 'alegere': alegere}
+                    'ref': ref, 'tinta': tinta, 'alegere': alegere, 'atasamente': atasamente}
             if intrebare is not None:
                 intrebare['raspuns'] = {'optiune': alegere, 'ts': rand['ts']}
             randuri.append(rand)
@@ -1749,6 +1872,15 @@ def _fir_asistent(corp):
             if tip not in TIPURI_CU_SUGESTII:
                 raise EroareCorp('corpul.sugestii: doar la %s' % '|'.join(TIPURI_CU_SUGESTII))
             sugestii = _sugestii(corp, 'corpul')
+        pasi, durata_s = [], None
+        if corp.get('pasi') is not None or corp.get('durata_s') is not None:
+            for camp in ('pasi', 'durata_s'):
+                if corp.get(camp) is not None and tip not in TIPURI_CU_PASI:
+                    raise EroareCorp('corpul.%s: doar la %s' % (camp, '|'.join(TIPURI_CU_PASI)))
+            if corp.get('pasi') is not None:
+                pasi = _pasi(corp, 'corpul')
+            if corp.get('durata_s') is not None:
+                durata_s = _intreg(corp, 'durata_s', 'corpul', 0, MAX_DURATA_S)
         masina = _enum(corp, 'masina', 'corpul', IDS_MASINI) if corp.get('masina') is not None else None
         ref = _ref(corp['ref'], 'corpul.ref') if corp.get('ref') is not None else None
         detalii = _detalii_text(corp, 'corpul') if corp.get('detalii') is not None else None
@@ -1764,7 +1896,8 @@ def _fir_asistent(corp):
             rand = {'id': _id_mesaj(randuri), 'ts': _z(_acum()), 'cine': 'asistent', 'tip': tip, 'titlu': titlu,
                     'text': text, 'sursa': None, 'item_id': item_id, 'task_id': task_id, 'link': link,
                     'butoane': butoane, 'raspuns_la': raspuns_la, 'stare': None, 'stare_detaliu': None, 'via': None,
-                    'optiuni': optiuni, 'masina': masina, 'ref': ref, 'raspuns': None, 'sugestii': sugestii}
+                    'optiuni': optiuni, 'masina': masina, 'ref': ref, 'raspuns': None, 'sugestii': sugestii,
+                    'pasi': pasi, 'durata_s': durata_s}
             randuri.append(rand)
             if detalii is not None:
                 # Intai fisierul, apoi firul: daca scrierea firului pica, fisierul se scoate si cererea da 500 fara
@@ -1835,6 +1968,102 @@ def post_fir():
     if cine not in ('asistent', 'ion'):
         return _eroare(400, 'corpul.cine: asistent sau ion')
     return _fir_asistent(corp) if cine == 'asistent' else _fir_ion(corp, 'masina')
+
+
+@asistent_bp.route('/api/asistent/fir/<id_>/oprire', methods=['POST'])
+@login_required
+def post_oprire(id_):
+    """v1.7: Ion cere oprirea raspunsului la mesajul lui `<id_>` (butonul Stop). Sesiune sau orice Bearer valid (inclusiv dispozitivul);
+    corpul nu conta. Mesajul trebuie sa fie `nou` sau `preluat`: pune `oprire_ceruta` pe randul din fir si da 202 {id, oprire_ceruta}.
+    Idempotent: a doua cerere pastreaza primul moment si da acelasi raspuns. 404 id invalid sau necunoscut, 409 mesajul nu e al lui Ion
+    sau e deja `gata`/`eroare`. Asistentul citeste cererea cu `GET .../oprire`; serverul nu opreste nimic singur."""
+    if not _RE_MSG.fullmatch(id_):
+        return _eroare(404, 'mesaj necunoscut')
+    try:
+        with _blocat():
+            randuri = _citeste_fir(True)
+            rand = next((r for r in randuri if r['id'] == id_), None)
+            if rand is None:
+                return _eroare(404, 'mesaj necunoscut')
+            if rand.get('cine') != 'ion':
+                return _eroare(409, 'mesajul nu e al lui Ion: nu are ce opri')
+            if rand.get('stare') not in ('nou', 'preluat'):
+                return _eroare(409, 'raspunsul e deja terminat (stare: %s)' % rand.get('stare'))
+            if not isinstance(rand.get('oprire_ceruta'), str):
+                rand['oprire_ceruta'] = _z(_acum())
+                _scrie_fir(randuri)
+            ts = rand['oprire_ceruta']
+    except OSError:
+        logger.exception('Asistent: scrierea firului a esuat pe disc')
+        return _eroare(500, 'Eroare pe disc la salvarea cererii de oprire.')
+    return jsonify({'id': id_, 'oprire_ceruta': ts}), 202
+
+
+@asistent_bp.route('/api/asistent/atasamente', methods=['POST'])
+@login_required
+def post_atasament():
+    """v1.7: urca o poza sau un PDF pe care Ion il ataseaza unui mesaj. Sesiune sau orice Bearer valid. Multipart, campul `fisier`;
+    numele fisierului nu se foloseste si nu se pastreaza. Tipul se hotaraste dupa primii octeti (JPEG, PNG, WebP, PDF), nu dupa ce zice
+    clientul: un tip declarat in afara listei (sau `application/octet-stream`/gol, care se accepta) si octeti necunoscuti dau 415.
+    Pana la 10 MB (413; plafonul de 32 KB al corpurilor JSON nu se aplica aici), 20 de incarcari pe ora (429 cu Retry-After; se numara
+    fisierele scrise, nu cererile respinse). 400: lipseste campul sau fisierul e gol. Se scrie atomic ca `atasamente/a_<12 hex>.<ext>`
+    (600), numaratoarea si scrierea sub blocarea asistentului. Fiecare cerere face un fisier nou: o retrimitere dubleaza (clientul
+    retine id-ul din raspuns). Raspuns 201: {id, tip, marime}."""
+    mare = 'fisier prea mare (maxim %d MB)' % (MAX_ATASAMENT // 1024 // 1024)
+    limita = MAX_ATASAMENT + MARGINA_MULTIPART
+    if request.content_length is not None and request.content_length > limita:
+        return _eroare(413, mare)
+    request.max_content_length = limita                        # si fara Content-Length (chunked): werkzeug se opreste la limita
+    try:
+        f = request.files.get('fisier')
+    except RequestEntityTooLarge:
+        return _eroare(413, mare)
+    if f is None:
+        return _eroare(400, 'corpul: lipseste fisierul (camp multipart `fisier`)')
+    declarat = (f.mimetype or '').lower()
+    if declarat not in TIPURI_DECLARATE:
+        return _eroare(415, 'tip nepermis (permise: %s)' % ', '.join(EXTENSII_ATASAMENT))
+    octeti = f.stream.read(MAX_ATASAMENT + 1)
+    if len(octeti) > MAX_ATASAMENT:
+        return _eroare(413, mare)
+    if not octeti:
+        return _eroare(400, 'fisierul e gol')
+    tip = _tip_dupa_octeti(octeti)
+    if tip is None:
+        return _eroare(415, 'continutul nu e JPEG, PNG, WebP sau PDF')
+    acum = _acum()
+    try:
+        with _blocat():
+            momente = _momente_atasamente(acum)
+            if len(momente) >= ATASAMENTE_PE_ORA:
+                asteapta = int(momente[len(momente) - ATASAMENTE_PE_ORA] + 3600 - acum.timestamp()) + 1
+                return _eroare(429, 'prea multe atasamente (maxim %d pe ora)' % ATASAMENTE_PE_ORA, **{'Retry-After': max(1, asteapta)})
+            while True:
+                id_ = 'a_' + secrets.token_hex(6)
+                if _gaseste_atasament(id_) is None:
+                    break
+            _scrie_atomic(os.path.join(D_ATASAMENTE, '%s.%s' % (id_, EXTENSII_ATASAMENT[tip])), octeti, acum)
+    except OSError:
+        logger.exception('Asistent: scrierea atasamentului a esuat pe disc')
+        return _eroare(500, 'Eroare pe disc la salvarea atasamentului.')
+    return jsonify({'id': id_, 'tip': tip, 'marime': len(octeti)}), 201
+
+
+@asistent_bp.route('/api/asistent/atasamente/<id_>', methods=['GET'])
+@login_required
+def get_atasament(id_):
+    """v1.7: fisierul unui atasament, cu tipul stabilit la urcare (din octeti). Sesiune sau orice Bearer valid (dispozitiv, masina).
+    `Cache-Control: private, max-age=86400`, `nosniff`, `inline`; suporta If-None-Match si Range. 404 id care nu e `a_<12 hex>` sau
+    necunoscut (nicio cale din id nu ajunge pe disc inainte de potrivirea stricta)."""
+    gasit = _gaseste_atasament(id_)
+    if gasit is None:
+        return _eroare(404, 'atasament necunoscut')
+    cale, tip = gasit
+    raspuns = send_file(cale, mimetype=tip, conditional=True, etag=True, max_age=86400)
+    raspuns.headers['Cache-Control'] = 'private, max-age=86400'
+    raspuns.headers['X-Content-Type-Options'] = 'nosniff'
+    raspuns.headers['Content-Disposition'] = 'inline'
+    return raspuns
 
 
 # --------------------------------------------------------------------------- rute: tokenurile push

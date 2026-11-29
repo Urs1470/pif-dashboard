@@ -5,7 +5,7 @@ laptop-server), un fir de chat cu asistentul (mesajele lui Ion devin taskuri în
 vin înapoi în fir) și notificări push native prin FCM. pif-dashboard e doar **depozitul și poșta**: stochează
 registrul, acțiunile, firul și tokenurile și trimite push-ul. Nu rulează LLM și nu creează taskuri.
 Codul: `blueprints/asistent.py` (rutele), `blueprints/fcm.py` (transportul FCM, doar bibliotecă standard). v1.1 (aditiv: `ref`, `tinta`,
-`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”.
+`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”. v1.7 (aditiv: `pasi` și `durata_s` pe răspuns, butonul Stop, poze și PDF atașate la mesaj, `capabilitati` în `GET`): secțiunea „v1.7”.
 
 Trei părți vorbesc prin pif-dashboard (fișiere ca `blueprints/sistem.py`, fără tabele, fără migrare):
 - **asistentul** de pe laptop-server (`tools/asistent/atentie.py` în Knowledge), cu tokenul de MAȘINĂ;
@@ -24,6 +24,7 @@ pif-dashboard rulează pe același laptop-server ca asistentul (gunicorn, 127.0.
 | `push.json` | tokenurile FCM ale dispozitivelor, drepturi 600 | atomic, max 20 |
 | `prezenta.json` | ultima raportare a fiecărei mașini (v1.1) | atomic |
 | `detalii/<id>.md` | detaliile (Markdown) unui mesaj al asistentului, un fișier per mesaj (v1.2) | atomic, drepturi 600; cade cu mesajul |
+| `atasamente/<id>.<ext>` | pozele și PDF-urile atașate mesajelor lui Ion, un fișier per atașament (v1.7) | atomic, drepturi 600; **nu se șterg** (vezi v1.7, „Retenție”) |
 | `asistent.lock` | doar blocarea (fcntl): doi workeri nu rescriu deodată | — |
 
 Ca la `/api/sistem`: fișierele nu intră în backup, nu au schemă; registrul se reface la fiecare rulare a
@@ -119,6 +120,7 @@ sunt obligatorii; `termen`, `prima_data`, `amanat_pana`, `link` pot lipsi sau fi
 `stare_detaliu` (aditiv): `mesaj`-ul de la `POST .../stare`. `via` (aditiv): de unde vine mesajul lui Ion, pus de server după felul
 autentificării (sesiune cu PIN, token de dispozitiv, token de mașină); `null` la mesajele asistentului. Clientul nu-l poate trimite (400).
 `actualizat` (aditiv, v1.5): momentul ultimei editări (`PUT /api/asistent/fir/<id>`), `null` cât mesajul n-a fost editat.
+`pasi` (listă, `[]`), `durata_s` (întreg sau `null`), `oprire_ceruta` (ISO sau `null`) și `atasamente` (listă de id-uri, `[]`) (aditiv, v1.7): vezi secțiunea „v1.7”.
 
 ## Push FCM (în backend)
 
@@ -334,6 +336,62 @@ doar `item|decizie|verificare|job|istoric`; orice altă valoare dădea 400. Făr
 
 Rollback: `git revert` al commitului v1.6; mesajele deja scrise cu `ref.tip: task|proiect` rămân în `fir.jsonl`, iar la citire nu se validează (`_mesaj` le întoarce
 cum sunt), deci nimic nu se strică; doar un client care le-ar retrimite ar primi 400.
+
+## v1.7 (2026-11-29, aditiv): pașii răspunsului, Stop și poze atașate
+
+Ion vrea asistentul din Torqa la fel de comod ca Claude Desktop: răspunsul arată pașii pe care i-a făcut, un buton Stop cât răspunde și poze atașate
+mesajului (plăcuța unui drive, afișajul cu o defecțiune). Torqa și asistentul (`tools/asistent` din Knowledge) se scriu în paralel pe contractul de mai jos.
+Trei rute noi, două câmpuri pe mesajul asistentului, unul pe mesajul lui Ion; fără schemă și fără migrare (firul rămâne `fir.jsonl`, atașamentele sunt fișiere).
+
+**1. Pașii unui răspuns.** Mesajul asistentului de tip `raspuns`, `info` sau `rezultat` (`POST /api/asistent/fir`, token de mașină) poate purta:
+- `pasi`: listă de cel mult 30 de `{"unealta": 1–80 de caractere, "eticheta": 1–120}`, fără caractere de control, stocate fără spațiile de la capete; un câmp necunoscut
+  într-un pas, un pas gol sau peste limită → 400 cu calea (`corpul.pasi[1].eticheta`). Lista goală e validă.
+- `durata_s`: întreg 0–86400 (bool, text sau zecimal → 400).
+- Ambele opționale (`null` = lipsă). La alt tip de mesaj (`brief`, `alerta`, `lucreaza`, `intrebare`, `asteapta`) → 400 `corpul.pasi: doar la raspuns|info|rezultat`; mesajul lui Ion nu le primește (camp necunoscut).
+- `GET /api/asistent` și `fir/noi` le întorc pe fiecare mesaj: `pasi: []` și `durata_s: null` când lipsesc.
+
+**2. Stop.** Butonul din Torqa cere oprirea răspunsului la un mesaj al lui Ion; asistentul o citește și își oprește lucrul (serverul nu oprește nimic singur).
+- `POST /api/asistent/fir/<id>/oprire`: sesiune (cu CSRF) sau orice Bearer valid, inclusiv dispozitivul, ca `POST /fir`. Corpul nu contează. Mesajul `<id>` trebuie să fie al lui Ion
+  (`cine: ion`) și să fie `nou` sau `preluat`: se pune `oprire_ceruta: <ts>` pe rândul din fir și răspunsul e **202** `{"id", "oprire_ceruta"}`.
+  **Idempotent:** a doua cerere păstrează primul moment, întoarce același 202 și nu rescrie firul. **409** când mesajul e `gata` sau `eroare` (nu mai are ce opri; nu se scrie nimic) sau nu e al lui
+  Ion; **404** pentru un id care nu e `m_<hex>` sau nu e în fir; 401 fără token; 500 la eroare de disc.
+- `GET /api/asistent/fir/<id>/oprire`: doar token de mașină sau sesiune, ca `fir/noi` (dispozitivul 403) → **200** `{"id", "oprire_ceruta": ts | null}`; 404 necunoscut, 409 mesajul nu e al lui Ion.
+  Răspunde la fel și după `gata`/`eroare` (ce s-a scris rămâne). Asistentul îl interoghează cât lucrează la mesaj; limita generală de 60 de cereri pe minut pe IP se aplică (un poll la 2 s are loc).
+- `oprire_ceruta` apare pe fiecare mesaj din `GET /api/asistent` și din `fir/noi` (`null` când lipsește, și pe mesajele asistentului).
+
+**3. Atașamente.**
+- `POST /api/asistent/atasamente`: sesiune (cu CSRF) sau orice Bearer valid; `multipart/form-data`, câmpul `fisier`. Numele fișierului trimis de client nu se folosește și nu se păstrează.
+  Tipul se hotărăște **după primii octeți**: JPEG (`FF D8 FF`), PNG (semnătura de 8 octeți), WebP (`RIFF….WEBP`), PDF (`%PDF-` la început). Tipul declarat de client se verifică doar ca filtru:
+  în afara `image/jpeg|jpg|png|webp`, `application/pdf`, `application/octet-stream` sau gol → **415**; unul permis dar diferit de octeți se acceptă, iar fișierul rămâne cu tipul din octeți (deci și
+  `Content-Type`-ul servit). Octeți care nu sunt niciunul din cele patru → **415**. Până la **10 MB** (10 485 760 de octeți), altfel **413** (verificat din `Content-Length` și, fără el, de werkzeug la
+  10 MB + 64 KB; plafonul de 32 KB al corpurilor JSON nu se aplică aici, iar `MAX_CONTENT_LENGTH` general e 200 MB). Câmp lipsă sau fișier gol → **400**. Limită proprie: **20 de încărcări pe oră**,
+  a 21-a → **429** cu `Retry-After` (un loc se eliberează când iese din fereastră cea mai veche; se numără fișierele scrise, nu cererile respinse; comună tuturor tokenurilor; numărătoarea vine din data
+  modificării fișierelor din `atasamente/`, deci nu are stare separată). Se scrie atomic ca `<UPLOAD_FOLDER>/asistent/atasamente/<id>.<ext>` (`jpg|png|webp|pdf`, drepturi 600), numărătoarea și scrierea sub
+  blocarea asistentului. **201** `{"id": "a_<12 hex>", "tip": "image/jpeg|…", "marime": <octeți>}`. **Retrimiterea dublează** fișierul (fără cheie de idempotență, ca la `POST /fir`): clientul
+  păstrează id-ul din răspuns. Eroare de disc → 500, fără fișier rămas.
+- `GET /api/asistent/atasamente/<id>`: sesiune sau orice Bearer valid (dispozitiv, mașină). Fișierul cu `Content-Type`-ul stabilit la urcare, `Cache-Control: private, max-age=86400`,
+  `X-Content-Type-Options: nosniff`, `Content-Disposition: inline`; `ETag` și `If-None-Match` (304), `Range`. **404** pentru orice id care nu se potrivește strict cu `a_[0-9a-f]{12}` (nicio cale din
+  id nu ajunge pe disc: `..`, `/`, `%2e`, majuscule, sufix) sau nu are fișier. De notat: `X-Frame-Options: DENY` (antet general al aplicației) rămâne, deci un PDF nu se arată într-un `iframe`;
+  clientul îl deschide direct sau îl descarcă.
+- Mesajul lui Ion (`POST /api/asistent/fir`, `CAMPURI_FIR_ION`) primește `atasamente`: listă de **1–4** id-uri unice, fiecare cu fișier pe disc; un id necunoscut, în alt format, duplicat, lista goală sau
+  peste 4 → **400** cu calea (`corpul.atasamente[1]: atasament necunoscut`), fără nicio scriere în fir. Mesajul rămâne cu `text` obligatoriu (clientul trimite, de pildă, „Ce scrie aici?”). Se stochează pe
+  rândul din fir și se întoarce în `GET /api/asistent` și în `fir/noi` ca `atasamente` (`[]` când lipsesc), deci asistentul își ia fișierele cu `GET .../atasamente/<id>` și tokenul de mașină.
+  Mesajul asistentului nu primește `atasamente` (camp necunoscut, 400).
+
+**4. Capabilități.** `GET /api/asistent` primește `capabilitati: ["ref-task", "pasi", "oprire", "atasamente"]` (și păstrează `ref_tipuri`). Clientul arată Stop, poze și pași doar când cheia lor e în listă;
+un dashboard fără v1.7 nu are cheia, iar clientul cade pe comportamentul de dinainte.
+
+**Retenție (neacoperită încă).** Atașamentele **nu se șterg și nu se mătură**: rămân pe disc cât există `uploads/`, chiar dacă mesajul lor a căzut din fir la plafonul de 500. Limita de 20 pe oră și 10 MB pe
+fișier dă cel mult 200 MB pe oră în cel mai rău caz; la o poză de telefon (2–5 MB) și câteva pe zi e de ordinul zecilor de MB pe zi. Fișierele nu intră în backup (ca `detalii/` și `uploads/` în general).
+Spațiul liber de pe laptop-server nu s-a verificat aici. O mătură (de exemplu fișierele de peste 90 de zile care nu mai sunt în niciun mesaj din fir) e următorul pas și are nevoie de o decizie despre
+cât ține Ion pozele; până atunci se urmărește mărimea `uploads/asistent/atasamente/`.
+
+**Compatibilitate.** Un Torqa fără v1.7 ignoră `capabilitati`, `pasi`, `durata_s`, `oprire_ceruta`, `atasamente` din răspunsuri și nu trimite nimic nou; un Torqa v1.7 pe un dashboard fără v1.7 nu găsește
+`capabilitati` și rămâne la comportamentul vechi (un `atasamente` trimis acolo ar primi 400). Asistentul fără v1.7 nu trimite `pasi`/`durata_s` și nu citește `oprire`; cu v1.7 pe un dashboard vechi, `pasi`
+ar primi 400, deci asistentul trimite câmpurile doar când `capabilitati` le conține.
+
+Rollback: `git revert` al commitului v1.7. Rândurile deja scrise cu `pasi`, `durata_s`, `oprire_ceruta` sau `atasamente` rămân în `fir.jsonl` și nu se validează la citire (un dashboard fără v1.7 nu le întoarce);
+fișierele din `atasamente/` rămân pe disc și se pot șterge cu directorul. Fără schemă, fără migrare.
 
 ## Ce nu intră
 

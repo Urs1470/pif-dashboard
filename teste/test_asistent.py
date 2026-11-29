@@ -42,10 +42,18 @@ v1.5 (clasa `EditareV15`):
     masina sau sesiune (dispozitiv 403, fara token 401), text 1-2000 dupa strip, `titlu` <= 140 sau null (il sterge), alt camp 400 cu calea,
     404 la id invalid / necunoscut / scos la plafon; pune `actualizat`, nu atinge `ts`, nu trimite push, scrie sub blocarea firului;
     text identic = 200 fara rescrierea firului; `actualizat` pe fiecare mesaj din GET (null cat n-a fost editat).
+v1.7 (clasa `PasiV17`, `OprireV17`, `AtasamenteV17`, `CapabilitatiV17`):
+  - `pasi` (<= 30 de {unealta 1-80, eticheta 1-120}) si `durata_s` (0-86400) doar pe `raspuns|info|rezultat` ale asistentului, `[]`/null
+    cand lipsesc, camp necunoscut in pas = 400; `POST/GET .../fir/<id>/oprire`: 202 idempotent pe `nou|preluat`, 409 pe `gata|eroare` si pe
+    mesajul asistentului, 404, token (dispozitivul doar la POST, la GET 403), `oprire_ceruta` in GET si in `fir/noi`;
+  - `POST /api/asistent/atasamente`: tipul dupa primii octeti, 10 MB, 20 pe ora, 600 pe disc, atomic, token de sesiune cu CSRF, de
+    dispozitiv si de masina; `GET .../atasamente/<id>` cu antetele cerute si fara iesire din director; `atasamente` pe mesajul lui Ion;
+  - `capabilitati` in GET.
 Directorul datelor e unul temporar: un test nu scrie niciodata in `uploads/` din proiect. Nicio proba nu atinge
 reteaua: `fcm.trimite_date` sau `fcm._http_post` sunt inlocuite.
 """
 
+import io
 import json
 import os
 import shutil
@@ -306,6 +314,7 @@ class Vedere(Baza):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
                              'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'],
+                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente'],
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
                              'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False},
                              'masini': [{'id': i, 'nume': n, 'stare': 'offline', 'ultima': None, 'idle_min': None}
@@ -352,7 +361,8 @@ class Vedere(Baza):
         self.assertEqual((len(fir), fir[0]['text'], fir[-1]['text']), (100, 'mesaj 30', 'mesaj 129'))
         self.assertEqual(set(fir[0]), {'id', 'ts', 'cine', 'tip', 'titlu', 'text', 'sursa', 'item_id', 'task_id',
                                         'link', 'butoane', 'raspuns_la', 'stare', 'stare_detaliu', 'via',
-                                        'ref', 'tinta', 'alegere', 'optiuni', 'masina', 'raspuns', 'are_detalii', 'sugestii', 'actualizat'})
+                                        'ref', 'tinta', 'alegere', 'optiuni', 'masina', 'raspuns', 'are_detalii', 'sugestii', 'actualizat',
+                                    'pasi', 'durata_s', 'oprire_ceruta', 'atasamente'})
         self.assertEqual(fir[0]['butoane'], [])
 
     def test_sesiunea_si_tokenul_de_masina_citesc_la_fel(self):
@@ -574,7 +584,7 @@ class Fir(Baza):
                              'butoane': [], 'raspuns_la': None, 'stare': 'nou', 'stare_detaliu': None,
                              'via': 'dispozitiv', 'ref': None, 'tinta': 'auto', 'alegere': None, 'optiuni': [],
                              'masina': None, 'raspuns': None, 'are_detalii': False, 'sugestii': [],
-                             'actualizat': None})
+                             'actualizat': None, 'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': []})
 
     def test_sursa_implicita_scris_si_cine_ion_acceptat(self):
         self.scrie_ion(cine='ion')
@@ -3484,3 +3494,536 @@ class Live(Baza):
             blocuri = self.blocuri(self.flux(id_))
         self.assertEqual([b[0] for b in blocuri], ['retry: 2000', 'id: 1'])
         self.assertEqual(self.somnuri, 1, 'un singur ciclu a esuat; apoi fisierul se citeste si fluxul se inchide la gata')
+
+
+# --------------------------------------------------------------------------- v1.7
+
+JPEG = b'\xff\xd8\xff\xe0\x00\x10JFIF' + b'j' * 200
+PNG = b'\x89PNG\r\n\x1a\n' + b'p' * 200
+WEBP = b'RIFF\x24\x00\x00\x00WEBPVP8 ' + b'w' * 200
+PDF = b'%PDF-1.4\n' + b'd' * 200 + b'\n%%EOF\n'
+EXEMPLE = {'image/jpeg': (JPEG, 'jpg'), 'image/png': (PNG, 'png'), 'image/webp': (WEBP, 'webp'), 'application/pdf': (PDF, 'pdf')}
+
+
+class PasiV17(Baza):
+    """v1.7: `pasi` si `durata_s` pe mesajul asistentului."""
+
+    PASI = [{'unealta': 'Read', 'eticheta': 'a citit fault-codes.md'}, {'unealta': 'Grep', 'eticheta': 'a cautat F30011'}]
+
+    def test_pasii_si_durata_se_stocheaza_si_se_intorc_in_get(self):
+        for tip in ('raspuns', 'info', 'rezultat'):
+            with self.subTest(tip=tip):
+                r = self.scrie_asistent(tip=tip, pasi=self.PASI, durata_s=42)
+                self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+                rand = self.randuri('fir.jsonl')[-1]
+                self.assertEqual((rand['pasi'], rand['durata_s']), (self.PASI, 42))
+                m = self.vedere()['fir'][-1]
+                self.assertEqual((m['pasi'], m['durata_s']), (self.PASI, 42))
+                self.acum += timedelta(minutes=2)
+
+    def test_fara_pasi_get_da_lista_goala_si_null(self):
+        self.scrie_asistent(tip='raspuns')
+        self.scrie_ion()
+        for m in self.vedere()['fir']:
+            self.assertEqual((m['pasi'], m['durata_s']), ([], None), m['cine'])
+        for m in self.noi():
+            self.assertEqual((m['pasi'], m['durata_s']), ([], None))
+
+    def test_null_si_lista_goala_sunt_valide(self):
+        self.assertEqual(self.scrie_asistent(tip='rezultat', pasi=None, durata_s=None).status_code, 201)
+        r = self.scrie_asistent(tip='rezultat', pasi=[], durata_s=0)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        m = self.vedere()['fir'][-1]
+        self.assertEqual((m['pasi'], m['durata_s']), ([], 0))
+
+    def test_spatiile_de_la_capete_se_taie(self):
+        self.assertEqual(self.scrie_asistent(tip='info', pasi=[{'unealta': ' Bash ', 'eticheta': '  a rulat testul\t'}]).status_code, 201)
+        self.assertEqual(self.vedere()['fir'][-1]['pasi'], [{'unealta': 'Bash', 'eticheta': 'a rulat testul'}])
+
+    def test_limitele(self):
+        pas = {'unealta': 'u' * 80, 'eticheta': 'e' * 120}
+        r = self.scrie_asistent(tip='rezultat', pasi=[pas] * 30, durata_s=86400)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertEqual(len(self.vedere()['fir'][-1]['pasi']), 30)
+        cazuri = (('31 de pasi', {'pasi': [pas] * 31}, 'corpul.pasi'),
+                  ('unealta 81', {'pasi': [dict(pas, unealta='u' * 81)]}, 'corpul.pasi[0].unealta'),
+                  ('eticheta 121', {'pasi': [dict(pas, eticheta='e' * 121)]}, 'corpul.pasi[0].eticheta'),
+                  ('durata 86401', {'durata_s': 86401}, 'corpul.durata_s'),
+                  ('durata -1', {'durata_s': -1}, 'corpul.durata_s'))
+        for nume, camp, cale in cazuri:
+            with self.subTest(nume):
+                r = self.scrie_asistent(tip='rezultat', **camp)
+                self.assertEqual(r.status_code, 400)
+                self.assertIn(cale, r.get_json()['error'])
+
+    def test_pasi_invalizi_dau_400_cu_calea_si_nu_scriu_nimic(self):
+        cazuri = (('nu e lista', {'pasi': 'Read'}, 'corpul.pasi'),
+                  ('pasul nu e obiect', {'pasi': ['Read']}, 'corpul.pasi[0]'),
+                  ('camp necunoscut', {'pasi': [{'unealta': 'a', 'eticheta': 'b', 'durata': 1}]}, 'corpul.pasi[0].durata'),
+                  ('fara unealta', {'pasi': [{'eticheta': 'b'}]}, 'corpul.pasi[0].unealta'),
+                  ('fara eticheta', {'pasi': [self.PASI[0], {'unealta': 'a'}]}, 'corpul.pasi[1].eticheta'),
+                  ('unealta goala', {'pasi': [{'unealta': '  ', 'eticheta': 'b'}]}, 'corpul.pasi[0].unealta'),
+                  ('eticheta goala', {'pasi': [{'unealta': 'a', 'eticheta': ''}]}, 'corpul.pasi[0].eticheta'),
+                  ('unealta numar', {'pasi': [{'unealta': 5, 'eticheta': 'b'}]}, 'corpul.pasi[0].unealta'),
+                  ('control in eticheta', {'pasi': [{'unealta': 'a', 'eticheta': 'x\ny'}]}, 'corpul.pasi[0].eticheta'),
+                  ('control in unealta', {'pasi': [{'unealta': 'a\x00', 'eticheta': 'b'}]}, 'corpul.pasi[0].unealta'),
+                  ('durata text', {'durata_s': '5'}, 'corpul.durata_s'),
+                  ('durata bool', {'durata_s': True}, 'corpul.durata_s'),
+                  ('durata zecimala', {'durata_s': 1.5}, 'corpul.durata_s'))
+        for nume, camp, cale in cazuri:
+            with self.subTest(nume):
+                r = self.scrie_asistent(tip='rezultat', **camp)
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                self.assertIn(cale, r.get_json()['error'])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+
+    def test_alte_tipuri_de_mesaj_nu_primesc_pasi_si_nici_durata(self):
+        for tip, extra in (('brief', {}), ('alerta', {}), ('lucreaza', {}),
+                           ('intrebare', {'optiuni': [{'id': 'da', 'eticheta': 'Da'}]}),
+                           ('asteapta', {'optiuni': [{'id': 'da', 'eticheta': 'Da'}]})):
+            for camp in ({'pasi': self.PASI}, {'durata_s': 5}, {'pasi': []}):
+                with self.subTest(tip=tip, camp=list(camp)):
+                    r = self.scrie_asistent(tip=tip, **extra, **camp)
+                    self.assertEqual(r.status_code, 400)
+                    self.assertIn('corpul.%s' % list(camp)[0], r.get_json()['error'])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+
+    def test_mesajul_lui_ion_nu_are_pasi(self):
+        for camp in ({'pasi': self.PASI}, {'durata_s': 3}):
+            r = self.scrie_ion(**camp)
+            self.assertEqual(r.status_code, 400)
+            self.assertIn('camp necunoscut', r.get_json()['error'])
+
+    def test_dispozitivul_nu_scrie_ca_asistent_nici_cu_pasi(self):
+        r = self.scrie_asistent(token=DEVICE, tip='rezultat', pasi=self.PASI)
+        self.assertEqual(r.status_code, 403)
+
+    def test_pasii_apar_si_in_get_cu_tokenul_de_masina(self):
+        self.scrie_asistent(tip='rezultat', pasi=self.PASI, durata_s=7)
+        self.assertEqual(self.vedere(FULL)['fir'][-1]['pasi'], self.PASI)
+
+
+class OprireV17(Baza):
+    """v1.7: butonul Stop. `POST/GET /api/asistent/fir/<id>/oprire`."""
+
+    def ion(self):
+        r = self.scrie_ion()
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        return r.get_json()['id']
+
+    def opreste(self, id_, token=DEVICE, **extra):
+        return self.client.post('/api/asistent/fir/%s/oprire' % id_, headers=self.h(token), **extra)
+
+    def citeste(self, id_, token=FULL):
+        return self.client.get('/api/asistent/fir/%s/oprire' % id_, headers=self.h(token))
+
+    def mesaj(self, id_):
+        return next(m for m in self.vedere()['fir'] if m['id'] == id_)
+
+    def test_cererea_pe_un_mesaj_nou_da_202_si_se_stocheaza(self):
+        id_ = self.ion()
+        self.acum += timedelta(seconds=30)
+        r = self.opreste(id_)
+        self.assertEqual((r.status_code, r.get_json()), (202, {'id': id_, 'oprire_ceruta': '2026-11-22T08:00:30Z'}))
+        self.assertEqual(self.randuri('fir.jsonl')[0]['oprire_ceruta'], '2026-11-22T08:00:30Z')
+        m = self.mesaj(id_)
+        self.assertEqual((m['oprire_ceruta'], m['stare']), ('2026-11-22T08:00:30Z', 'nou'), 'starea o schimba doar asistentul')
+        self.assertEqual(self.noi()[0]['oprire_ceruta'], '2026-11-22T08:00:30Z')
+
+    def test_cererea_pe_un_mesaj_preluat_da_202(self):
+        id_ = self.ion()
+        self.assertEqual(self.stare(id_, 'preluat').status_code, 200)
+        r = self.opreste(id_)
+        self.assertEqual(r.status_code, 202, r.get_data(as_text=True))
+        self.assertEqual(self.mesaj(id_)['stare'], 'preluat')
+        self.assertEqual(self.citeste(id_).get_json()['oprire_ceruta'], '2026-11-22T08:00:00Z')
+
+    def test_a_doua_cerere_pastreaza_primul_moment(self):
+        id_ = self.ion()
+        prima = self.opreste(id_).get_json()
+        continut = self.fisier('fir.jsonl')
+        self.acum += timedelta(minutes=5)
+        r = self.opreste(id_, token=FULL)
+        self.assertEqual((r.status_code, r.get_json()), (202, prima))
+        self.assertEqual(self.fisier('fir.jsonl'), continut, 'a doua cerere nu rescrie firul')
+
+    def test_se_poate_cere_cu_sesiune_dispozitiv_si_masina(self):
+        for token in (DEVICE, FULL):
+            with self.subTest(token=token):
+                self.assertEqual(self.opreste(self.ion(), token=token).status_code, 202)
+                self.acum += timedelta(minutes=2)
+        id_ = self.ion()
+        self.login()
+        self.assertEqual(self.client.post('/api/asistent/fir/%s/oprire' % id_).status_code, 403, 'sesiunea cere CSRF')
+        csrf = {'X-CSRF-Token': self.client.get_cookie('csrf_token').value}
+        r = self.client.post('/api/asistent/fir/%s/oprire' % id_, headers=csrf)
+        self.assertEqual(r.status_code, 202, r.get_data(as_text=True))
+
+    def test_fara_token_401_si_nimic_scris(self):
+        id_ = self.ion()
+        for token in (None, 'gresit'):
+            self.assertEqual(self.opreste(id_, token=token).status_code, 401)
+        self.assertNotIn('oprire_ceruta', self.randuri('fir.jsonl')[0])
+
+    def test_mesaj_terminat_da_409_si_nu_scrie_nimic(self):
+        for stare in ('gata', 'eroare'):
+            with self.subTest(stare=stare):
+                id_ = self.ion()
+                self.assertEqual(self.stare(id_, stare).status_code, 200)
+                r = self.opreste(id_)
+                self.assertEqual(r.status_code, 409)
+                self.assertIn(stare, r.get_json()['error'])
+                self.assertIsNone(self.mesaj(id_)['oprire_ceruta'])
+                self.acum += timedelta(minutes=2)
+
+    def test_mesajul_asistentului_da_409(self):
+        id_ = self.scrie_asistent().get_json()['id']
+        r = self.opreste(id_)
+        self.assertEqual(r.status_code, 409)
+        self.assertIn('nu e al lui Ion', r.get_json()['error'])
+        self.assertIsNone(self.mesaj(id_)['oprire_ceruta'])
+
+    def test_id_necunoscut_sau_invalid_da_404(self):
+        self.ion()
+        for id_ in ('m_ffffff', 'x', 'm_zz', 'm_1', '..', 'm_' + 'a' * 17):
+            with self.subTest(id=id_):
+                self.assertEqual(self.opreste(id_).status_code, 404)
+                self.assertEqual(self.citeste(id_).status_code, 404)
+
+    def test_eroare_de_disc_da_500_fara_moment_stocat(self):
+        id_ = self.ion()
+        with mock.patch.object(asistent, '_scrie_atomic', side_effect=OSError('disc plin')):
+            self.assertEqual(self.opreste(id_).status_code, 500)
+        self.assertNotIn('oprire_ceruta', self.randuri('fir.jsonl')[0])
+
+    def test_get_fara_cerere_da_null_si_cu_cerere_momentul(self):
+        id_ = self.ion()
+        r = self.citeste(id_)
+        self.assertEqual((r.status_code, r.get_json()), (200, {'id': id_, 'oprire_ceruta': None}))
+        self.opreste(id_)
+        self.assertEqual(self.citeste(id_).get_json(), {'id': id_, 'oprire_ceruta': '2026-11-22T08:00:00Z'})
+        self.assertEqual(self.stare(id_, 'gata').status_code, 200)
+        self.assertEqual(self.citeste(id_).get_json()['oprire_ceruta'], '2026-11-22T08:00:00Z', 'dupa gata tot se citeste')
+
+    def test_get_doar_masina_si_sesiune(self):
+        id_ = self.ion()
+        self.assertEqual(self.citeste(id_, token=None).status_code, 401)
+        r = self.citeste(id_, token=DEVICE)
+        self.assertEqual(r.status_code, 403)
+        self.assertIn('dispozitiv', r.get_json()['error'])
+        self.login()
+        self.assertEqual(self.client.get('/api/asistent/fir/%s/oprire' % id_).status_code, 200, 'sesiunea trece, ca la fir/noi')
+
+    def test_get_pe_mesajul_asistentului_da_409(self):
+        id_ = self.scrie_asistent().get_json()['id']
+        self.assertEqual(self.citeste(id_).status_code, 409)
+
+    def test_mesajele_lui_ion_fara_cerere_au_null_in_get_si_cele_ale_asistentului_la_fel(self):
+        self.ion()
+        self.scrie_asistent()
+        self.assertEqual([m['oprire_ceruta'] for m in self.vedere()['fir']], [None, None])
+
+    def test_o_cerere_nu_atinge_celelalte_mesaje(self):
+        a, b = self.ion(), None
+        self.acum += timedelta(minutes=2)
+        b = self.ion()
+        self.opreste(a)
+        self.assertEqual([m['oprire_ceruta'] for m in self.vedere()['fir']], ['2026-11-22T08:02:00Z', None])
+        self.assertEqual(b, self.vedere()['fir'][1]['id'])
+
+
+class AtasamenteV17(Baza):
+    """v1.7: `POST /api/asistent/atasamente`, `GET .../atasamente/<id>` si `atasamente` pe mesajul lui Ion."""
+
+    def dir_at(self):
+        return os.path.join(self.dir, 'atasamente')
+
+    def pe_disc(self):
+        return sorted(os.listdir(self.dir_at())) if os.path.isdir(self.dir_at()) else []
+
+    def urca(self, octeti=JPEG, tip='image/jpeg', nume='poza.jpg', token=DEVICE, camp='fisier', client=None, **extra):
+        return (client or self.client).post('/api/asistent/atasamente', headers=self.h(token), content_type='multipart/form-data',
+                                            data={camp: (io.BytesIO(octeti), nume, tip)}, **extra)
+
+    def urca_ok(self, octeti=JPEG, tip='image/jpeg', **kw):
+        r = self.urca(octeti, tip, **kw)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        return r.get_json()['id']
+
+    def citeste(self, id_, token=DEVICE):
+        r = self.client.get('/api/asistent/atasamente/%s' % id_, headers=self.h(token))
+        r.get_data()
+        r.close()                                         # send_file tine fisierul deschis pana la close()
+        return r
+
+    # ----- urcarea
+
+    def test_fiecare_tip_se_accepta_si_se_stocheaza_cu_extensia_lui(self):
+        for tip, (octeti, ext) in EXEMPLE.items():
+            with self.subTest(tip=tip):
+                r = self.urca(octeti, tip, nume='x.' + ext)
+                self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+                corp = r.get_json()
+                self.assertEqual(sorted(corp), ['id', 'marime', 'tip'])
+                self.assertRegex(corp['id'], r'^a_[0-9a-f]{12}$')
+                self.assertEqual((corp['tip'], corp['marime']), (tip, len(octeti)))
+                cale = os.path.join(self.dir_at(), '%s.%s' % (corp['id'], ext))
+                with open(cale, 'rb') as fh:
+                    self.assertEqual(fh.read(), octeti)
+                self.assertEqual(stat.S_IMODE(os.stat(cale).st_mode), 0o600)
+        self.assertEqual(len(self.pe_disc()), 4)
+        self.assertEqual([n for n in self.pe_disc() if n.endswith('.tmp')], [], 'scriere atomica: niciun .tmp ramas')
+
+    def test_numele_trimis_de_client_nu_se_foloseste(self):
+        id_ = self.urca_ok(nume='../../etc/passwd.jpg')
+        self.assertEqual(self.pe_disc(), [id_ + '.jpg'])
+
+    def test_doua_urcari_dau_doua_id_uri(self):
+        a, b = self.urca_ok(), self.urca_ok()
+        self.assertNotEqual(a, b)
+        self.assertEqual(len(self.pe_disc()), 2)
+
+    def test_tokenurile(self):
+        self.assertEqual(self.urca(token=None).status_code, 401)
+        self.assertEqual(self.urca(token='gresit').status_code, 401)
+        self.assertEqual(self.pe_disc(), [], 'fara token nu se scrie nimic')
+        for token in (DEVICE, FULL):
+            with self.subTest(token=token):
+                self.assertEqual(self.urca(token=token).status_code, 201)
+        self.login()
+        r = self.urca(token=None)
+        self.assertEqual(r.status_code, 403, 'sesiunea cere CSRF')
+        csrf = {'X-CSRF-Token': self.client.get_cookie('csrf_token').value}
+        r = self.client.post('/api/asistent/atasamente', headers=csrf, content_type='multipart/form-data',
+                             data={'fisier': (io.BytesIO(PNG), 'a.png', 'image/png')})
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertEqual(len(self.pe_disc()), 3)
+
+    def test_tipul_se_hotaraste_dupa_octeti_nu_dupa_ce_zice_clientul(self):
+        html = b'<html><script>alert(1)</script></html>'
+        cazuri = (('html declarat jpeg', html, 'image/jpeg'), ('html declarat pdf', html, 'application/pdf'),
+                  ('jpeg declarat html', JPEG, 'text/html'), ('jpeg declarat svg', JPEG, 'image/svg+xml'),
+                  ('pdf declarat video', PDF, 'video/mp4'), ('riff fara webp', b'RIFF\x24\x00\x00\x00WAVEfmt ' + b'x' * 50, 'image/webp'),
+                  ('png trunchiat', b'\x89PNG\r\n', 'image/png'), ('un singur octet', b'\xff', 'image/jpeg'),
+                  ('pdf fara antet', b'x%PDF-1.4', 'application/pdf'), ('gif', b'GIF89a' + b'g' * 50, 'image/gif'))
+        for nume, octeti, tip in cazuri:
+            with self.subTest(nume):
+                r = self.urca(octeti, tip)
+                self.assertEqual(r.status_code, 415, r.get_data(as_text=True))
+        self.assertEqual(self.pe_disc(), [])
+
+    def test_tip_declarat_neutru_sau_gresit_dar_permis_trece_cu_tipul_din_octeti(self):
+        for octeti, declarat, asteptat in ((PNG, 'application/octet-stream', 'image/png'), (JPEG, 'image/jpg', 'image/jpeg'),
+                                           (WEBP, 'image/jpeg', 'image/webp'), (PDF, 'application/octet-stream', 'application/pdf')):
+            with self.subTest(declarat=declarat, asteptat=asteptat):
+                r = self.urca(octeti, declarat)
+                self.assertEqual((r.status_code, r.get_json()['tip']), (201, asteptat), r.get_data(as_text=True))
+                self.assertEqual(self.citeste(r.get_json()['id']).content_type, asteptat)
+
+    def test_lipsa_campului_fisier_gol_sau_corp_gresit_dau_400(self):
+        self.assertEqual(self.urca(camp='altceva').status_code, 400)
+        self.assertEqual(self.urca(b'').status_code, 400)
+        r = self.client.post('/api/asistent/atasamente', json={'fisier': 'x'}, headers=self.h(DEVICE))
+        self.assertEqual(r.status_code, 400)
+        r = self.client.post('/api/asistent/atasamente', headers=self.h(DEVICE))
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.pe_disc(), [])
+
+    def test_marimea_la_limita_trece_si_peste_ea_da_413(self):
+        la_limita = JPEG + b'0' * (10 * 1024 * 1024 - len(JPEG))
+        self.assertEqual(len(la_limita), 10 * 1024 * 1024)
+        id_ = self.urca_ok(la_limita)
+        self.assertEqual(os.path.getsize(os.path.join(self.dir_at(), id_ + '.jpg')), 10 * 1024 * 1024)
+        r = self.urca(la_limita + b'0')
+        self.assertEqual(r.status_code, 413, r.get_data(as_text=True))
+        self.assertIn('10 MB', r.get_json()['error'])
+        self.assertEqual(self.pe_disc(), [id_ + '.jpg'], 'respinsul nu lasa nimic pe disc')
+
+    def test_un_corp_mult_peste_limita_da_413_inainte_sa_fie_citit(self):
+        r = self.urca(JPEG + b'0' * (11 * 1024 * 1024))
+        self.assertEqual(r.status_code, 413)
+        self.assertEqual(self.pe_disc(), [])
+
+    def test_fara_content_length_limita_tot_se_aplica(self):
+        limita = asistent.MAX_ATASAMENT + asistent.MARGINA_MULTIPART
+        antet = b'--X\r\nContent-Disposition: form-data; name="fisier"; filename="a.jpg"\r\nContent-Type: image/jpeg\r\n\r\n'
+        corp = antet + JPEG + b'0' * (limita + 10) + b'\r\n--X--\r\n'
+        r = self.client.post('/api/asistent/atasamente', headers=self.h(DEVICE), input_stream=io.BytesIO(corp),
+                             content_type='multipart/form-data; boundary=X')
+        self.assertEqual(r.status_code, 413, r.get_data(as_text=True))
+        self.assertEqual(self.pe_disc(), [])
+
+    def test_plafonul_de_32_kb_al_corpurilor_json_nu_se_aplica(self):
+        self.assertGreater(100 * 1024, asistent.MAX_CORP)
+        self.assertEqual(self.urca(JPEG + b'0' * (100 * 1024)).status_code, 201)
+
+    def test_a_21_a_incarcare_pe_ora_da_429_cu_retry_after(self):
+        for i in range(20):
+            self.urca_ok()
+            self.acum += timedelta(seconds=10)
+        r = self.urca()                                   # prima a fost la 08:00:00, acum e 08:03:20
+        self.assertEqual(r.status_code, 429, r.get_data(as_text=True))
+        self.assertEqual(r.headers['Retry-After'], str(3600 - 200 + 1))
+        self.assertEqual(len(self.pe_disc()), 20)
+        self.acum += timedelta(seconds=3401)             # iese din fereastra prima incarcare
+        self.urca_ok()
+        self.assertEqual(self.urca().status_code, 429, 'se elibereaza cate un loc, nu 20')
+
+    def test_cererile_respinse_nu_consuma_din_limita(self):
+        for _ in range(25):
+            self.assertEqual(self.urca(b'nu e poza', 'image/jpeg').status_code, 415)
+        for _ in range(20):
+            self.urca_ok()
+        self.assertEqual(self.urca().status_code, 429)
+
+    def test_limita_e_comuna_tuturor_tokenurilor(self):
+        for i in range(20):
+            self.urca_ok(token=DEVICE if i % 2 else FULL)
+        self.assertEqual(self.urca(token=FULL).status_code, 429)
+        self.assertEqual(self.urca(token=DEVICE).status_code, 429)
+
+    def test_eroare_de_disc_da_500_si_nu_lasa_fisiere(self):
+        with mock.patch.object(asistent, '_scrie_atomic', side_effect=OSError('disc plin')):
+            self.assertEqual(self.urca().status_code, 500)
+        self.assertEqual(self.pe_disc(), [])
+
+    # ----- citirea
+
+    def test_get_da_fisierul_cu_tipul_si_antetele_cerute(self):
+        for tip, (octeti, ext) in EXEMPLE.items():
+            with self.subTest(tip=tip):
+                id_ = self.urca_ok(octeti, tip)
+                r = self.citeste(id_)
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual(r.get_data(), octeti)
+                self.assertEqual(r.content_type, tip)
+                self.assertEqual(r.headers['Cache-Control'], 'private, max-age=86400')
+                self.assertEqual(r.headers['X-Content-Type-Options'], 'nosniff')
+                self.assertEqual(r.headers['Content-Disposition'], 'inline')
+
+    def test_get_cu_orice_fel_de_token(self):
+        id_ = self.urca_ok()
+        self.assertEqual(self.citeste(id_, token=None).status_code, 401)
+        self.assertEqual(self.citeste(id_, token='gresit').status_code, 401)
+        for token in (DEVICE, FULL):
+            self.assertEqual(self.citeste(id_, token=token).status_code, 200)
+        self.login()
+        r = self.client.get('/api/asistent/atasamente/%s' % id_)
+        self.assertEqual(r.status_code, 200)
+        r.close()
+
+    def test_get_conditional_da_304(self):
+        id_ = self.urca_ok()
+        etag = self.citeste(id_).headers['ETag']
+        r = self.client.get('/api/asistent/atasamente/%s' % id_, headers=dict(self.h(DEVICE), **{'If-None-Match': etag}))
+        self.assertEqual(r.status_code, 304)
+        r.close()
+
+    def test_get_cu_range_da_206(self):
+        id_ = self.urca_ok(PDF, 'application/pdf')
+        r = self.client.get('/api/asistent/atasamente/%s' % id_, headers=dict(self.h(DEVICE), Range='bytes=0-4'))
+        self.assertEqual((r.status_code, r.get_data()), (206, b'%PDF-'))
+        r.close()
+
+    def test_get_necunoscut_sau_cu_id_gresit_da_404(self):
+        self.urca_ok()
+        os.makedirs(self.dir_at(), exist_ok=True)
+        for nume in ('a_000000000000.gif', 'a_000000000001.txt', 'secret.jpg'):
+            with open(os.path.join(self.dir_at(), nume), 'wb') as fh:
+                fh.write(JPEG)
+        with open(os.path.join(self.dir, 'fir.jsonl'), 'wb') as fh:
+            fh.write(b'')
+        for id_ in ('a_ffffffffffff', 'a_000000000000', 'a_000000000001', 'secret', '..', 'a_abc', 'a_' + 'f' * 13, 'a_' + 'F' * 12,
+                    'a_ffffffffffff.jpg', '%2e%2e', 'a_ffffffffffff%00', '..%2Ffir.jsonl', '%2e%2e%2f%2e%2e%2fapp.py', 'm_abcdef'):
+            with self.subTest(id=id_):
+                self.assertEqual(self.citeste(id_).status_code, 404)
+
+    def test_get_nu_iese_din_director_nici_cu_o_legatura_in_id(self):
+        # `a_<12 hex>` ramane singura forma: nu exista nicio cale prin care id-ul sa contina separatori
+        self.assertIsNone(asistent._gaseste_atasament('../fir'))
+        self.assertIsNone(asistent._gaseste_atasament('a_000000000000/../../x'))
+        self.assertIsNone(asistent._gaseste_atasament(None))
+        self.assertIsNone(asistent._gaseste_atasament(5))
+
+    def test_fisierul_ramane_dupa_ce_mesajul_a_fost_scris(self):
+        id_ = self.urca_ok()
+        self.assertEqual(self.scrie_ion('Ce scrie aici?', atasamente=[id_]).status_code, 201)
+        self.assertEqual(self.citeste(id_).status_code, 200)
+
+    # ----- pe mesajul lui Ion
+
+    def test_mesajul_cu_atasamente_se_stocheaza_si_se_intoarce(self):
+        a, b = self.urca_ok(), self.urca_ok(PDF, 'application/pdf')
+        r = self.scrie_ion('Ce scrie aici?', atasamente=[a, b])
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertEqual(self.randuri('fir.jsonl')[0]['atasamente'], [a, b])
+        self.assertEqual(self.vedere()['fir'][0]['atasamente'], [a, b])
+        self.assertEqual(self.noi()[0]['atasamente'], [a, b])
+        self.assertEqual(self.noi()[0]['text'], 'Ce scrie aici?')
+
+    def test_fara_atasamente_get_da_lista_goala(self):
+        self.scrie_ion()
+        self.scrie_asistent()
+        self.assertEqual([m['atasamente'] for m in self.vedere()['fir']], [[], []])
+        self.assertEqual(self.noi()[0]['atasamente'], [])
+
+    def test_null_inseamna_fara(self):
+        self.assertEqual(self.scrie_ion(atasamente=None).status_code, 201)
+        self.assertEqual(self.noi()[0]['atasamente'], [])
+
+    def test_patru_la_limita_cinci_sau_zero_dau_400(self):
+        ids = [self.urca_ok() for _ in range(5)]
+        self.assertEqual(self.scrie_ion(atasamente=ids[:4]).status_code, 201)
+        for nume, valoare in (('cinci', ids), ('zero', [])):
+            with self.subTest(nume):
+                r = self.scrie_ion(atasamente=valoare)
+                self.assertEqual(r.status_code, 400)
+                self.assertIn('corpul.atasamente', r.get_json()['error'])
+        self.assertEqual(len(self.randuri('fir.jsonl')), 1)
+
+    def test_atasament_inexistent_sau_id_invalid_da_400_cu_calea(self):
+        bun = self.urca_ok()
+        cazuri = (('inexistent', [bun, 'a_ffffffffffff'], 'corpul.atasamente[1]: atasament necunoscut'),
+                  ('format gresit', ['a_xyz'], 'corpul.atasamente[0]'), ('traversal', ['../fir'], 'corpul.atasamente[0]'),
+                  ('numar', [5], 'corpul.atasamente[0]'), ('duplicat', [bun, bun], 'corpul.atasamente[1]: duplicat'),
+                  ('nu e lista', bun, 'corpul.atasamente'), ('obiect', {'id': bun}, 'corpul.atasamente'))
+        for nume, valoare, asteptat in cazuri:
+            with self.subTest(nume):
+                r = self.scrie_ion(atasamente=valoare)
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                self.assertIn(asteptat, r.get_json()['error'])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')), 'niciun mesaj scris')
+
+    def test_mesajul_cere_tot_text(self):
+        id_ = self.urca_ok()
+        for corp in ({'atasamente': [id_]}, {'atasamente': [id_], 'text': '   '}):
+            r = self.client.post('/api/asistent/fir', json=corp, headers=self.h(DEVICE))
+            self.assertEqual(r.status_code, 400)
+            self.assertIn('corpul.text', r.get_json()['error'])
+
+    def test_asistentul_nu_trimite_atasamente(self):
+        id_ = self.urca_ok()
+        r = self.scrie_asistent(atasamente=[id_])
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('camp necunoscut', r.get_json()['error'])
+
+    def test_cu_tokenul_de_masina_fara_cine_merge_la_fel(self):
+        id_ = self.urca_ok()
+        self.assertEqual(self.client.post('/api/asistent/fir', json={'text': 'x', 'atasamente': [id_]}, headers=self.h(FULL)).status_code, 201)
+        self.assertEqual(self.noi()[0]['atasamente'], [id_])
+
+
+class CapabilitatiV17(Baza):
+
+    def test_get_anunta_capabilitatile_si_pastreaza_ref_tipuri(self):
+        for token in (DEVICE, FULL):
+            v = self.vedere(token)
+            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente'])
+            self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'])
+
+    def test_un_client_vechi_scrie_ca_inainte(self):
+        r = self.client.post('/api/asistent/fir', json={'text': 'Fa-mi un rezumat'}, headers=self.h(DEVICE))
+        self.assertEqual(r.status_code, 201)
+        m = self.vedere()['fir'][0]
+        self.assertEqual((m['pasi'], m['durata_s'], m['oprire_ceruta'], m['atasamente']), ([], None, None, []))
+        self.assertEqual(self.scrie_asistent().status_code, 201)
