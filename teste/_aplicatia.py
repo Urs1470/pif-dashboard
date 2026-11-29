@@ -107,6 +107,7 @@ class CuAplicatia(CuBazaNoua):
     def setUp(self):
         # Limitele de cereri sunt in memoria procesului si se aduna intre teste.
         self.app_module.rate_limit_store.clear()
+        self.app_module.rate_limit_store_identitati.clear()
         self.app_module.login_limit.goleste()
         self.client = self.app_module.app.test_client()
 

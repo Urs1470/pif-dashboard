@@ -146,7 +146,8 @@ Cerinte, o singura data, doar pe masina de dezvoltare (NU in `requirements.txt`)
 | `PIF_API_TOKEN` | nu | — | Bearer pentru masini (Cowork, `pif-sync.py`); un Bearer VALID scuteste de CSRF, unul gresit nu |
 | `PIF_DEVICE_TOKEN` | nu | — | Bearer pentru Torqa (telefon, desktop); fara restore, backup, admin, deploy, upload APK, calendarul Outlook; din vault citeste doar notele din `vault_folder` de proiect, nu scrie nicio nota si nu scrie `vault_folder` |
 | `PIF_DB_PATH` | nu | `pif_dashboard.db` | baza alternativa; o folosesc probele |
-| `PIF_RATE_LIMIT` | nu | `60` | cereri/minut per IP pe `/api/*` |
+| `PIF_RATE_LIMIT` | nu | `60` | cereri/minut pe `/api/*`: cosul cererilor fara autentificare valida (pe IP), al sesiunii lui Ion si al tokenului de dispozitiv (fiecare identitate, pe IP, are cosul ei) |
+| `PIF_RATE_LIMIT_MASINA` | nu | `10 x PIF_RATE_LIMIT` (600) | cereri/minut ale tokenului de masina (`PIF_API_TOKEN`: conducatorul, veghea, coada), cosul lui separat de Torqa si de IP-ul anonim |
 | `PIF_UPLOAD_FOLDER` | nu | `uploads/` langa cod | directorul fisierelor urcate (APK-uri, build Torqa web, anexe); relativ = fata de directorul de lucru; goala = implicitul |
 | `FCM_SERVICE_ACCOUNT_FILE` | nu | — | JSON-ul contului de serviciu Firebase (drepturi 600, in afara repo-ului) pentru push-ul din `/api/asistent`; fara el totul merge, cu `push.motiv = fcm_neconfigurat` (`docs/decizii/2026-11-22-asistent-in-torqa.md`) |
 | `PIF_RATE_DB` | nu | `<PIF_DB_PATH>.ratelimit` | fisierul SQLite al limitei de PIN (5 incercari / 5 min / IP), comun worker-ilor si pastrat peste redeploy; separat de baza aplicatiei, deci fara schema si fara migrare (`ratelimit.py`) |

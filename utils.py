@@ -250,6 +250,25 @@ def refuse_device_token_fields(*bodies):
                     {'error': f'{camp} nu se scrie cu tokenul de dispozitiv'}), 403))
 
 
+def scope_token_cerere():
+    """Ce fel de Bearer valid poarta cererea: `'full'` (PIF_API_TOKEN, masinile), `'device'`
+    (PIF_DEVICE_TOKEN, Torqa; refuzat unde zice `device_token_denied`) sau None. Pura: nu atinge `g`,
+    deci o poate chema si limita de cereri, inainte sa se stie ce ruta urmeaza."""
+    import hmac as _hmac
+    auth = request.headers.get('Authorization', '')
+    if not (auth.startswith('Bearer ') and len(auth) > 7):
+        return None
+    provided = auth[7:].strip()
+    for scope, env in (('full', 'PIF_API_TOKEN'), ('device', 'PIF_DEVICE_TOKEN')):
+        token = os.environ.get(env, '').strip()
+        # Pe octeti: compare_digest pe `str` cu un caracter non-ASCII (antet murdar) arunca TypeError, deci 500.
+        if token and _hmac.compare_digest(token.encode('utf-8'), provided.encode('utf-8')):
+            if scope == 'device' and device_token_denied(request.method, request.path):
+                return None
+            return scope
+    return None
+
+
 def _check_api_token():
     """Valideaza Bearer-ul din Authorization: PIF_API_TOKEN (masini: Cowork, scripturi,
     deploy) sau PIF_DEVICE_TOKEN (Torqa), cel din urma refuzat unde zice
@@ -257,21 +276,12 @@ def _check_api_token():
     g.api_token_auth = True, ca CSRF sa sara verificarea pentru cererile
     masina-la-masina, si g.api_token_scope."""
     from flask import g
-    import hmac as _hmac
-    auth = request.headers.get('Authorization', '')
-    if not (auth.startswith('Bearer ') and len(auth) > 7):
+    scope = scope_token_cerere()
+    if scope is None:
         return False
-    provided = auth[7:].strip()
-    for scope, env in (('full', 'PIF_API_TOKEN'), ('device', 'PIF_DEVICE_TOKEN')):
-        token = os.environ.get(env, '').strip()
-        # Pe octeti: compare_digest pe `str` cu un caracter non-ASCII (antet murdar) arunca TypeError, deci 500.
-        if token and _hmac.compare_digest(token.encode('utf-8'), provided.encode('utf-8')):
-            if scope == 'device' and device_token_denied(request.method, request.path):
-                return False
-            g.api_token_auth = True
-            g.api_token_scope = scope
-            return True
-    return False
+    g.api_token_auth = True
+    g.api_token_scope = scope
+    return True
 
 
 def login_required(f):

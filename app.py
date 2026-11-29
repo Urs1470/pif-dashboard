@@ -1,3 +1,4 @@
+import collections
 import os
 import time
 import logging
@@ -19,7 +20,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from database import init_db, close_db
-from utils import get_json_or_400, safe_next_url
+from utils import get_json_or_400, safe_next_url, scope_token_cerere
 from csrf import init_csrf
 from ratelimit import LimitaIncercari
 
@@ -257,45 +258,71 @@ logger = setup_logging()
 
 # ============ RATE LIMITING ============
 
+# Doua magazii, ca un val de cereri anonime sa nu poata goli locul unei identitati autentificate:
+#   rate_limit_store              cererile FARA autentificare valida (si cele cu un Bearer gresit), pe IP
+#   rate_limit_store_identitati   cele cu sesiunea lui Ion sau cu un Bearer valid, pe (identitate, IP)
+# Pana pe 2026-11-29 toate cererile unui IP stateau intr-un singur cos de 60/minut. Demonii de pe masina
+# serverului (conducatorul, veghea, coada) vin toti de pe 127.0.0.1, deci se luau la intrecere intre ei si
+# cu Torqa pentru acelasi cos (123 de 429 intr-o saptamana, cu un POST pierdut). Acum fiecare identitate are
+# cosul ei: tokenul de masina (`masina`, demonii), cel de dispozitiv (`dispozitiv`, Torqa) si sesiunea cu
+# PIN (`sesiune`). Un Bearer care nu se potriveste nu da nicio identitate: ramane pe cosul anonim al
+# IP-ului, deci nu poate ghici un token sub limita mare.
+# 60/minut ramane limita anonima, a sesiunii si a dispozitivului (un utilizator care navigheaza); tokenul de
+# masina primeste de 10 ori mai mult (`PIF_RATE_LIMIT_MASINA`, implicit 10 x RATE_LIMIT = 600/minut), fiindca
+# scripturile fac cereri in rafale. Serverul de proba al scripts/banc.py ridica pragul prin PIF_RATE_LIMIT.
 rate_limit_store = {}
-# 60/minut e potrivit pentru un singur utilizator care navigheaza normal, dar
-# prea putin cand o proba trimite zeci de cereri la rand: serverul de proba al
-# scripts/banc.py ridica pragul prin PIF_RATE_LIMIT. In productie ramane 60.
+rate_limit_store_identitati = {}
 RATE_LIMIT = int(os.environ.get('PIF_RATE_LIMIT', '60'))
+RATE_LIMIT_MASINA = int(os.environ.get('PIF_RATE_LIMIT_MASINA', '0')) or None   # None = 10 x RATE_LIMIT
 RATE_WINDOW = 60
 _RATE_MAX_IPS = 10000
 _rate_last_evict = 0.0
+_rate_lock = threading.Lock()                       # gunicorn gthread: cererile unui worker ruleaza pe fire
+
+
+def _identitate_cerere():
+    """Cine cere, pentru limita: `sesiune` (cookie-ul lui Ion), `masina` (PIF_API_TOKEN), `dispozitiv`
+    (PIF_DEVICE_TOKEN) sau None (anonim, sau un Bearer care nu se potriveste). Aceeasi ordine ca la
+    `login_required`: sesiunea intai."""
+    if 'authenticated' in session:
+        return 'sesiune'
+    return {'full': 'masina', 'device': 'dispozitiv'}.get(scope_token_cerere())
+
+
+def _limita_identitate(identitate):
+    if identitate == 'masina':
+        return RATE_LIMIT_MASINA if RATE_LIMIT_MASINA is not None else 10 * RATE_LIMIT
+    return RATE_LIMIT
 
 
 def check_rate_limit():
     global _rate_last_evict
     client_ip = _client_ip()
+    identitate = _identitate_cerere()
     now = time.time()
+    if identitate is None:
+        magazie, cheie = rate_limit_store, client_ip
+    else:
+        magazie, cheie = rate_limit_store_identitati, (identitate, client_ip)
+    limita = _limita_identitate(identitate)
 
-    if now - _rate_last_evict > RATE_WINDOW:
-        stale = [ip for ip, entries in rate_limit_store.items()
-                 if all(now - ts >= RATE_WINDOW for ts, _ in entries)]
-        for ip in stale:
-            del rate_limit_store[ip]
-        _rate_last_evict = now
+    with _rate_lock:
+        if now - _rate_last_evict > RATE_WINDOW:
+            for m in (rate_limit_store, rate_limit_store_identitati):
+                for k in [k for k, f in m.items() if not f or now - f[-1] >= RATE_WINDOW]:
+                    del m[k]
+            _rate_last_evict = now
 
-    if len(rate_limit_store) >= _RATE_MAX_IPS and client_ip not in rate_limit_store:
-        return False
+        if len(magazie) >= _RATE_MAX_IPS and cheie not in magazie:
+            return False
 
-    if client_ip in rate_limit_store:
-        rate_limit_store[client_ip] = [
-            (ts, count) for ts, count in rate_limit_store[client_ip]
-            if now - ts < RATE_WINDOW
-        ]
-
-    request_count = sum(count for ts, count in rate_limit_store.get(client_ip, []))
-    if request_count >= RATE_LIMIT:
-        return False
-
-    if client_ip not in rate_limit_store:
-        rate_limit_store[client_ip] = []
-    rate_limit_store[client_ip].append((now, 1))
-    return True
+        ferestre = magazie.setdefault(cheie, collections.deque())
+        while ferestre and now - ferestre[0] >= RATE_WINDOW:
+            ferestre.popleft()
+        if len(ferestre) >= limita:
+            return False
+        ferestre.append(now)
+        return True
 
 
 # Limita dedicata, stricta, pe login: 5 incercari / 5 minute per IP, comuna celor 2 workeri
@@ -343,8 +370,9 @@ def before_request_func():
         return jsonify({'error': 'Prea multe incercari de login. Reincearca in cateva minute.'}), 429, {'Retry-After': str(LOGIN_WINDOW)}
     if _rl_api or _rl_login:
         if not check_rate_limit():
-            logger.warning(f"Rate limit exceeded for IP: {_client_ip()} on {request.path}")
-            return jsonify({'error': 'Rate limit exceeded. Maximum 60 requests per minute.'}), 429, {'Retry-After': str(RATE_WINDOW)}
+            _id = _identitate_cerere()
+            logger.warning(f"Rate limit exceeded for IP: {_client_ip()} ({_id or 'anonim'}) on {request.path}")
+            return jsonify({'error': 'Rate limit exceeded. Maximum %d requests per minute.' % _limita_identitate(_id)}), 429, {'Retry-After': str(RATE_WINDOW)}
 
     request._csp_nonce = secrets.token_urlsafe(16)
 
