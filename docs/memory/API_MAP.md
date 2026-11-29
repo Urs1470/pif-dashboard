@@ -30,30 +30,30 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| PUT | `/api/asistent/registru` | `put_registru` | 1717 |
-| GET | `/api/asistent/actiuni` | `get_actiuni` | 1743 |
-| POST | `/api/asistent/actiuni/<uid>/consumat` | `post_consumat` | 1758 |
-| GET | `/api/asistent/fir/noi` | `get_fir_noi` | 1791 |
-| GET | `/api/asistent/fir/<id_>/oprire` | `get_oprire` | 1801 |
-| POST | `/api/asistent/fir/<id_>/stare` | `post_stare` | 1819 |
-| PUT | `/api/asistent/fir/<id_>` | `put_mesaj` | 1862 |
-| PUT | `/api/asistent/fir/<id_>/detalii` | `put_detalii` | 1908 |
-| PUT | `/api/asistent/fir/<id_>/live` | `put_live` | 1953 |
-| PUT | `/api/asistent/prezenta/<masina>` | `put_prezenta` | 2005 |
-| GET | `/api/asistent` | `get_asistent` | 2043 |
-| GET | `/api/asistent/fir/<id_>/detalii` | `get_detalii` | 2107 |
-| GET | `/api/asistent/fir/<id_>/live` | `get_live` | 2124 |
-| GET | `/api/asistent/fir/<id_>/live/flux` | `get_live_flux` | 2153 |
-| GET | `/api/asistent/evenimente` | `get_evenimente` | 2179 |
-| POST | `/api/asistent/actiune` | `post_actiune` | 2205 |
-| POST | `/api/asistent/fir` | `post_fir` | 2435 |
-| POST | `/api/asistent/fir/<id_>/carduri/<card_id>` | `post_card` | 2463 |
-| POST | `/api/asistent/fir/<id_>/oprire` | `post_oprire` | 2524 |
-| POST | `/api/asistent/fir/voce` | `post_voce` | 2579 |
-| POST | `/api/asistent/atasamente` | `post_atasament` | 2629 |
-| GET | `/api/asistent/atasamente/<id_>` | `get_atasament` | 2679 |
-| POST | `/api/asistent/push/token` | `post_token` | 2712 |
-| DELETE | `/api/asistent/push/token` | `sterge_token` | 2748 |
+| PUT | `/api/asistent/registru` | `put_registru` | 1727 |
+| GET | `/api/asistent/actiuni` | `get_actiuni` | 1753 |
+| POST | `/api/asistent/actiuni/<uid>/consumat` | `post_consumat` | 1768 |
+| GET | `/api/asistent/fir/noi` | `get_fir_noi` | 1801 |
+| GET | `/api/asistent/fir/<id_>/oprire` | `get_oprire` | 1817 |
+| POST | `/api/asistent/fir/<id_>/stare` | `post_stare` | 1840 |
+| PUT | `/api/asistent/fir/<id_>` | `put_mesaj` | 1882 |
+| PUT | `/api/asistent/fir/<id_>/detalii` | `put_detalii` | 1927 |
+| PUT | `/api/asistent/fir/<id_>/live` | `put_live` | 1971 |
+| PUT | `/api/asistent/prezenta/<masina>` | `put_prezenta` | 2024 |
+| GET | `/api/asistent` | `get_asistent` | 2062 |
+| GET | `/api/asistent/fir/<id_>/detalii` | `get_detalii` | 2130 |
+| GET | `/api/asistent/fir/<id_>/live` | `get_live` | 2155 |
+| GET | `/api/asistent/fir/<id_>/live/flux` | `get_live_flux` | 2184 |
+| GET | `/api/asistent/evenimente` | `get_evenimente` | 2210 |
+| POST | `/api/asistent/actiune` | `post_actiune` | 2236 |
+| POST | `/api/asistent/fir` | `post_fir` | 2463 |
+| POST | `/api/asistent/fir/<id_>/carduri/<card_id>` | `post_card` | 2491 |
+| POST | `/api/asistent/fir/<id_>/oprire` | `post_oprire` | 2552 |
+| POST | `/api/asistent/fir/voce` | `post_voce` | 2606 |
+| POST | `/api/asistent/atasamente` | `post_atasament` | 2654 |
+| GET | `/api/asistent/atasamente/<id_>` | `get_atasament` | 2704 |
+| POST | `/api/asistent/push/token` | `post_token` | 2737 |
+| DELETE | `/api/asistent/push/token` | `sterge_token` | 2773 |
 
 ## blueprints/echipa.py (5 rute)
 
@@ -187,11 +187,11 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| GET | `/api/healthz` | `healthz` | 459 |
-| GET | `/login` | `login_page` | 465 |
-| POST | `/login` | `login` | 475 |
-| GET | `/logout` | `logout` | 489 |
-| GET | `/` | `index` | 498 |
-| GET | `/service-worker.js` | `service_worker` | 511 |
-| POST | `/webhook/deploy` | `webhook_deploy` | 545 |
+| GET | `/api/healthz` | `healthz` | 463 |
+| GET | `/login` | `login_page` | 469 |
+| POST | `/login` | `login` | 479 |
+| GET | `/logout` | `logout` | 493 |
+| GET | `/` | `index` | 502 |
+| GET | `/service-worker.js` | `service_worker` | 515 |
+| POST | `/webhook/deploy` | `webhook_deploy` | 549 |
 

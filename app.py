@@ -42,7 +42,7 @@ from blueprints.echipa import echipa_bp
 from blueprints.materiale import materiale_bp
 from blueprints.mail_lot import mail_lot_bp
 from blueprints.sistem import sistem_bp
-from blueprints.asistent import asistent_bp
+from blueprints.asistent import asistent_bp, importa_fir_vechi
 from blueprints.torqa_erori import torqa_erori_bp
 from blueprints.torqa_web import torqa_web_bp, SesiuneFaraStatice, CSP_TORQA, PREFIX_URL
 
@@ -357,6 +357,10 @@ def before_request_func():
             if not _startup_initialized:
                 with app.app_context():
                     init_db()
+                    try:
+                        importa_fir_vechi()      # v49: firul din uploads/asistent/fir.jsonl intra o data in tabela; nu opreste pornirea
+                    except Exception:
+                        logger.exception("Importul firului asistentului din fir.jsonl a esuat; fisierul ramane pe loc")
                 if not os.environ.get('PIF_DASHBOARD_PIN'):
                     if app.debug:
                         logger.warning("PIF_DASHBOARD_PIN nu este setat — mod DEBUG, se foloseste fallback.")

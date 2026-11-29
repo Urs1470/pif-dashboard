@@ -74,6 +74,7 @@ import shutil
 import signal
 import stat
 import queue
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -83,7 +84,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from _aplicatia import DEVICE, FULL, CuAplicatia
-from blueprints import asistent, fcm
+from blueprints import asistent, asistent_fir, fcm
 
 ACUM = datetime(2026, 11, 22, 8, 0, 0, tzinfo=timezone.utc)
 REV0 = int(ACUM.timestamp() * 1000)               # v1.9: primul `rev` scris cu ceasul fixat la ACUM
@@ -117,6 +118,8 @@ class Baza(CuAplicatia):
         super().setUp()
         self.dir = os.path.join(self.dir_temp(), 'asistent')
         self.patch(asistent, 'DIR_ASISTENT', self.dir)
+        with asistent_fir.scrie(0, stampileaza=False, taie=False) as t:      # baza e a clasei, nu a testului: firul pleaca gol
+            t.conn.execute('DELETE FROM asistent_fir')
         self.acum = ACUM
         self.patch(asistent, '_acum', lambda: self.acum)
         self.env = mock.patch.dict(os.environ)
@@ -148,14 +151,40 @@ class Baza(CuAplicatia):
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         return r.get_json()
 
+    def lista_dir(self):
+        """Fisierele din directorul asistentului (gol cand nu s-a scris nimic: firul nu mai creeaza directorul)."""
+        return sorted(os.listdir(self.dir)) if os.path.isdir(self.dir) else []
+
+    def baza_pica(self, eroare=None):
+        """Orice acces la baza firului da eroare (baza blocata, fisier care nu se poate deschide)."""
+        return mock.patch.object(asistent_fir, 'conexiune', side_effect=eroare or sqlite3.OperationalError('unable to open database file'))
+
+    def comit_pica(self):
+        """Tranzactia de scriere pica la sfarsit (disc plin la COMMIT): nimic din ea nu ramane."""
+        return mock.patch.object(asistent_fir.Tranzactie, 'inchide', side_effect=sqlite3.OperationalError('database or disk is full'))
+
     def fisier(self, nume):
+        """Continutul unui fisier al asistentului. `fir.jsonl` nu mai exista (v49): firul din tabela, in formatul vechi (export)."""
+        if nume == 'fir.jsonl':
+            with asistent_fir.citire() as conn:
+                return asistent_fir.export_jsonl(conn)
         with open(os.path.join(self.dir, nume), 'rb') as fh:
             return fh.read()
 
     def randuri(self, nume):
+        if nume == 'fir.jsonl':
+            with asistent_fir.citire() as conn:
+                return asistent_fir.toate(conn)
         return [json.loads(l) for l in self.fisier(nume).decode('utf-8').split('\n') if l.strip()]
 
     def scrie_randuri(self, nume, randuri):
+        if nume == 'fir.jsonl':
+            # Randurile se pun cum sunt (cu sau fara `rev`), fara stampila si fara plafon: un fir de dinaintea v1.9 sau unul peste 500.
+            with asistent_fir.scrie(0, stampileaza=False, taie=False) as t:
+                t.conn.execute('DELETE FROM asistent_fir')
+                for r in randuri:
+                    t.adauga(r)
+            return
         os.makedirs(self.dir, exist_ok=True)
         with open(os.path.join(self.dir, nume), 'w', encoding='utf-8') as fh:
             for r in randuri:
@@ -642,7 +671,7 @@ class Fir(Baza):
                 r = self.client.post('/api/asistent/fir', json=corp, headers=self.h(DEVICE))
                 self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
                 self.assertIn(cale, r.get_json()['error'])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+        self.assertEqual(self.randuri('fir.jsonl'), [])
 
     def test_2000_de_caractere_cu_rand_nou_si_diacritice_trec(self):
         self.assertEqual(self.scrie_ion('ă' * 1990 + '\nșț\n\tînț').status_code, 201)
@@ -767,7 +796,7 @@ class Fir(Baza):
                 r = self.client.post('/api/asistent/fir', json=dict(ok, **modifica), headers=self.h(FULL))
                 self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
                 self.assertIn(cale, r.get_json()['error'])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+        self.assertEqual(self.randuri('fir.jsonl'), [])
 
     def test_mesajul_asistentului_complet_se_intoarce_in_fir(self):
         r = self.scrie_asistent(tip='alerta', titlu='Backup picat', text='Ultima copie e veche.', item_id='server:backup',
@@ -807,7 +836,8 @@ class Fir(Baza):
     def test_niciun_tmp_ramas_dupa_scrieri(self):
         self.scrie_ion()
         self.scrie_asistent()
-        self.assertEqual(sorted(os.listdir(self.dir)), ['asistent.lock', 'fir.jsonl'])
+        self.assertEqual(self.lista_dir(), [], 'firul nu scrie nimic pe disc (nici fisier, nici blocare): e in baza')
+        self.assertEqual(len(self.randuri('fir.jsonl')), 2)
 
 
 # --------------------------------------------------------------------------- push
@@ -1174,7 +1204,7 @@ class Surogate(Baza):
         r = self.brut('POST', '/api/asistent/fir', '{"text": "salut \\ud83d"}', DEVICE)
         self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
         self.assertIn('corpul.text', r.get_json()['error'])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+        self.assertEqual(self.randuri('fir.jsonl'), [])
 
     def test_surogat_in_registru_cu_calea_campului(self):
         r = self.brut('PUT', '/api/asistent/registru',
@@ -1216,19 +1246,43 @@ class EroriDeCitire(Baza):
         for t in ('unu', 'doi', 'trei'):
             self.assertEqual(self.scrie_ion(t).status_code, 201)
         prima = self.fisier('fir.jsonl')
-        cale = self.fara_acces('fir.jsonl')
-        for r in (self.scrie_ion('patru'), self.scrie_asistent(), self.stare('m_ffffff', 'preluat')):
-            self.assertEqual(r.status_code, 500)
-        os.chmod(cale, 0o600)
+        with self.baza_pica():
+            for r in (self.scrie_ion('patru'), self.scrie_asistent(), self.stare('m_ffffff', 'preluat')):
+                self.assertEqual(r.status_code, 500)
         self.assertEqual(self.fisier('fir.jsonl'), prima)
         self.assertEqual(len(self.randuri('fir.jsonl')), 3)
 
-    def test_citirea_simpla_cu_fisier_ilizibil_nu_da_500(self):
+    def test_o_baza_blocata_la_scriere_da_500_dupa_asteptare_si_nu_strica_nimic(self):
+        """Altcineva tine blocarea de scriere a bazei: cererea asteapta cat ii da conexiunea (aici 0,1 s), apoi 500; mesajele ramase
+        raman, iar dupa eliberare scrierea reuseste."""
         self.scrie_ion('unu')
-        self.fara_acces('fir.jsonl')
-        v = self.vedere()
-        self.assertEqual(v['fir'], [])
-        self.assertEqual(self.client.get('/api/asistent/fir/noi', headers=self.h(FULL)).get_json(), [])
+        prima = self.fisier('fir.jsonl')
+        self.patch(asistent_fir.database, 'get_db', self._conexiune_scurta)
+        tine = sqlite3.connect(self.db)
+        tine.execute('BEGIN IMMEDIATE')
+        try:
+            self.assertEqual(self.scrie_ion('doi').status_code, 500)
+            self.assertEqual(self.vedere()['fir'][0]['text'], 'unu', 'citirea nu e blocata de o scriere')
+        finally:
+            tine.rollback()
+            tine.close()
+        self.assertEqual(self.fisier('fir.jsonl'), prima)
+        self.assertEqual(self.scrie_ion('doi').status_code, 201)
+
+    def _conexiune_scurta(self, check_same_thread=True):
+        """Ca `database.get_db`, dar cu asteptare de 0,1 s la o blocare in loc de 5 s."""
+        conn = sqlite3.connect(self.db, timeout=0.1, check_same_thread=check_same_thread)
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def test_citirea_cu_baza_ilizibila_da_500_nu_un_fir_gol(self):
+        """Fara fir nu se raspunde cu un fir gol (clientul ar crede ca nu exista mesaje): 500, iar clientul isi pastreaza ce are."""
+        self.scrie_ion('unu')
+        with self.baza_pica():
+            self.assertEqual(self.client.get('/api/asistent', headers=self.h(DEVICE)).status_code, 500)
+            self.assertEqual(self.client.get('/api/asistent/fir/noi', headers=self.h(FULL)).status_code, 500)
+        self.assertEqual([m['text'] for m in self.vedere()['fir']], ['unu'])
 
     def test_actiuni_ilizibile_dau_500_fara_scriere(self):
         self.pune_ok(item())
@@ -1262,23 +1316,12 @@ class EroriDeCitire(Baza):
 
 
 class DateStricate(Baza):
-    """Ce nu se poate citi nu se arunca tacut la rescriere: merge in `<fisier>.corupt`, o singura data."""
+    """Ce nu se poate citi nu se arunca tacut la rescriere: merge in `<fisier>.corupt`, o singura data. (Firul nu mai e un fisier din v49:
+    liniile ilizibile ale lui fir.jsonl se pun in .corupt la import, vezi `ImportFirVechi`.)"""
 
     def corupt(self, nume):
         with open(os.path.join(self.dir, nume + '.corupt'), 'rb') as fh:
             return fh.read()
-
-    def test_liniile_stricate_din_fir_se_pastreaza_in_corupt(self):
-        self.scrie_ion('unu')
-        with open(os.path.join(self.dir, 'fir.jsonl'), 'ab') as fh:
-            fh.write(b'{"id": "m_zzzz\n\xff\xfe garbage\n[1]\n')
-        self.assertEqual(self.scrie_ion('doi').status_code, 201)
-        self.assertEqual([r['text'] for r in self.randuri('fir.jsonl')], ['unu', 'doi'])
-        corupt = self.corupt('fir.jsonl')
-        self.assertEqual(corupt.split(b'\n')[:-1], [b'{"id": "m_zzzz', b'\xff\xfe garbage', b'[1]'])
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.dir, 'fir.jsonl.corupt')).st_mode), 0o600)
-        self.scrie_ion('trei')
-        self.assertEqual(self.corupt('fir.jsonl'), corupt, 'a doua scriere nu dubleaza copia')
 
     def test_actiuni_stricate_se_pastreaza_in_corupt(self):
         self.pune_ok(item())
@@ -1519,7 +1562,7 @@ class Linkuri(Baza):
                 r = self.pune(registru(item(link=link)))
                 self.assertEqual(r.status_code, 400, (link, r.get_data(as_text=True)))
                 self.assertIn('items[0].link', r.get_json()['error'])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+        self.assertEqual(self.randuri('fir.jsonl'), [])
         self.assertFalse(os.path.exists(os.path.join(self.dir, 'registru.json')))
 
 
@@ -1598,7 +1641,7 @@ class RefTintaAlegere(Baza):
                 r = self.client.post('/api/asistent/fir', json=dict({'text': 'x'}, **corp), headers=self.h(DEVICE))
                 self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
                 self.assertIn(cale, r.get_json()['error'])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+        self.assertEqual(self.randuri('fir.jsonl'), [])
 
     def test_alegere_cu_tip_gresit_si_prea_lunga_da_400(self):
         for alegere in (5, '', 'a' * 41):
@@ -1705,7 +1748,7 @@ class RefTaskProiectV16(Baza):
                 r = self.scrie_ion('x', ref={'tip': tip, 'id': 'a', 'titlu': 'b', 'mod': 'raspuns'})
                 self.assertEqual(r.status_code, 400)
                 self.assertIn('corpul.ref.mod', r.get_json()['error'])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+        self.assertEqual(self.randuri('fir.jsonl'), [])
 
     def test_tip_necunoscut_ramane_400(self):
         for tip in ('altceva', 'Task', 'proiecte', 'lista', ''):
@@ -1801,7 +1844,7 @@ class MesajAsistentV11(Baza):
                                                                     **modifica), headers=self.h(FULL))
                 self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
                 self.assertIn(cale, r.get_json()['error'])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+        self.assertEqual(self.randuri('fir.jsonl'), [])
 
     def test_optiuni_nu_trec_la_alte_tipuri(self):
         for tip in ('brief', 'alerta', 'raspuns', 'lucreaza', 'rezultat', 'info'):
@@ -1864,7 +1907,7 @@ class SugestiiV14(Baza):
                 r = self.scrie_asistent(tip='raspuns', sugestii=sugestii)
                 self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
                 self.assertIn(cale, r.get_json()['error'])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+        self.assertEqual(self.randuri('fir.jsonl'), [])
 
     def test_sugestii_doar_la_raspuns_si_info(self):
         for tip in ('brief', 'alerta', 'lucreaza', 'rezultat'):
@@ -1968,11 +2011,12 @@ class EditareV15(Baza):
         self.assertEqual(sorted(r.get_json()), ['actualizat', 'id', 'ok'], 'raspunsul nu poarta `push`')
         self.assertFalse(os.path.exists(os.path.join(self.dir, 'push.json')))
 
-    def test_scrierea_se_face_sub_blocarea_firului(self):
+    def test_scrierea_e_o_singura_tranzactie_scurta_fara_blocarea_pe_fisier(self):
         id_ = self.lucreaza()
-        with mock.patch.object(asistent, '_blocat', wraps=asistent._blocat) as blocat:
+        with mock.patch.object(asistent_fir, 'scrie', wraps=asistent_fir.scrie) as scrie, \
+                mock.patch.object(asistent, '_blocat', wraps=asistent._blocat) as blocat:
             self.assertEqual(self.edit(id_, {'text': 'x'}).status_code, 200)
-        self.assertEqual(blocat.call_count, 1)
+        self.assertEqual((scrie.call_count, blocat.call_count), (1, 0), 'firul nu mai trece prin blocarea globala pe fisier')
 
     # ----- idempotenta si textul identic
 
@@ -1986,7 +2030,6 @@ class EditareV15(Baza):
         self.assertEqual((a_doua.status_code, a_doua.get_json()), (200, prima))
         self.assertEqual(self.fisier('fir.jsonl'), fisier, 'text identic: firul nu se rescrie')
         self.assertEqual(self.mesaj(id_)['actualizat'], '2026-11-22T08:01:00Z')
-        self.assertEqual(os.listdir(self.dir).count('fir.jsonl.tmp'), 0)
 
     def test_text_identic_cu_titlu_schimbat_se_scrie_iar_cu_titlu_identic_nu(self):
         id_ = self.lucreaza('t', titlu='A')
@@ -2120,12 +2163,12 @@ class EditareV15(Baza):
 
     def test_id_invalid_da_404_si_nu_scrie_nimic(self):
         self.lucreaza()
-        lista, fir = sorted(os.listdir(self.dir)), self.fisier('fir.jsonl')
+        lista, fir = self.lista_dir(), self.fisier('fir.jsonl')
         for id_ in self.ID_RELE:
             with self.subTest(id_=id_):
                 r = self.client.put('/api/asistent/fir/%s' % id_, json={'text': 'x'}, headers=self.h(FULL))
                 self.assertEqual(r.status_code, 404, r.get_data(as_text=True))
-        self.assertEqual((sorted(os.listdir(self.dir)), self.fisier('fir.jsonl')), (lista, fir))
+        self.assertEqual((self.lista_dir(), self.fisier('fir.jsonl')), (lista, fir))
 
     # ----- acces
 
@@ -2150,10 +2193,10 @@ class EditareV15(Baza):
     def test_eroare_de_disc_da_500_si_pastreaza_mesajul(self):
         id_ = self.lucreaza('vechi')
         fisier = self.fisier('fir.jsonl')
-        with mock.patch.object(asistent, '_scrie_atomic', side_effect=OSError('disc plin')):
+        with self.comit_pica():
             self.assertEqual(self.edit(id_, {'text': 'nou'}).status_code, 500)
         self.assertEqual(self.fisier('fir.jsonl'), fisier)
-        with mock.patch.object(asistent, '_citeste_fir', side_effect=OSError('permisiuni')):
+        with self.baza_pica():
             self.assertEqual(self.edit(id_, {'text': 'nou'}).status_code, 500)
         self.assertEqual(self.fisier('fir.jsonl'), fisier)
 
@@ -2215,7 +2258,7 @@ class RaspunsLaIntrebare(Baza):
 
     def test_intrebare_necunoscuta_404(self):
         self.assertEqual(self.raspunde('m_ffffff').status_code, 404)
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+        self.assertEqual(self.randuri('fir.jsonl'), [])
 
     def test_mesaj_care_nu_e_intrebare_da_409(self):
         info = self.scrie_asistent(tip='info').get_json()['id']
@@ -2255,14 +2298,14 @@ class RaspunsLaIntrebare(Baza):
         self.assertEqual(self.raspunde(q).status_code, 201)
 
     def test_o_scriere_esuata_nu_lasa_raspunsul_pe_jumatate(self):
-        """Mesajul lui Ion si `raspuns` sunt in acelasi fisier si intr-o singura `_scrie_fir`: daca scrierea pica,
-        niciuna nu exista; daca reuseste, exista amandoua."""
+        """Mesajul lui Ion si `raspuns` sunt scrise intr-o singura tranzactie: daca COMMIT-ul pica, niciuna nu exista; daca reuseste,
+        exista amandoua."""
         q = self.intreaba()
         inainte = self.fisier('fir.jsonl')
-        with mock.patch.object(asistent, '_scrie_atomic', side_effect=OSError('disc plin')) as scrie:
+        with self.comit_pica() as inchide:
             r = self.raspunde(q)
         self.assertEqual(r.status_code, 500)
-        self.assertEqual(scrie.call_count, 1)
+        self.assertEqual(inchide.call_count, 1)
         self.assertEqual(self.fisier('fir.jsonl'), inainte)
         self.assertEqual(self.noi(), [])
         self.assertEqual(self.raspunde(q).status_code, 201)
@@ -2272,9 +2315,9 @@ class RaspunsLaIntrebare(Baza):
 
     def test_o_singura_scriere_pe_raspuns(self):
         q = self.intreaba()
-        with mock.patch.object(asistent, '_scrie_atomic', wraps=asistent._scrie_atomic) as scrie:
+        with mock.patch.object(asistent_fir, 'scrie', wraps=asistent_fir.scrie) as scrie:
             self.assertEqual(self.raspunde(q).status_code, 201)
-        self.assertEqual([c[0][0] for c in scrie.call_args_list], ['fir.jsonl'])
+        self.assertEqual(scrie.call_count, 1, 'intrebarea si mesajul lui Ion intr-o singura tranzactie')
 
     def umple(self, n, deschise=()):
         """Fir cu `n` mesaje ale asistentului, terminate; primele sunt `deschise` (randuri deja facute)."""
@@ -2688,7 +2731,7 @@ class Detalii(Baza):
                                      content_type='application/json')
                 self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
                 self.assertIn('corpul.detalii', r.get_json()['error'])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')), 'niciun mesaj scris')
+        self.assertEqual(self.randuri('fir.jsonl'), [], 'niciun mesaj scris')
         self.assertEqual(self.pe_disc(), [])
 
     def test_detalii_pe_mesajul_lui_ion_da_400(self):
@@ -2716,7 +2759,7 @@ class Detalii(Baza):
     def test_scrierea_firului_care_pica_nu_lasa_fisier(self):
         inainte = self.mesaj_asistent()
         fir = self.fisier('fir.jsonl')
-        with mock.patch.object(asistent, '_scrie_fir', side_effect=OSError('disc plin')):
+        with self.comit_pica():
             r = self.scrie_asistent(tip='rezultat', text='x', detalii=self.MD)
         self.assertEqual(r.status_code, 500)
         self.assertEqual(self.pe_disc(), [])
@@ -2727,7 +2770,7 @@ class Detalii(Baza):
         with mock.patch.object(asistent, '_scrie_detalii', side_effect=OSError('permisiuni')):
             r = self.scrie_asistent(tip='rezultat', text='x', detalii=self.MD)
         self.assertEqual(r.status_code, 500)
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+        self.assertEqual(self.randuri('fir.jsonl'), [])
 
     # ----- PUT
 
@@ -2765,7 +2808,7 @@ class Detalii(Baza):
         self.pune_detalii(id_, self.MD)
         dupa = self.randuri('fir.jsonl')[0]
         schimbate = {k for k in set(inainte) | set(dupa) if inainte.get(k) != dupa.get(k)}
-        self.assertEqual(schimbate, {'cu_detalii', 'rev', '_h'})
+        self.assertEqual(schimbate, {'cu_detalii', 'rev'})
         self.assertGreater(dupa['rev'], inainte['rev'])
         fir = self.fisier('fir.jsonl')
         self.pune_detalii(id_, self.MD + ' (a doua oara)')
@@ -2836,7 +2879,7 @@ class Detalii(Baza):
 
     def test_put_cu_firul_ilizibil_da_500_fara_scriere(self):
         id_ = self.mesaj_asistent()
-        with mock.patch.object(asistent, '_citeste_fir', side_effect=OSError('permisiuni')):
+        with self.baza_pica():
             self.assertEqual(self.pune_detalii(id_, 'x').status_code, 500)
         self.assertEqual(self.pe_disc(), [])
 
@@ -2848,7 +2891,7 @@ class Detalii(Baza):
 
     def test_id_cu_traversare_de_cale_da_404_si_nu_scrie_nimic(self):
         self.mesaj_asistent()
-        lista = sorted(os.listdir(self.dir))
+        lista = self.lista_dir()
         radacina = sorted(os.listdir(os.path.dirname(self.dir)))
         for id_ in self.ID_RELE:
             for metoda, token, corp in (('put', FULL, {'detalii': 'x'}), ('put', FULL, {'detalii': None}), ('get', DEVICE, None),
@@ -2856,7 +2899,7 @@ class Detalii(Baza):
                 with self.subTest(id_=id_, metoda=metoda, token=token):
                     r = self.client.open('/api/asistent/fir/%s/detalii' % id_, method=metoda.upper(), json=corp, headers=self.h(token))
                     self.assertEqual(r.status_code, 404, r.get_data(as_text=True))
-        self.assertEqual(sorted(os.listdir(self.dir)), lista, 'nimic nou in directorul asistentului')
+        self.assertEqual(self.lista_dir(), lista, 'nimic nou in directorul asistentului')
         self.assertEqual(sorted(os.listdir(os.path.dirname(self.dir))), radacina, 'nimic in afara lui')
 
     def test_functiile_de_disc_refuza_singure_un_id_rau(self):
@@ -3068,27 +3111,22 @@ class Detalii(Baza):
 
     # ----- corectii dupa recenzie
 
-    def test_linia_stricata_a_unui_mesaj_nu_ia_cu_ea_detaliile(self):
-        """O linie ilizibila din fir.jsonl merge in .corupt la urmatoarea scriere: detaliile mesajului ei raman, in scrierea
-        aceea si in cele de dupa ea, ca sa le gaseasca cine repara linia. Un fisier fara nicio urma in .corupt tot se matura."""
+    def test_id_din_corupt_nu_pierde_detaliile(self):
+        """Un mesaj a carui linie din fir.jsonl a fost ilizibila la import (mutata in fir.jsonl.corupt) nu mai e in tabela, dar
+        detaliile lui raman, in orice scriere de dupa, ca sa le gaseasca cine repara linia. Un fisier fara nicio urma in .corupt tot se matura."""
         self.umple(3)
         self.pune_detalii('m_000064', 'ale mesajului cu linia stricata')
         self.pune_detalii('m_000065', 'ale unui mesaj sanatos')
         os.makedirs(os.path.join(self.dir, 'detalii'), exist_ok=True)
         with open(os.path.join(self.dir, 'detalii', 'm_ffffff.md'), 'w') as fh:
             fh.write('orfan adevarat')
-        randuri = self.randuri('fir.jsonl')
-        with open(os.path.join(self.dir, 'fir.jsonl'), 'w', encoding='utf-8') as fh:
-            fh.write('{"id": "m_000064", "ts": "2026-11-21T07:00\n')              # linie taiata la mijloc
-            for r in randuri[1:]:
-                fh.write(json.dumps(r) + '\n')
-        with self.assertLogs('pif_dashboard', 'WARNING') as jurnal:
-            self.assertEqual(self.scrie_asistent(text='unu').status_code, 201)
-        self.assertTrue(any('nu se matura' in l for l in jurnal.output), jurnal.output)
-        self.assertIn(b'm_000064', self.fisier('fir.jsonl.corupt'))
-        self.assertEqual(self.pe_disc(), ['m_000064.md', 'm_000065.md', 'm_ffffff.md'], 'scrierea cu linii stricate nu matura')
-        self.assertEqual(self.scrie_asistent(text='doi').status_code, 201)                # fara linii stricate acum
+        self.scrie_randuri('fir.jsonl', self.randuri('fir.jsonl')[1:])                    # m_000064 nu mai e in tabela
+        with open(os.path.join(self.dir, 'fir.jsonl.corupt'), 'wb') as fh:
+            fh.write(b'{"id": "m_000064", "ts": "2026-11-21T07:00\n')                     # linia taiata, asa cum o lasa importul
+        self.assertEqual(self.scrie_asistent(text='unu').status_code, 201)
         self.assertEqual(self.pe_disc(), ['m_000064.md', 'm_000065.md'], 'protejat de .corupt; orfanul fara urma a plecat')
+        self.assertEqual(self.scrie_asistent(text='doi').status_code, 201)
+        self.assertEqual(self.pe_disc(), ['m_000064.md', 'm_000065.md'])
         self.assertEqual(self.fisier('detalii/m_000064.md'), b'ale mesajului cu linia stricata')
 
     def test_corupt_ilizibil_lasa_fisierele_fara_mesaj_pe_loc(self):
@@ -3719,7 +3757,7 @@ class PasiV17(Baza):
                 r = self.scrie_asistent(tip='rezultat', **camp)
                 self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
                 self.assertIn(cale, r.get_json()['error'])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+        self.assertEqual(self.randuri('fir.jsonl'), [])
 
     def test_alte_tipuri_de_mesaj_nu_primesc_pasi_si_nici_durata(self):
         for tip, extra in (('brief', {}), ('alerta', {}), ('lucreaza', {}),
@@ -3730,7 +3768,7 @@ class PasiV17(Baza):
                     r = self.scrie_asistent(tip=tip, **extra, **camp)
                     self.assertEqual(r.status_code, 400)
                     self.assertIn('corpul.%s' % list(camp)[0], r.get_json()['error'])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+        self.assertEqual(self.randuri('fir.jsonl'), [])
 
     def test_mesajul_lui_ion_nu_are_pasi(self):
         for camp in ({'pasi': self.PASI}, {'durata_s': 3}):
@@ -3843,7 +3881,7 @@ class OprireV17(Baza):
 
     def test_eroare_de_disc_da_500_fara_moment_stocat(self):
         id_ = self.ion()
-        with mock.patch.object(asistent, '_scrie_atomic', side_effect=OSError('disc plin')):
+        with self.comit_pica():
             self.assertEqual(self.opreste(id_).status_code, 500)
         self.assertNotIn('oprire_ceruta', self.randuri('fir.jsonl')[0])
 
@@ -4143,7 +4181,7 @@ class AtasamenteV17(Baza):
                 r = self.scrie_ion(atasamente=valoare)
                 self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
                 self.assertIn(asteptat, r.get_json()['error'])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')), 'niciun mesaj scris')
+        self.assertEqual(self.randuri('fir.jsonl'), [], 'niciun mesaj scris')
 
     def test_mesajul_cere_tot_text(self):
         id_ = self.urca_ok()
@@ -4245,7 +4283,7 @@ class VoceV18(Baza):
     def test_fara_token_401_si_nimic_scris(self):
         self.assertEqual(self.voce(token=None).status_code, 401)
         self.assertEqual(self.voce(token='gresit').status_code, 401)
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+        self.assertEqual(self.randuri('fir.jsonl'), [])
 
     def test_dispozitiv_masina_si_sesiune_trec_cu_via_din_token(self):
         self.assertEqual(self.voce_ok(token=DEVICE, randuri=[self.ion_voce(0)])['adaugate'], 1)
@@ -4261,7 +4299,7 @@ class VoceV18(Baza):
         self.login()
         r = self.client.post('/api/asistent/fir/voce', json={'conversatie': 'c', 'randuri': [self.ion_voce(0)]})
         self.assertIn(r.status_code, (400, 403))
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+        self.assertEqual(self.randuri('fir.jsonl'), [])
 
     # ----- ce se scrie
 
@@ -4390,7 +4428,7 @@ class VoceV18(Baza):
                 r = self.client.post('/api/asistent/fir/voce', json=corp, headers=self.h(DEVICE))
                 self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
                 self.assertIn(cale, r.get_json()['error'])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+        self.assertEqual(self.randuri('fir.jsonl'), [])
 
     def test_corp_care_nu_e_obiect_sau_nu_e_json_da_400(self):
         for brut in ('[]', '5', 'nu e json', ''):
@@ -4700,8 +4738,8 @@ class CitireIeftinaV19(Baza):
         for token in (DEVICE, FULL):
             self.assertIn('delta', self.vedere(token)['capabilitati'])
 
-    def test_randurile_dinaintea_ferestrei_de_amprenta_primesc_rev_dar_nu_si_amprenta(self):
-        n = asistent.RANDURI_CU_AMPRENTA + 50
+    def test_un_fir_vechi_fara_rev_primeste_rev_crescator_la_prima_scriere_pe_toate_randurile(self):
+        n = 2 * asistent.FIR_IN_VEDERE + 50
         self.scrie_randuri('fir.jsonl', [{'id': 'm_%06x' % i, 'ts': '2026-11-20T08:00:00Z', 'cine': 'asistent', 'tip': 'info',
                                           'text': 'vechi %d' % i} for i in range(n)])
         self.asistent(text='nou')
@@ -4709,9 +4747,7 @@ class CitireIeftinaV19(Baza):
         self.assertEqual(len(randuri), n + 1)
         revuri = [r['rev'] for r in randuri]
         self.assertEqual(revuri, sorted(set(revuri)), 'toate au rev, crescator in ordinea firului')
-        taiate = n + 1 - asistent.RANDURI_CU_AMPRENTA
-        self.assertEqual([('_h' in r) for r in randuri[:taiate]], [False] * taiate)
-        self.assertTrue(all('_h' in r for r in randuri[taiate:]))
+        self.assertEqual(revuri[0], REV0 + 1)
 
 
 # --------------------------------------------------------------------------- v1.9: fluxul de evenimente
@@ -4775,6 +4811,44 @@ class EvenimenteV19(Baza):
 
     def pune_live(self, id_, text='Salut', **camp):
         return self.masina.put('/api/asistent/fir/%s/live' % id_, json=dict({'text': text, 'gata': False}, **camp), headers=self.h(FULL))
+
+    def test_un_flux_fara_schimbari_intreaba_doar_max_rev_pe_o_singura_conexiune(self):
+        """v49: schimbarea firului se afla dintr-un `max(rev)` pe o conexiune tinuta deschisa; fereastra se reciteste doar la conectare si la
+        reverificarea de 10 s, nu la fiecare tact de 0,5 s."""
+        self.ion('vechi')
+        with mock.patch.object(asistent_fir, 'fereastra', wraps=asistent_fir.fereastra) as fereastra, \
+                mock.patch.object(asistent_fir, 'max_rev', wraps=asistent_fir.max_rev) as max_rev, \
+                mock.patch.object(asistent_fir, 'conexiune', wraps=asistent_fir.conexiune) as conexiune:
+            r = self.flux()
+            r.get_data()                                         # raspunsul curge cand e citit: fluxul ruleaza aici, sub mock
+        self.assertEqual(self.tipuri(r), ['conectat'])
+        self.assertEqual(conexiune.call_count, 1, 'o conexiune cat dureaza fluxul')
+        self.assertEqual(fereastra.call_count, 2, 'la conectare si la 10 s (plasa de siguranta), nu la fiecare tact')
+        self.assertLessEqual(max_rev.call_count, 45, '40 de tacturi de 0,5 s, plus citirile ferestrei')
+
+    def test_o_scriere_in_mijlocul_fluxului_reciteste_fereastra_o_data(self):
+        self.ion('vechi')
+        self.la(3.0, lambda: self.asistent(client=self.masina, text='Nou'))
+        with mock.patch.object(asistent_fir, 'fereastra', wraps=asistent_fir.fereastra) as fereastra:
+            r = self.flux()
+            r.get_data()
+        self.assertEqual(self.tipuri(r), ['conectat', 'mesaj'])
+        self.assertEqual(fereastra.call_count, 3, 'conectare, schimbarea de la 3 s, reverificarea de la 10 s')
+
+    def test_conexiunea_fluxului_se_inchide_cand_fluxul_se_termina(self):
+        self.ion('vechi')
+        conexiuni = []
+        original = asistent_fir.conexiune
+
+        def urmareste(*a, **k):
+            c = original(*a, **k)
+            conexiuni.append(c)
+            return c
+        with mock.patch.object(asistent_fir, 'conexiune', urmareste):
+            self.flux().get_data()
+        self.assertEqual(len(conexiuni), 1)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            conexiuni[0].execute('SELECT 1')
 
     # ----- antete, conectare, cursor
 
@@ -5175,7 +5249,7 @@ class CarduriV110(Baza):
                 r = self.scrie_asistent(tip='brief', text='x', carduri=carduri)
                 self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
                 self.assertIn(cale, r.get_json()['error'])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+        self.assertEqual(self.randuri('fir.jsonl'), [])
 
     def test_limitele_exacte_trec(self):
         card = {'id': 'a' * 40, 'titlu': 't' * 80, 'text': 'x' * 400, 'propunere': {'actiune': 'a' * 40, 'descriere': 'd' * 200}}

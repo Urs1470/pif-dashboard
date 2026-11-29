@@ -12,14 +12,17 @@
 #     token de dispozitiv.
 #
 # Fisiere, nu tabele (tiparul `blueprints/sistem.py`: fiecare rulare trimite starea completa, se reface
-# singura; fara schema, fara migrare). Pe disc, sub `<uploads>/asistent/`:
+# singura; fara schema, fara migrare), CU O SINGURA EXCEPTIE: firul. Din v49 (decizia 2026-11-29-fir-sqlite.md) mesajele firului sunt in
+# tabela `asistent_fir` din baza aplicatiei (`blueprints/asistent_fir.py`: un rand pe mesaj, scrieri scurte sub blocarea SQLite, plafon 500);
+# `fir.jsonl` din vechea schema se importa la pornire, cand tabela e goala, si ramane ca `fir.jsonl.bak`. Pe disc, sub `<uploads>/asistent/`:
 #   registru.json    ultimul registru urcat de asistent, scris atomic
 #   actiuni.jsonl    actiunile lui Ion (asteapta -> consumat), atomic, max 500 de randuri
-#   fir.jsonl        mesajele firului, atomic, cu blocare, max 500
+#   fir.jsonl        (pana la v49) mesajele firului; acum doar importat o data, apoi redenumit fir.jsonl.bak
 #   push.json        tokenurile FCM, atomic, drepturi 600
 #   push-rezultate.json  rezultatul ultimelor 20 de trimiteri FCM (v1.9), atomic, drepturi 600
 #   prezenta.json    ultima raportare a fiecarei masini (v1.1), atomic
-#   asistent.lock    doar blocarea (fcntl): doi workeri nu rescriu deodata
+#   asistent.lock    blocarea (fcntl) a fisierelor de mai jos si de aici (registru, actiuni, push, prezenta, atasamente, live); firul nu o mai
+#                    foloseste (v49): SQLite serializeaza scrierile lui
 #   detalii/<id>.md  detaliile (Markdown) unui mesaj al asistentului, un fisier per mesaj (v1.2), atomic
 #   atasamente/<id>.<ext>  pozele si PDF-urile mesajelor lui Ion (v1.7), atomic; nu se sterg (inca)
 #   live/<id>.json   textul partial al raspunsului la un mesaj al lui Ion, cat il scrie asistentul (v1.3), atomic;
@@ -65,7 +68,7 @@
 # mesajul obisnuit al lui Ion (POST /fir) = o cerere pe care Torq o da conducatorului. `conversatie` si `n` stau pe randul din fir.
 # `capabilitati` primeste `voce`. Fara schema.
 #
-# v1.9 (citire ieftina, un flux, push in fundal): fiecare rand din fir poarta `rev` (pus la scriere din amprenta continutului: `_stampileaza_rev`);
+# v1.9 (citire ieftina, un flux, push in fundal): fiecare rand din fir poarta `rev` (pus la scriere; din v49 il pune `asistent_fir.Tranzactie` pe randurile pe care ruta le-a atins);
 # `GET /api/asistent?dupa=<rev>` da doar randurile schimbate, are `ETag` slab si 304 la `If-None-Match`, plus `fir_rev` si `fir_delta`;
 # `GET /api/asistent/evenimente` (SSE) trimite mesajele noi sau schimbate, textul live si schimbarile de registru/actiuni, reluabil cu
 # `Last-Event-ID`, mai multe fluxuri deodata dar doar sub un server cu fire (gunicorn `--worker-class gthread --threads 16`); push-ul FCM
@@ -91,6 +94,7 @@ import queue
 import re
 import secrets
 import signal
+import sqlite3
 import threading
 import time
 import urllib.parse
@@ -105,7 +109,7 @@ except ImportError:                               # Windows
 from flask import Blueprint, Response, g, jsonify, request, send_file, session, stream_with_context
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from blueprints import fcm
+from blueprints import asistent_fir, fcm
 from blueprints.sistem import EroareCorp, _corp_json as _corp_json_brut, _lista, _obiect, _text
 from utils import login_required, UPLOAD_FOLDER
 
@@ -137,19 +141,18 @@ FLUX_PING_S = 15                                   # `: ping` cand nu s-a schimb
 FLUX_TOTAL_S = 60                                  # plafonul unui flux: gunicorn are 2 workeri sync, fluxul tine unul
 FLUX_FARA_FISIER_S = 20                            # fisierul nu apare in atatea secunde: `event: gol` si inchidere
 FLUX_RETRY_MS = 2000
-FLUX_EV_PAS_S = 0.5                                # v1.9: cat de des se uita fluxul de evenimente la fisiere (doar `stat`, fara citire)
+FLUX_EV_PAS_S = 0.5                                # v1.9: cat de des se uita fluxul de evenimente la schimbari (`max(rev)` din fir, `stat` pe registru si actiuni)
 FLUX_EV_TOTAL_S = 300                              # v1.9: un flux de evenimente se inchide dupa 5 minute; browserul se reconecteaza cu Last-Event-ID
-FLUX_EV_REVERIFICA_S = 10                          # v1.9: firul se reciteste si fara schimbare de semnatura, la atatea secunde (plasa de siguranta)
+FLUX_EV_REVERIFICA_S = 10                          # v1.9: firul se reciteste si fara schimbare de `max(rev)`, la atatea secunde (plasa de siguranta)
 FLUXURI_EV_MAX = 8                                 # v1.9: fluxuri de evenimente deschise pe proces; gunicorn gthread are 16 de fire, restul raman cererilor
 F_FLUX_LOC = 'flux.lock'                           # sub `live/`: locul unicului flux deschis (vezi `_ia_locul_fluxului`)
 MAX_ITEMI = 300
 MAX_SURSE = 30
 MAX_PICATE = 100
 MAX_RANDURI_ACTIUNI = 500
-MAX_RANDURI_FIR = 500
+MAX_RANDURI_FIR = asistent_fir.MAX_RANDURI_FIR
 MAX_TOKENURI = 20
-FIR_IN_VEDERE = 100
-RANDURI_CU_AMPRENTA = 2 * FIR_IN_VEDERE            # v1.9: cate randuri de la coada firului isi urmaresc schimbarile (`_stampileaza_rev`)
+FIR_IN_VEDERE = asistent_fir.FIR_IN_VEDERE
 MESAJE_PE_ORA = 30
 MAX_ZILE = 31
 MAX_IDLE_S = 10 ** 9                              # ~31 de ani: o garda de tip, nu o regula de produs
@@ -170,7 +173,7 @@ ACTIUNI_POST = ACTIUNI_ITEM + ('nu_util',)
 DIN = ('pagina', 'notificare')
 VIA = ('sesiune', 'dispozitiv', 'masina')
 TIPURI_ASISTENT = ('brief', 'alerta', 'raspuns', 'lucreaza', 'rezultat', 'info', 'intrebare', 'asteapta')
-TIPURI_CU_OPTIUNI = ('intrebare', 'asteapta')
+TIPURI_CU_OPTIUNI = asistent_fir.TIPURI_INTREBARE
 TIPURI_CU_SUGESTII = ('raspuns', 'info')            # v1.4: raspunsurile rapide (conversatia), nu deciziile (`optiuni`)
 MAX_SUGESTII, MAX_SUGESTIE = 3, 40
 TIPURI_CU_PASI = ('raspuns', 'info', 'rezultat')    # v1.7: pasii unui raspuns (cum a ajuns asistentul la el)
@@ -314,6 +317,10 @@ def _doar_masina(f):
             return _eroare(403, 'tokenul de dispozitiv nu are voie pe aceasta ruta')
         return f(*args, **kwargs)
     return decorat
+
+
+# Ce poate ridica o scriere sau o citire: discul (fisierele) sau baza (firul, v49). Rutele raspund 500 la oricare.
+_ERORI_STOCARE = (OSError, sqlite3.Error)
 
 
 # --------------------------------------------------------------------------- discul
@@ -825,28 +832,75 @@ def _in_asteptare(r):
 
 # --------------------------------------------------------------------------- fir
 
-def _citeste_fir(strict=False):
-    return _citeste_jsonl(F_FIR, 'id', strict)
+def _fir_scriere(taie=True):
+    """O scriere pe fir (`asistent_fir.scrie`): tranzactie scurta (`BEGIN IMMEDIATE`), serializata de SQLite intre fire si procesele gunicorn,
+    fara `_blocat()`. La iesire: plafonul de 500, `rev` pe randurile atinse si maturarea fisierelor de detalii, apoi `COMMIT`; la o exceptie,
+    `ROLLBACK`. Un `return` din bloc inchide normal (fara nicio scriere nu se schimba nimic)."""
+    return asistent_fir.scrie(int(_acum().timestamp() * 1000), MAX_RANDURI_FIR, _matura_detalii, taie=taie)
+
+
+def _fir_citire(snapshot=False):
+    """O conexiune de citire a firului. `snapshot`: citirile din bloc vad aceeasi stare (o tranzactie de citire, WAL), ca `fir_rev` si
+    fereastra sa nu vina din doua momente."""
+    return asistent_fir.citire(snapshot_=snapshot)
+
+
+def _de_la_ora(acum):
+    """Pragul de la care `asistent_fir.ts_recente` aduce `ts`-urile ferestrei de o ora: cu o zi in plus, fiindca prefiltrul e o comparatie de text
+    (un `ts` cu alt fus ar iesi gresit); fereastra exacta o taie apelantul, dupa ce parseaza fiecare moment."""
+    return _z(acum - timedelta(hours=1, days=1))
+
+
+def importa_fir_vechi():
+    """Pornire (o data pe proces, din `app.py`, dupa `init_db`): firul din `fir.jsonl` (de dinainte de v49) intra in tabela `asistent_fir`, DOAR
+    cand tabela e goala, apoi fisierul se redenumeste in `fir.jsonl.bak` (nu se sterge). Idempotent: fara fisier nu face nimic, iar cu tabela
+    plina il lasa pe loc si logheaza (ex. dupa o intoarcere la codul vechi si o noua urcare: ambele ramase, ca sa decida omul). Doi workeri care
+    pornesc deodata: importul ruleaza intr-o tranzactie de scriere care re-verifica tabela, deci il face unul singur. Liniile ilizibile (JSON
+    stricat, fara `id`) merg in `fir.jsonl.corupt`, ca la vechea citire stricta; ordinea si `rev` ale randurilor se pastreaza (cele fara `rev`, de
+    dinaintea v1.9, il primesc la inchidere), iar `_h` (amprenta vechiului format) nu se mai pastreaza. Intoarce {importate, duplicate, ilizibile,
+    copie} sau None cand n-a avut ce face."""
+    cale = _cale(F_FIR)
+    if not os.path.isfile(cale):
+        return None
+    with _fir_citire() as conn:
+        deja = asistent_fir.numara(conn)
+    if deja:
+        logger.warning('Asistent: %s exista, dar asistent_fir are %d randuri: nu se importa (ambele raman)', F_FIR, deja)
+        return None
+    randuri = _citeste_jsonl(F_FIR, 'id', strict=True)
+    ilizibile = randuri.corupte
+    respinse, duplicate, importate = [], 0, 0
+    with _fir_scriere(taie=False) as fir:
+        if asistent_fir.numara(fir.conn):                      # alt worker a importat intre timp
+            return None
+        for r in randuri:
+            try:
+                scris = fir.adauga(r, ignora_duplicat=True)
+            except UnicodeEncodeError:                          # un surogat izolat nu se poate scrie ca UTF-8
+                respinse.append(json.dumps(r, ensure_ascii=True).encode('ascii'))
+                continue
+            importate += scris
+            duplicate += not scris
+    if respinse:
+        _salveaza_corupte(F_FIR, respinse)
+    bak = cale + '.bak'
+    if os.path.exists(bak):
+        bak = '%s.bak.%s' % (cale, _acum().strftime('%Y%m%dT%H%M%SZ'))
+    os.replace(cale, bak)
+    logger.info('Asistent: %d mesaje importate din %s in asistent_fir (%d duplicate, %d ilizibile); fisierul vechi: %s',
+                importate, F_FIR, duplicate, ilizibile + len(respinse), os.path.basename(bak))
+    return {'importate': importate, 'duplicate': duplicate, 'ilizibile': ilizibile + len(respinse), 'copie': bak}
 
 
 def _butoane_in_fir(item_id):
     """Butoanele cu care mesajele asistentului din fir poarta `item_id` (reuniunea, in ordinea `BUTOANE`), sau None daca
-    niciun mesaj nu-l poarta. Un fir ilizibil (`_citeste_fir` ignora liniile stricate) se comporta ca un fir fara itemul."""
-    gasite = [r for r in _citeste_fir() if r.get('cine') == 'asistent' and r.get('item_id') == item_id]
+    niciun mesaj nu-l poarta."""
+    with _fir_citire() as conn:
+        gasite = [r for r in asistent_fir.ale_asistentului(conn) if r.get('item_id') == item_id]
     if not gasite:
         return None
     toate = {b for r in gasite for b in (r.get('butoane') if isinstance(r.get('butoane'), list) else [])}
     return [b for b in BUTOANE if b in toate]
-
-
-def _intrebare_deschisa(r):
-    return r.get('cine') == 'asistent' and r.get('tip') in TIPURI_CU_OPTIUNI and not r.get('raspuns')
-
-
-def _amprenta(r):
-    """Amprenta continutului unui rand din fir, fara `rev` si `_h` (v1.9): doua randuri cu acelasi continut au aceeasi amprenta."""
-    brut = {k: v for k, v in r.items() if k not in ('rev', '_h')}
-    return hashlib.sha1(json.dumps(brut, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()[:12]
 
 
 def _rev(r):
@@ -855,68 +909,9 @@ def _rev(r):
     return v if type(v) is int and v > 0 else 0
 
 
-def _stampileaza_rev(randuri):
-    """v1.9: pune `rev` pe fiecare rand al carui continut s-a schimbat de la ultima scriere (sau care nu are `rev`). `rev` e un
-    numar care creste: milisecundele ceasului, dar niciodata mai putin decat cel mai mare `rev` din fir + 1, deci ramane
-    crescator si cand ceasul se da inapoi sau doua scrieri cad in aceeasi milisecunda. Un client care tine `rev`-ul cel mai
-    mare pe care l-a vazut cere `GET /api/asistent?dupa=<rev>` si primeste doar randurile schimbate (nou, stare, oprire,
-    editare, raspuns la intrebare). Schimbarea se vede dupa `_h`, amprenta continutului de la ultima scriere: astfel
-    nicio ruta care modifica un rand nu trebuie sa-si aminteasca sa puna `rev`. Amprenta se calculeaza doar pentru ultimele
-    RANDURI_CU_AMPRENTA randuri (de doua ori fereastra din vedere: un rand mai vechi nu mai poate intra in ea, deci nu are
-    cine sa-i ceara schimbarea); cele dinaintea lor primesc doar un `rev` daca n-au niciunul. Costul pe 500 de randuri:
-    ~1 ms, nu ~3 ms. Doar sub `_blocat()`, ca restul scrierii."""
-    rev = max([int(_acum().timestamp() * 1000)] + [_rev(r) for r in randuri])
-    prag = len(randuri) - RANDURI_CU_AMPRENTA
-    for ix, r in enumerate(randuri):
-        if ix < prag:
-            if not _rev(r):
-                rev += 1
-                r['rev'] = rev
-            continue
-        h = _amprenta(r)
-        if r.get('_h') != h or not _rev(r):
-            rev += 1
-            r['rev'], r['_h'] = rev, h
-
-
-def _scrie_fir(randuri, pastreaza=()):
-    """Rescrie atomic fir.jsonl, max 500: intai cad cele mai vechi mesaje TERMINATE (ale asistentului
-    si ale lui Ion deja gata/eroare), apoi, daca e nevoie, cele mai vechi oricare ar fi (doar cu 500 de
-    mesaje deschise, adica un asistent mort de zeci de ore). Munca deschisa nu cade intai: mesajele lui Ion
-    `nou`/`preluat` si intrebarile fara raspuns (`intrebare`/`asteapta`); `pastreaza` = id-uri care nu cad
-    in scrierea asta (intrebarea la care tocmai s-a raspuns: Torqa trebuie sa-i vada butonul ales).
-    Dupa scriere, fisierele de detalii ale mesajelor care nu mai sunt in fir se sterg (v1.2): se apeleaza doar sub
-    `_blocat()`, ca PUT-ul de detalii (tot sub blocare) sa nu poata lasa un fisier fara mesaj."""
-    corupte = getattr(randuri, 'corupte', 0)                   # linii mutate in fir.jsonl.corupt de citirea acestei scrieri
-    exces = len(randuri) - MAX_RANDURI_FIR
-    if exces > 0:
-        ultimul = len(randuri) - 1                             # mesajul abia adaugat nu cade niciodata
-        pastrate = []
-        for ix, r in enumerate(randuri):
-            if (exces > 0 and ix < ultimul and r.get('stare') not in ('nou', 'preluat')
-                    and not _intrebare_deschisa(r) and r['id'] not in pastreaza):
-                exces -= 1
-                continue
-            pastrate.append(r)
-        if exces > 0:
-            logger.warning('Asistent: firul are %d mesaje neprocesate; cad cele mai vechi', exces + MAX_RANDURI_FIR)
-            pastrate = pastrate[exces:]
-        randuri = pastrate
-    _stampileaza_rev(randuri)
-    _scrie_atomic(F_FIR, _jsonl_bytes(randuri))
-    if corupte:
-        logger.warning('Asistent: %d linii ilizibile mutate in %s.corupt; fisierele de detalii nu se matura in aceasta scriere',
-                       corupte, F_FIR)
-    else:
-        _matura_detalii({r['id'] for r in randuri})            # mesajul scos din fir isi pierde si fisierul de detalii
-
-
-def _id_mesaj(existente):
-    ids = {r['id'] for r in existente}
-    while True:
-        id_ = 'm_' + secrets.token_hex(3)
-        if id_ not in ids:
-            return id_
+def _id_mesaj(fir):
+    """Un id de mesaj liber (`m_` + 6 cifre hex), verificat in tranzactia de scriere `fir`."""
+    return fir.id_nou(lambda: 'm_' + secrets.token_hex(3))
 
 
 def _card(c):
@@ -1358,74 +1353,89 @@ def _flux_evenimente_corp(cursor):
       - `event: schimbat` `{ce: registru|actiuni}`: registrul sau actiunile in asteptare s-au schimbat: clientul reciteste `GET`.
     Primul bloc dupa `retry` e `event: conectat` `{fir_rev}` (sau `event: resetare` daca cursorul clientului e din viitor: baza
     restaurata; clientul reciteste tot). `: ping` la FLUX_PING_S fara nimic de spus. Se termina dupa FLUX_EV_TOTAL_S: browserul se
-    reconecteaza singur cu `Last-Event-ID`. Timpul vine din `_monoton`/`_somn` (inlocuibile in teste)."""
+    reconecteaza singur cu `Last-Event-ID`. Timpul vine din `_monoton`/`_somn` (inlocuibile in teste).
+    Schimbarea firului se afla dintr-o singura interogare, `max(rev)` (indexat), pe o conexiune pe care fluxul o tine deschisa cat dureaza
+    (v49); fereastra se reciteste doar cand `max(rev)` s-a schimbat, sau la FLUX_EV_REVERIFICA_S (plasa de siguranta)."""
     inceput = ultima = reverificat = _monoton()
-    sig_fir = sig_reg = sig_act = None
+    sig_fir = sig_reg = sig_act = None                # sig_fir: cel mai mare `rev` vazut la ultima citire a firului
     primul, live_vazut, live_deschis, deschise, logat = True, {}, set(), set(), False
+    conn = None
     yield 'retry: %d\n\n' % FLUX_RETRY_MS
-    while True:
-        acum = _monoton()
-        if acum - inceput >= FLUX_EV_TOTAL_S or _apagare.is_set():
-            return
-        fereastra, citit = [], False
-        try:
-            sf = _semnatura(F_FIR)
-            if primul or sf != sig_fir or acum - reverificat >= FLUX_EV_REVERIFICA_S:
-                reverificat, sig_fir, citit = acum, sf, True
-                fir = _citeste_fir()
-                fereastra = fir[-FIR_IN_VEDERE:]
-                fir_rev = max((_rev(r) for r in fir), default=0)
-            sr, sa = _semnatura(F_REGISTRU), _semnatura(F_ACTIUNI)
-        except OSError:                              # ex. Windows: cititorul se loveste de `os.replace`; ciclul urmator
-            if not logat:
-                logat = True
-                logger.warning('Asistent: fluxul de evenimente nu poate citi firul', exc_info=True)
-            _somn(FLUX_EV_PAS_S)
-            continue
-        if primul:
-            if cursor is None or cursor > fir_rev:
-                yield _eveniment('resetare' if cursor is not None else 'conectat', {'fir_rev': fir_rev})
-                cursor = fir_rev
-            else:
-                yield _eveniment('conectat', {'fir_rev': fir_rev})
-            ultima = acum
-            sig_reg, sig_act = sr, sa
-        else:
-            for ce, nou, vechi in (('registru', sr, sig_reg), ('actiuni', sa, sig_act)):
-                if nou != vechi:
-                    yield _eveniment('schimbat', {'ce': ce})
-                    ultima = acum
-            sig_reg, sig_act = sr, sa
-        if citit:
-            noi = sorted((r for r in fereastra if _rev(r) > cursor), key=_rev)
-            if noi:
-                cu_detalii = _ids_detalii()
-                for r in noi:
-                    cursor = _rev(r)
-                    yield _eveniment('mesaj', _mesaj(r, cu_detalii), cursor)
-                ultima = acum
-            deschise = {r['id'] for r in fereastra if r.get('cine') == 'ion' and r.get('stare') in ('nou', 'preluat')}
-        for id_ in sorted(deschise | live_deschis):
+    try:
+        while True:
+            acum = _monoton()
+            if acum - inceput >= FLUX_EV_TOTAL_S or _apagare.is_set():
+                return
+            fereastra, citit = [], False
             try:
-                live = _citeste_live(id_)
-            except OSError:
+                if conn is None:
+                    conn = asistent_fir.conexiune(partajabila=True)
+                rev_acum = asistent_fir.max_rev(conn)
+                if primul or rev_acum != sig_fir or acum - reverificat >= FLUX_EV_REVERIFICA_S:
+                    reverificat, citit = acum, True
+                    with asistent_fir.snapshot(conn):
+                        fir_rev = asistent_fir.max_rev(conn)
+                        fereastra = asistent_fir.fereastra(conn, FIR_IN_VEDERE)
+                    sig_fir = fir_rev
+                sr, sa = _semnatura(F_REGISTRU), _semnatura(F_ACTIUNI)
+            except _ERORI_STOCARE:                       # ex. baza ocupata sau fisier in mijlocul unei inlocuiri; ciclul urmator
+                if not logat:
+                    logat = True
+                    logger.warning('Asistent: fluxul de evenimente nu poate citi firul', exc_info=True)
+                if conn is not None:                     # o conexiune care a dat eroare se refoloseste doar dupa ce se redeschide
+                    with contextlib.suppress(Exception):
+                        conn.close()
+                    conn = None
+                _somn(FLUX_EV_PAS_S)
                 continue
-            if live is None:
-                continue
-            vazut = live_vazut.get(id_)
-            if vazut is None and live['gata']:
-                live_vazut[id_] = live['seq']        # deja terminat cand ne-am conectat: raspunsul e in fir
-                continue
-            if vazut is None or live['seq'] > vazut:
-                live_vazut[id_] = live['seq']
-                (live_deschis.discard if live['gata'] else live_deschis.add)(id_)
-                yield _eveniment('live', live)
+            if primul:
+                if cursor is None or cursor > fir_rev:
+                    yield _eveniment('resetare' if cursor is not None else 'conectat', {'fir_rev': fir_rev})
+                    cursor = fir_rev
+                else:
+                    yield _eveniment('conectat', {'fir_rev': fir_rev})
                 ultima = acum
-        primul = False
-        if acum - ultima >= FLUX_PING_S:
-            ultima = acum
-            yield ': ping\n\n'
-        _somn(FLUX_EV_PAS_S)
+                sig_reg, sig_act = sr, sa
+            else:
+                for ce, nou, vechi in (('registru', sr, sig_reg), ('actiuni', sa, sig_act)):
+                    if nou != vechi:
+                        yield _eveniment('schimbat', {'ce': ce})
+                        ultima = acum
+                sig_reg, sig_act = sr, sa
+            if citit:
+                noi = sorted((r for r in fereastra if _rev(r) > cursor), key=_rev)
+                if noi:
+                    cu_detalii = _ids_detalii()
+                    for r in noi:
+                        cursor = _rev(r)
+                        yield _eveniment('mesaj', _mesaj(r, cu_detalii), cursor)
+                    ultima = acum
+                deschise = {r['id'] for r in fereastra if r.get('cine') == 'ion' and r.get('stare') in ('nou', 'preluat')}
+            for id_ in sorted(deschise | live_deschis):
+                try:
+                    live = _citeste_live(id_)
+                except OSError:
+                    continue
+                if live is None:
+                    continue
+                vazut = live_vazut.get(id_)
+                if vazut is None and live['gata']:
+                    live_vazut[id_] = live['seq']        # deja terminat cand ne-am conectat: raspunsul e in fir
+                    continue
+                if vazut is None or live['seq'] > vazut:
+                    live_vazut[id_] = live['seq']
+                    (live_deschis.discard if live['gata'] else live_deschis.add)(id_)
+                    yield _eveniment('live', live)
+                    ultima = acum
+            primul = False
+            if acum - ultima >= FLUX_PING_S:
+                ultima = acum
+                yield ': ping\n\n'
+            _somn(FLUX_EV_PAS_S)
+    finally:
+        if conn is not None:
+            with contextlib.suppress(Exception):
+                conn.close()
 
 
 # --------------------------------------------------------------------------- prezenta masinilor
@@ -1795,7 +1805,13 @@ def get_fir_noi():
     """Mesajele lui Ion cu stare `nou`, cele mai vechi intai (lista). Asistentul le preia cu
     `POST /api/asistent/fir/<id>/stare`."""
     cu_detalii = _ids_detalii()
-    return jsonify([_mesaj(r, cu_detalii) for r in _citeste_fir() if r.get('cine') == 'ion' and r.get('stare') == 'nou'])
+    try:
+        with _fir_citire() as conn:
+            noi = asistent_fir.noi_ion(conn)
+    except sqlite3.Error:
+        logger.exception('Asistent: firul nu se poate citi')
+        return _eroare(500, 'Eroare la citirea firului.')
+    return jsonify([_mesaj(r, cu_detalii) for r in noi])
 
 
 @asistent_bp.route('/api/asistent/fir/<id_>/oprire', methods=['GET'])
@@ -1807,7 +1823,12 @@ def get_oprire(id_):
     depinde de stare: dupa `gata` sau `eroare` tot da valoarea scrisa (sau null)."""
     if not _RE_MSG.fullmatch(id_):
         return _eroare(404, 'mesaj necunoscut')
-    rand = next((r for r in _citeste_fir() if r['id'] == id_), None)
+    try:
+        with _fir_citire() as conn:
+            rand = asistent_fir.rand_dupa_id(conn, id_)
+    except sqlite3.Error:
+        logger.exception('Asistent: firul nu se poate citi')
+        return _eroare(500, 'Eroare la citirea firului.')
     if rand is None:
         return _eroare(404, 'mesaj necunoscut')
     if rand.get('cine') != 'ion':
@@ -1836,9 +1857,8 @@ def post_stare(id_):
     if not _RE_MSG.fullmatch(id_):
         return _eroare(404, 'mesaj necunoscut')
     try:
-        with _blocat():
-            randuri = _citeste_fir(True)
-            rand = next((r for r in randuri if r['id'] == id_), None)
+        with _fir_scriere() as fir:
+            rand = fir.rand(id_)
             if rand is None:
                 return _eroare(404, 'mesaj necunoscut')
             curenta = rand.get('stare')
@@ -1852,9 +1872,9 @@ def post_stare(id_):
                     rand['task_id'] = task_id
                 if mesaj is not None:
                     rand['stare_detaliu'] = mesaj
-                _scrie_fir(randuri)
-    except OSError:
-        logger.exception('Asistent: scrierea firului a esuat pe disc')
+                fir.salveaza(rand)
+    except _ERORI_STOCARE:
+        logger.exception('Asistent: scrierea firului a esuat')
         return _eroare(500, 'Eroare pe disc la salvarea firului.')
     return jsonify({'ok': True, 'id': id_, 'stare': stare})
 
@@ -1885,9 +1905,8 @@ def put_mesaj(id_):
     if not _RE_MSG.fullmatch(id_):
         return _eroare(404, 'mesaj necunoscut')
     try:
-        with _blocat():
-            randuri = _citeste_fir(True)
-            rand = next((r for r in randuri if r['id'] == id_), None)
+        with _fir_scriere() as fir:
+            rand = fir.rand(id_)
             if rand is None:
                 return _eroare(404, 'mesaj necunoscut')
             if rand.get('cine') != 'asistent' or rand.get('tip') != 'lucreaza':
@@ -1897,10 +1916,10 @@ def put_mesaj(id_):
                 if schimba_titlu:
                     rand['titlu'] = titlu
                 rand['actualizat'] = _z(_acum())
-                _scrie_fir(randuri)
+                fir.salveaza(rand)
             actualizat = rand.get('actualizat')
-    except OSError:
-        logger.exception('Asistent: scrierea firului a esuat pe disc')
+    except _ERORI_STOCARE:
+        logger.exception('Asistent: scrierea firului a esuat')
         return _eroare(500, 'Eroare pe disc la salvarea firului.')
     return jsonify({'ok': True, 'id': id_, 'actualizat': actualizat})
 
@@ -1927,9 +1946,8 @@ def put_detalii(id_):
     if not _RE_MSG.fullmatch(id_):
         return _eroare(404, 'mesaj necunoscut')
     try:
-        with _blocat():
-            randuri = _citeste_fir(True)
-            rand = next((r for r in randuri if r['id'] == id_), None)
+        with _fir_scriere() as fir:
+            rand = fir.rand(id_)
             if rand is None:
                 return _eroare(404, 'mesaj necunoscut')
             if rand.get('cine') != 'asistent':
@@ -1941,11 +1959,11 @@ def put_detalii(id_):
                 _scrie_detalii(id_, detalii)
             if inainte != (detalii is not None):
                 # `are_detalii` e pe mesaj: cand se schimba, randul primeste un `rev` nou (v1.9), ca `?dupa=` sa-l
-                # intoarca. `cu_detalii` nu iese in GET; doar schimba amprenta randului.
+                # intoarca. `cu_detalii` nu iese in GET; doar face ca randul sa se schimbe.
                 rand['cu_detalii'] = detalii is not None
-                _scrie_fir(randuri)
-    except OSError:
-        logger.exception('Asistent: scrierea detaliilor a esuat pe disc')
+                fir.salveaza(rand)
+    except _ERORI_STOCARE:
+        logger.exception('Asistent: scrierea detaliilor a esuat')
         return _eroare(500, 'Eroare pe disc la salvarea detaliilor.')
     return jsonify({'ok': True, 'id': id_, 'are_detalii': detalii is not None})
 
@@ -1975,7 +1993,8 @@ def put_live(id_):
     try:
         with _blocat():
             _matura_live()
-            rand = next((r for r in _citeste_fir(True) if r['id'] == id_), None)
+            with _fir_citire() as conn:
+                rand = asistent_fir.rand_dupa_id(conn, id_)
             if rand is None or rand.get('cine') != 'ion':
                 return _eroare(404, 'mesaj necunoscut sau nu e al lui Ion')
             curent = _citeste_live(id_)
@@ -1986,8 +2005,8 @@ def put_live(id_):
             acum = _acum()
             _scrie_atomic(_nume_live(id_), _json_bytes({'id': id_, 'text': text, 'unealta': unealta, 'gata': gata,
                                                          'seq': seq, 'la': _z(acum)}), acum)
-    except OSError:
-        logger.exception('Asistent: scrierea live a esuat pe disc')
+    except _ERORI_STOCARE:
+        logger.exception('Asistent: scrierea live a esuat')
         return _eroare(500, 'Eroare pe disc la salvarea textului live.')
     return jsonify({'seq': seq, 'oprire_ceruta': oprire})
 
@@ -2057,6 +2076,17 @@ def get_asistent():
         return _eroare(400, 'dupa: intreg >= 0 (rev-ul cel mai mare vazut, din fir_rev)')
     acum = _acum()
     cu_detalii = _ids_detalii()
+    try:
+        # `fir_rev`, fereastra si (la delta) filtrul pe `rev` dintr-o singura citire consistenta: o scriere facuta intre ele nu poate lasa
+        # un `fir_rev` mai nou decat randurile intoarse (clientul ar sari peste ele la cererea urmatoare).
+        with _fir_citire(snapshot=True) as conn:
+            fir_rev = asistent_fir.max_rev(conn)
+            dupa = int(brut_dupa) if brut_dupa is not None else 0
+            delta = 1 <= dupa <= fir_rev
+            fereastra = asistent_fir.fereastra(conn, FIR_IN_VEDERE, dupa if delta else None)
+    except sqlite3.Error:
+        logger.exception('Asistent: firul nu se poate citi')
+        return _eroare(500, 'Eroare la citirea firului.')
     registru = _citeste_registru()
     if registru is None:
         vedere_registru, veghe = {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}}, None
@@ -2066,13 +2096,6 @@ def get_asistent():
                            'items': [it for it in registru['items'] if _activ(it, acum)],
                            'surse': registru['surse']}
         veghe = registru['veghe']
-    fir = _citeste_fir()
-    fir_rev = max((_rev(r) for r in fir), default=0)
-    fereastra = fir[-FIR_IN_VEDERE:]
-    dupa = int(brut_dupa) if brut_dupa is not None else 0
-    delta = 1 <= dupa <= fir_rev
-    if delta:
-        fereastra = [r for r in fereastra if _rev(r) > dupa]
     corp = {
         'v': 1, 'acum': _z(acum),
         'ref_tipuri': list(TIPURI_REF),
@@ -2109,7 +2132,15 @@ def _raspuns_cu_etag(corp, fara=()):
 def get_detalii(id_):
     """Detaliile unui mesaj, pentru cititorul din Torqa: {id, detalii, ts} (`ts` = momentul scrierii). Sesiune sau orice
     Bearer valid (inclusiv dispozitivul). 404 cand mesajul nu e in fir sau n-are detalii."""
-    if not _RE_MSG.fullmatch(id_) or not any(r['id'] == id_ for r in _citeste_fir()):
+    if not _RE_MSG.fullmatch(id_):
+        return _eroare(404, 'mesaj necunoscut')
+    try:
+        with _fir_citire() as conn:
+            exista = asistent_fir.exista(conn, id_)
+    except sqlite3.Error:
+        logger.exception('Asistent: firul nu se poate citi')
+        return _eroare(500, 'Eroare la citirea firului.')
+    if not exista:
         return _eroare(404, 'mesaj necunoscut')
     try:
         gasit = _citeste_detalii(id_)
@@ -2284,13 +2315,12 @@ def _fir_ion(corp, via):
         return _eroare(400, str(e))
     acum = _acum()
     try:
-        with _blocat():
-            randuri = _citeste_fir(True)
+        with _fir_scriere() as fir:
             intrebare = None
             if alegere is not None:
-                # Raspunsul la o intrebare: intrebarea si mesajul lui Ion se scriu impreuna, intr-un singur
-                # `_scrie_fir`, sub aceeasi blocare; nu exista o stare in care una e scrisa fara cealalta.
-                intrebare = next((r for r in randuri if r['id'] == raspuns_la), None)
+                # Raspunsul la o intrebare: intrebarea si mesajul lui Ion se scriu impreuna, in aceeasi tranzactie
+                # (un singur COMMIT); nu exista o stare in care una e scrisa fara cealalta.
+                intrebare = fir.rand(raspuns_la)
                 if intrebare is None:
                     return _eroare(404, 'intrebarea din raspuns_la nu exista')
                 if intrebare.get('cine') != 'asistent' or intrebare.get('tip') not in TIPURI_CU_OPTIUNI:
@@ -2300,23 +2330,24 @@ def _fir_ion(corp, via):
                 ids = [o.get('id') for o in intrebare.get('optiuni') or [] if isinstance(o, dict)]
                 if alegere not in ids:
                     return _eroare(400, 'corpul.alegere: una din %s' % '|'.join(map(str, ids)))
-            recente = sorted(m for m in (_moment_sau_none(r.get('ts')) for r in randuri
-                                         if r.get('cine') == 'ion' and r.get('conversatie') is None)   # randurile din transcrierea vocala (v1.8) au limita lor
+            # randurile din transcrierea vocala (v1.8) au limita lor (`voce=False`: doar mesajele obisnuite ale lui Ion)
+            recente = sorted(m for m in map(_moment_sau_none, asistent_fir.ts_recente(fir.conn, _de_la_ora(acum), voce=False))
                              if m is not None and m > acum - timedelta(hours=1))
             if len(recente) >= MESAJE_PE_ORA:
                 # Se elibereaza un loc cand iese din fereastra al (len - 29)-lea cel mai vechi.
                 asteapta = int((recente[len(recente) - MESAJE_PE_ORA] + timedelta(hours=1) - acum).total_seconds()) + 1
                 return _eroare(429, 'prea multe mesaje (maxim %d pe ora)' % MESAJE_PE_ORA, **{'Retry-After': max(1, asteapta)})
-            rand = {'id': _id_mesaj(randuri), 'ts': _z(acum), 'cine': 'ion', 'tip': 'mesaj', 'titlu': None,
+            rand = {'id': _id_mesaj(fir), 'ts': _z(acum), 'cine': 'ion', 'tip': 'mesaj', 'titlu': None,
                     'text': text, 'sursa': sursa, 'item_id': None, 'task_id': None, 'link': None,
                     'butoane': [], 'raspuns_la': raspuns_la, 'stare': 'nou', 'stare_detaliu': None, 'via': via,
                     'ref': ref, 'tinta': tinta, 'alegere': alegere, 'atasamente': atasamente}
             if intrebare is not None:
                 intrebare['raspuns'] = {'optiune': alegere, 'ts': rand['ts']}
-            randuri.append(rand)
-            _scrie_fir(randuri, (intrebare['id'],) if intrebare is not None else ())
-    except OSError:
-        logger.exception('Asistent: scrierea firului a esuat pe disc')
+                fir.salveaza(intrebare)                       # intai intrebarea, apoi mesajul: `rev` creste in ordinea firului
+                fir.pastreaza.add(intrebare['id'])            # Torqa trebuie sa-i vada butonul ales: nu cade la plafon in scrierea asta
+            fir.adauga(rand)
+    except _ERORI_STOCARE:
+        logger.exception('Asistent: scrierea firului a esuat')
         return _eroare(500, 'Eroare pe disc la salvarea mesajului.')
     return jsonify({'id': rand['id']}), 201
 
@@ -2377,31 +2408,28 @@ def _fir_asistent(corp):
             prioritate = _enum(push, 'prioritate', 'corpul.push', PRIORITATI) if 'prioritate' in push else 'normal'
     except EroareCorp as e:
         return _eroare(400, str(e))
+    id_nou = None
     try:
-        with _blocat():
-            randuri = _citeste_fir(True)
-            rand = {'id': _id_mesaj(randuri), 'ts': _z(_acum()), 'cine': 'asistent', 'tip': tip, 'titlu': titlu,
+        with _fir_scriere() as fir:
+            id_nou = _id_mesaj(fir)
+            rand = {'id': id_nou, 'ts': _z(_acum()), 'cine': 'asistent', 'tip': tip, 'titlu': titlu,
                     'text': text, 'sursa': None, 'item_id': item_id, 'task_id': task_id, 'link': link,
                     'butoane': butoane, 'raspuns_la': raspuns_la, 'stare': None, 'stare_detaliu': None, 'via': None,
                     'optiuni': optiuni, 'masina': masina, 'ref': ref, 'raspuns': None, 'sugestii': sugestii,
                     'pasi': pasi, 'durata_s': durata_s}
             if carduri:
                 rand['carduri'] = carduri
-            randuri.append(rand)
+            fir.adauga(rand)
             if detalii is not None:
-                # Intai fisierul, apoi firul: daca scrierea firului pica, fisierul se scoate si cererea da 500 fara
-                # urme (asistentul reincearca); un fir fara fisier ar fi un mesaj fara detaliile cerute.
-                _scrie_detalii(rand['id'], detalii)
-                try:
-                    _scrie_fir(randuri)
-                except OSError:
-                    with contextlib.suppress(OSError):
-                        _sterge_detalii(rand['id'])
-                    raise
-            else:
-                _scrie_fir(randuri)
-    except OSError:
-        logger.exception('Asistent: scrierea firului a esuat pe disc')
+                # Fisierul se scrie cat tranzactia tine blocarea de scriere, inainte de COMMIT; daca scrierea fisierului sau COMMIT-ul pica,
+                # fisierul se scoate mai jos si cererea da 500 fara urme (asistentul reincearca); un fir fara fisier ar fi un mesaj fara
+                # detaliile cerute.
+                _scrie_detalii(id_nou, detalii)
+    except _ERORI_STOCARE:
+        if detalii is not None and id_nou is not None:
+            with contextlib.suppress(OSError):
+                _sterge_detalii(id_nou)
+        logger.exception('Asistent: scrierea firului a esuat')
         return _eroare(500, 'Eroare pe disc la salvarea mesajului.')
     if prioritate is None:                                     # fara `push`: nu se trimite nimic
         push = {'incercat': False, 'trimise': 0, 'erori': [], 'motiv': None}
@@ -2488,9 +2516,8 @@ def post_card(id_, card_id):
     via = 'sesiune' if 'authenticated' in session else ('dispozitiv' if _este_dispozitiv() else 'masina')
     acum = _acum()
     try:
-        with _blocat():
-            randuri = _citeste_fir(True)
-            brief = next((r for r in randuri if r['id'] == id_), None)
+        with _fir_scriere() as fir:
+            brief = fir.rand(id_)
             carduri = brief.get('carduri') if brief is not None and brief.get('cine') == 'asistent' else None
             card = next((c for c in carduri if isinstance(c, dict) and c.get('id') == card_id), None) if isinstance(carduri, list) else None
             if card is None:
@@ -2506,17 +2533,18 @@ def post_card(id_, card_id):
             text = ('Da: ' if valoare == 'da' else 'Nu: ') + prop['descriere']
             if motiv:
                 text += ' (%s)' % motiv
-            ion = {'id': _id_mesaj(randuri), 'ts': _z(acum), 'cine': 'ion', 'tip': 'mesaj', 'titlu': None,
+            ion = {'id': _id_mesaj(fir), 'ts': _z(acum), 'cine': 'ion', 'tip': 'mesaj', 'titlu': None,
                    'text': text[:2000], 'sursa': 'scris', 'item_id': None, 'task_id': None, 'link': None,
                    'butoane': [], 'raspuns_la': id_, 'stare': 'nou', 'stare_detaliu': None, 'via': via,
                    'ref': None, 'tinta': 'auto', 'alegere': None, 'atasamente': [],
                    'card': {'mesaj': id_, 'id': card_id, 'raspuns': valoare, 'actiune': prop['actiune'],
                             'descriere': prop['descriere'], 'motiv': motiv}}
             card['raspuns'] = {'valoare': valoare, 'ts': ion['ts'], 'motiv': motiv, 'mesaj': ion['id']}
-            randuri.append(ion)
-            _scrie_fir(randuri, (id_,))
-    except OSError:
-        logger.exception('Asistent: scrierea firului a esuat pe disc')
+            fir.salveaza(brief)                               # intai brieful, apoi mesajul lui Ion: `rev` creste in ordinea firului
+            fir.pastreaza.add(id_)                            # brieful cu cardul tocmai raspuns nu cade la plafon in scrierea asta
+            fir.adauga(ion)
+    except _ERORI_STOCARE:
+        logger.exception('Asistent: scrierea firului a esuat')
         return _eroare(500, 'Eroare pe disc la salvarea raspunsului.')
     return jsonify({'id': ion['id'], 'raspuns': {k: card['raspuns'][k] for k in ('valoare', 'ts', 'motiv')}}), 201
 
@@ -2531,9 +2559,8 @@ def post_oprire(id_):
     if not _RE_MSG.fullmatch(id_):
         return _eroare(404, 'mesaj necunoscut')
     try:
-        with _blocat():
-            randuri = _citeste_fir(True)
-            rand = next((r for r in randuri if r['id'] == id_), None)
+        with _fir_scriere() as fir:
+            rand = fir.rand(id_)
             if rand is None:
                 return _eroare(404, 'mesaj necunoscut')
             if rand.get('cine') != 'ion':
@@ -2542,10 +2569,10 @@ def post_oprire(id_):
                 return _eroare(409, 'raspunsul e deja terminat (stare: %s)' % rand.get('stare'))
             if not isinstance(rand.get('oprire_ceruta'), str):
                 rand['oprire_ceruta'] = _z(_acum())
-                _scrie_fir(randuri)
+                fir.salveaza(rand)
             ts = rand['oprire_ceruta']
-    except OSError:
-        logger.exception('Asistent: scrierea firului a esuat pe disc')
+    except _ERORI_STOCARE:
+        logger.exception('Asistent: scrierea firului a esuat')
         return _eroare(500, 'Eroare pe disc la salvarea cererii de oprire.')
     return jsonify({'id': id_, 'oprire_ceruta': ts}), 202
 
@@ -2596,12 +2623,11 @@ def post_voce():
     acum = _acum()
     ids = []
     try:
-        with _blocat():
-            randuri = _citeste_fir(True)
-            existente = {(r.get('conversatie'), r.get('n')) for r in randuri if r.get('conversatie') is not None}
+        with _fir_scriere() as fir:
+            existente = asistent_fir.conversatii_existente(fir.conn, [(conversatie, r['n']) for r in noi])
             de_scris = [r for r in noi if (conversatie, r['n']) not in existente]
             if de_scris:
-                recente = sorted(m for m in (_moment_sau_none(r.get('ts')) for r in randuri if r.get('conversatie') is not None)
+                recente = sorted(m for m in map(_moment_sau_none, asistent_fir.ts_recente(fir.conn, _de_la_ora(acum), voce=True))
                                  if m is not None and m > acum - timedelta(hours=1))
                 if len(recente) + len(de_scris) > RANDURI_VOCE_PE_ORA:
                     # Se elibereaza destule locuri cand iese din fereastra al (len + k - 300)-lea cel mai vechi.
@@ -2609,7 +2635,7 @@ def post_voce():
                     asteapta = int((recente[exces - 1] + timedelta(hours=1) - acum).total_seconds()) + 1
                     return _eroare(429, 'prea multe randuri vocale (maxim %d pe ora)' % RANDURI_VOCE_PE_ORA, **{'Retry-After': max(1, asteapta)})
                 for r in de_scris:
-                    comun = {'id': _id_mesaj(randuri), 'ts': _z(acum), 'titlu': None, 'text': r['text'], 'sursa': 'voce',
+                    comun = {'id': _id_mesaj(fir), 'ts': _z(acum), 'titlu': None, 'text': r['text'], 'sursa': 'voce',
                              'item_id': None, 'task_id': None, 'link': None, 'butoane': [], 'raspuns_la': None,
                              'stare_detaliu': None, 'ref': None, 'conversatie': conversatie, 'n': r['n']}
                     if r['cine'] == 'ion':
@@ -2617,11 +2643,10 @@ def post_voce():
                     else:
                         comun.update(cine='asistent', tip='raspuns', stare=None, via=None, optiuni=[], masina=None, raspuns=None,
                                      sugestii=[], pasi=[], durata_s=None)
-                    randuri.append(comun)
+                    fir.adauga(comun)
                     ids.append(comun['id'])
-                _scrie_fir(randuri)
-    except OSError:
-        logger.exception('Asistent: scrierea firului a esuat pe disc')
+    except _ERORI_STOCARE:
+        logger.exception('Asistent: scrierea firului a esuat')
         return _eroare(500, 'Eroare pe disc la salvarea transcrierii.')
     return jsonify({'adaugate': len(ids), 'sarite': len(noi) - len(ids), 'ids': ids}), 201
 
