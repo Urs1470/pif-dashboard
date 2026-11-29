@@ -475,6 +475,85 @@ class MigrareaV47(CuBazaNoua):
         self.assertEqual(sqlite3.connect(cale).execute('SELECT COUNT(*) FROM implementari').fetchone()[0], 2)
 
 
+class MigrareaV49(CuBazaNoua):
+    """v48 -> v49: tabela `asistent_fir` (firul asistentului) si indexurile ei. Aditiva: nicio alta tabela nu se schimba, iar o a doua
+    rulare nu atinge randurile din fir. Importul fisierului vechi nu e pas de schema (vezi test_asistent, clasa `ImportFirVechi`)."""
+
+    _ruleaza_pe = MigrareaV44._ruleaza_pe
+    INDEXURI = {'idx_asistent_fir_rev', 'idx_asistent_fir_ts', 'idx_asistent_fir_cine_stare', 'idx_asistent_fir_conv'}
+
+    def _baza_v48(self, versiune=48):
+        """Baza clasei fara tabela firului, la v48, cu randuri in alte tabele."""
+        import shutil
+        import tempfile
+        cale = os.path.join(tempfile.mkdtemp(prefix='pif-v48-'), 'v48.db')
+        self.addCleanup(shutil.rmtree, os.path.dirname(cale), ignore_errors=True)
+        shutil.copyfile(self.db, cale)
+        c = sqlite3.connect(cale)
+        try:
+            c.execute('DROP TABLE asistent_fir')                       # scoate si indexurile
+            c.execute('UPDATE schema_version SET version = ?', (versiune,))
+            c.execute("INSERT INTO proiecte (id, tip, nume, status) VALUES ('p1', 'PIF', 'Vechi', 'pregatire')")
+            c.commit()
+        finally:
+            c.close()
+        return cale
+
+    @staticmethod
+    def _indexuri(cale):
+        c = sqlite3.connect(cale)
+        try:
+            return {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'asistent_fir'")}
+        finally:
+            c.close()
+
+    def test_baza_noua_are_tabela_si_indexurile(self):
+        import database
+        self.assertGreaterEqual(database.SCHEMA_VERSION, 49)
+        self.assertEqual(self._indexuri(self.db) & self.INDEXURI, self.INDEXURI)
+
+    def test_o_baza_v48_urca_la_v49_cu_celelalte_tabele_neatinse(self):
+        import database
+        cale = self._baza_v48()
+        self.assertEqual(self._indexuri(cale), set())
+        inainte = {t: r for t, r in MigrareaV46._tot(cale).items() if t != 'schema_version'}
+        self._ruleaza_pe(cale, database.run_migrations)
+        c = sqlite3.connect(cale)
+        try:
+            self.assertEqual(c.execute('SELECT MAX(version) FROM schema_version').fetchone()[0], database.SCHEMA_VERSION)
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM asistent_fir').fetchone()[0], 0)
+        finally:
+            c.close()
+        self.assertEqual(self._indexuri(cale) & self.INDEXURI, self.INDEXURI)
+        dupa = {t: r for t, r in MigrareaV46._tot(cale).items() if t != 'schema_version'}
+        for tabela in inainte:
+            self.assertEqual(dupa[tabela], inainte[tabela], tabela)
+        self.assertEqual(_forma(cale, 'asistent_fir'), _forma(self.db, 'asistent_fir'))
+
+    def test_a_doua_rulare_nu_atinge_firul(self):
+        import database
+        cale = self._baza_v48()
+        self._ruleaza_pe(cale, database.run_migrations)
+        c = sqlite3.connect(cale)
+        try:
+            c.execute("INSERT INTO asistent_fir (id, ts, cine, rev, rand) VALUES ('m_000001', '2026-11-29T08:00:00Z', 'ion', 5, '{\"id\": \"m_000001\"}')")
+            c.commit()
+        finally:
+            c.close()
+        inainte = MigrareaV46._tot(cale)
+        self._ruleaza_pe(cale, database.run_migrations)
+        self._ruleaza_pe(cale, database.migrate_v48_to_v49)
+        self.assertEqual(MigrareaV46._tot(cale), inainte)
+
+    def test_self_heal_cu_versiunea_49_si_tabela_lipsa(self):
+        # Un db-upload al unei baze de dinainte de v49 peste una la v49: la pornire tabela revine, goala.
+        import database
+        cale = self._baza_v48(versiune=49)
+        self._ruleaza_pe(cale, database.run_migrations)
+        self.assertEqual(self._indexuri(cale) & self.INDEXURI, self.INDEXURI)
+        self.assertEqual(_forma(cale, 'asistent_fir'), _forma(self.db, 'asistent_fir'))
+
+
 class CheileFaraCodPleaca(CuBazaNoua):
     """v42 (Ion, 2026-10-03, „Fă cele 6 puncte"): din `app_settings` pleaca `push_*`,
     `plan_departament_url`, `ics_feed_key` si `fault_data_rev`; orice alta cheie ramane."""

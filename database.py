@@ -14,8 +14,10 @@ logger = logging.getLogger('pif_dashboard')
 DATABASE_PATH = os.environ.get('PIF_DB_PATH') or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), 'pif_dashboard.db')
 
-def get_db():
-    conn = sqlite3.connect(DATABASE_PATH)
+def get_db(check_same_thread=True):
+    # `check_same_thread=False` doar pentru conexiunea unui flux SSE, care poate fi inchisa dintr-un alt fir decat cel care a deschis-o
+    # (fluxul o foloseste intr-un singur fir odata, deci nu exista acces concurent).
+    conn = sqlite3.connect(DATABASE_PATH, check_same_thread=check_same_thread)
     conn.execute('PRAGMA journal_mode=WAL')
     conn.execute('PRAGMA synchronous=NORMAL')
     conn.execute('PRAGMA foreign_keys=ON')
@@ -135,7 +137,11 @@ def close_db(exc=None):
 #      alta valoare, inclusiv NULL. Randurile existente cu chei vechi sau necunoscute se strang intai
 #      in vocabular (`impune_statusurile`), la migrare si la fiecare pornire (o baza veche urcata cu
 #      db-upload). Vocabularul sta in `labels.py` (PROJECT_STATUSES, TASK_STATUSES).
-SCHEMA_VERSION = 48
+# v49: firul asistentului intra in baza (tabela `asistent_fir`, etapa 4 din planul Torq). Inainte statea in
+#      `uploads/asistent/fir.jsonl`, rescris intreg sub o blocare globala la fiecare schimbare. Migrarea doar CREEAZA tabela si
+#      indexurile (aditiva, idempotenta, fara nicio coloana in alte tabele); importul fisierului vechi nu e un pas de schema,
+#      ci o functie de pornire (`blueprints.asistent.importa_fir_vechi`). Decizia: docs/decizii/2026-11-29-fir-sqlite.md.
+SCHEMA_VERSION = 49
 
 # Coloanele v47 ale `implementari` (sincronizarea cu Gantt-ul SRP); migrarea si self-heal-ul le citesc de aici.
 COLOANE_SRP = ('srp_activitate_id', 'srp_sincron_start', 'srp_sincron_end')
@@ -243,6 +249,42 @@ LISTE_FIXE = (
     ('munca', 'Muncă', 'work', 0),
     ('personal', 'Personal', 'person', 1),
 )
+
+
+# v49: firul asistentului (blueprints/asistent_fir.py). Un rand = un mesaj. `rand` e documentul JSON al mesajului, fara `rev`
+# (care sta in coloana lui, sursa unica); coloanele din jurul lui sunt DERIVATE din document, la fiecare scriere, doar ca sa existe
+# indexuri: `pos` = ordinea firului (crescatoare, nu se refoloseste), `id` = m_<hex>, `ts`, `cine`/`tip`/`stare` (mesajele lui Ion
+# `nou`, ferestrele de timp, tăierea la 500), `conversatie`/`n` (idempotenta transcrierii vocale), `deschisa` = intrebare a
+# asistentului fara raspuns (nu cade la plafon). `rev` = 0 doar in interiorul unei tranzactii de scriere (inainte de stampilare).
+SQL_ASISTENT_FIR = '''
+    CREATE TABLE IF NOT EXISTS asistent_fir (
+        pos INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        ts TEXT,
+        cine TEXT,
+        tip TEXT,
+        stare TEXT,
+        conversatie TEXT,
+        n INTEGER,
+        deschisa INTEGER NOT NULL DEFAULT 0,
+        rev INTEGER NOT NULL DEFAULT 0,
+        rand TEXT NOT NULL
+    )
+'''
+SQL_ASISTENT_FIR_INDEXURI = (
+    'CREATE INDEX IF NOT EXISTS idx_asistent_fir_rev ON asistent_fir(rev)',
+    'CREATE INDEX IF NOT EXISTS idx_asistent_fir_ts ON asistent_fir(ts)',
+    'CREATE INDEX IF NOT EXISTS idx_asistent_fir_cine_stare ON asistent_fir(cine, stare)',
+    'CREATE INDEX IF NOT EXISTS idx_asistent_fir_conv ON asistent_fir(conversatie, n) WHERE conversatie IS NOT NULL',
+)
+
+
+def asigura_asistent_fir(conn):
+    """Creeaza tabela firului si indexurile ei daca lipsesc (idempotent; nu atinge randurile). Il folosesc migrarea v48->v49, `init_db`,
+    self-heal-ul de la pornire si magazia firului, care il cheama cand baza s-a schimbat sub ea (db-upload)."""
+    conn.execute(SQL_ASISTENT_FIR)
+    for sql in SQL_ASISTENT_FIR_INDEXURI:
+        conn.execute(sql)
 
 
 # Lista ascunsa de sistem (fara schema noua): taskurile pe care le face sistemul, nu Ion (coada „Claude: ...", rezultatele ei,
@@ -1794,6 +1836,17 @@ def migrate_v47_to_v48():
     logger.info("Migration v47->v48 completed (triggere de status; randuri stranse: %s)", schimbate)
 
 
+def migrate_v48_to_v49():
+    """v48 -> v49: tabela `asistent_fir` (firul asistentului, mutat din `uploads/asistent/fir.jsonl`) si indexurile ei. Aditiva si
+    idempotenta (`CREATE ... IF NOT EXISTS`): nicio alta tabela nu se schimba si niciun rand nu se muta aici; fisierul vechi se importa la
+    pornire, in `blueprints.asistent.importa_fir_vechi`, doar cand tabela e goala."""
+    conn = sqlite3.connect(DATABASE_PATH)
+    asigura_asistent_fir(conn)
+    conn.commit()
+    conn.close()
+    logger.info("Migration v48->v49 completed (tabela asistent_fir)")
+
+
 def run_migrations():
     """Check current schema version and apply needed migrations"""
     current_version = get_schema_version()
@@ -2033,6 +2086,11 @@ def run_migrations():
         set_schema_version(48)
         current_version = 48
 
+    if current_version < 49:
+        migrate_v48_to_v49()
+        set_schema_version(49)
+        current_version = 49
+
     # Self-heal: a backup/restore can leave schema_version at the latest while
     # an earlier migration's structural changes never ran. Re-apply migrations
     # if their structures are missing — all are idempotent.
@@ -2156,6 +2214,13 @@ def run_migrations():
     impune_statusurile(conn_v48)
     conn_v48.commit()
     conn_v48.close()
+
+    # Aditiv-only, ca mai sus: un db-upload al unei baze de dinainte de v49 lasa firul asistentului fara tabela. `asistent_fir` nu e in
+    # TABELE_BACKUP (un restore nu-l atinge), deci doar self-heal-ul il pune la loc, gol; importul din fir.jsonl ruleaza dupa el.
+    conn_v49 = get_db()
+    asigura_asistent_fir(conn_v49)
+    conn_v49.commit()
+    conn_v49.close()
 
     if current_version == SCHEMA_VERSION:
         logger.info(f"Database schema is up to date (v{SCHEMA_VERSION})")
@@ -2290,6 +2355,9 @@ def init_db():
 
     # v46: listele de taskuri globale. Randurile fixe le pun migrarea v45->v46 si self-heal-ul din run_migrations.
     cursor.execute(SQL_LISTE)
+
+    # v49: firul asistentului.
+    asigura_asistent_fir(conn)
 
     # Create indexes
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_proiecte_status ON proiecte(status)')
