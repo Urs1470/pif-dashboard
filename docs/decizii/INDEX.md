@@ -16,6 +16,7 @@ toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
 ## 2026-11-29
 
+- [2026-11-29 Firul asistentului in SQLite: tabela `asistent_fir` (schema v49)](2026-11-29-fir-sqlite.md) — firul iese din `uploads/asistent/fir.jsonl` (rescris integral la fiecare scriere, sub flock) intr-o tabela cu `INSERT`/`UPDATE` pe rand, indexuri pe `rev`, `ts`, `(cine, stare)`, `(conversatie, n)`; plafonul de 500, stampilarea `rev` si maturarea detaliilor in aceeasi tranzactie; SSE intreaba doar `MAX(rev)`; contractul HTTP neschimbat (186 de perechi cerere/raspuns identice cu `master`); import unic la pornire (`fir.jsonl` -> `.bak`), intoarcere cu `scripts/fir_jsonl.py export`. POST /fir 7,0 -> 1,4 ms, `GET ?dupa=` 3,6 -> 1,1 ms, 8 scriitori 141-173 -> 464-551 cereri/s (maximul mai lung, 100 -> 331 ms). `actiuni.jsonl` ramane fisier (faza 2). Pasii de migrare, rollback si lista de verificat dupa deploy.
 - [2026-11-29 CORS ingust pentru fluxul de evenimente](2026-11-29-cors-evenimente.md) — aplicatia Android citeste `GET /api/asistent/evenimente` cu `fetch`-ul WebView-ului, de pe originea `https://localhost`: `cors.py` raspunde CORS doar pe calea asta, doar pentru `https://localhost` si `capacitor://localhost` (potrivire exacta, `Vary: Origin`, fara `Allow-Credentials`, `ETag` expus), preflight 204 fara autentificare si inaintea limitei de cereri, antetele si pe 401/429; restul API-ului neschimbat (citirea ieftina trece prin CapacitorHttp, fara CORS). Lista de verificat dupa deploy prin tunel.
 
 ## 2026-11-28
