@@ -381,5 +381,50 @@ class Exportul(Baza):
         self.assertEqual(randuri[1]['pasi'], [{'unealta': 'x', 'eticheta': 'y'}])
 
 
+    def test_scriptul_exporta_atomic_cu_drepturi_600_si_nu_suprascrie_fara_forta(self):
+        import fir_jsonl
+        self.scrie_ion('unu')
+        self.scrie_asistent(tip='raspuns', text='doi')
+        out = os.path.join(self.dir, 'iesire', 'fir.jsonl')
+        self.assertEqual(fir_jsonl.export(self.db, out), 2)
+        with open(out, 'rb') as fh:
+            self.assertEqual(fh.read(), self.fisier('fir.jsonl'))
+        self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
+        self.assertEqual(os.listdir(os.path.dirname(out)), ['fir.jsonl'], 'niciun .tmp ramas')
+        with self.assertRaises(SystemExit):
+            fir_jsonl.export(self.db, out)
+        self.scrie_ion('trei')
+        self.assertEqual(fir_jsonl.export(self.db, out, forta=True), 3)
+
+    def test_scriptul_nu_scrie_in_baza_si_refuza_o_baza_fara_tabela_sau_lipsa(self):
+        import fir_jsonl
+        self.scrie_ion('unu')
+        inainte = self.fisier('fir.jsonl')
+        out = os.path.join(self.dir, 'fir.jsonl')
+        fir_jsonl.export(self.db, out)
+        self.assertEqual(self.fisier('fir.jsonl'), inainte)
+        goala = os.path.join(self.dir, 'goala.db')
+        sqlite3.connect(goala).close()
+        for db in (goala, os.path.join(self.dir, 'nu-exista.db')):
+            with self.subTest(db=os.path.basename(db)), self.assertRaises(SystemExit):
+                fir_jsonl.export(db, out + '.2')
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'nu-exista.db')), 'nu creeaza baza')
+
+    def test_status_si_linia_de_comanda(self):
+        import contextlib
+        import io
+        import fir_jsonl
+        self.assertEqual(fir_jsonl.status(self.db), (0, 0))
+        self.scrie_ion('unu')
+        self.assertEqual(fir_jsonl.status(self.db), (1, REV0 + 1))
+        out = os.path.join(self.dir, 'fir.jsonl')
+        tipar = io.StringIO()
+        with contextlib.redirect_stdout(tipar):
+            self.assertEqual(fir_jsonl.main(['export', '--db', self.db, '--out', out]), 0)
+            self.assertEqual(fir_jsonl.main(['status', '--db', self.db]), 0)
+        self.assertIn('1 mesaje exportate', tipar.getvalue())
+        self.assertIn('1 mesaje, rev maxim %d' % (REV0 + 1), tipar.getvalue())
+
+
 if __name__ == '__main__':
     unittest.main()
