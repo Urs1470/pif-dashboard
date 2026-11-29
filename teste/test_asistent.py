@@ -5031,6 +5031,27 @@ class EvenimenteV19(Baza):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(self.tipuri(r)[0], 'conectat')
 
+    def test_fluxul_curge_la_fel_cu_antetele_cors_ale_aplicatiei(self):
+        """cors.py: originea WebView-ului primeste antetele pe raspunsul fluxului, iar fluxul ramane acelasi (conectat, apoi
+        mesajul scris de alt client in mijlocul lui, cu id si rev), cu antetele SSE neatinse."""
+        self.ion('vechi')
+        self.la(1.0, lambda: self.asistent(client=self.masina, text='Nou', tip='raspuns'))
+        antete = self.h(DEVICE)
+        antete['Origin'] = 'https://localhost'
+        r = self.client.get('/api/asistent/evenimente', headers=antete, environ_overrides={'wsgi.multithread': True})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers['Access-Control-Allow-Origin'], 'https://localhost')
+        self.assertEqual(r.headers['Access-Control-Expose-Headers'], 'ETag')
+        self.assertIn('Origin', r.headers['Vary'])
+        self.assertNotIn('Access-Control-Allow-Credentials', r.headers)
+        self.assertEqual(r.headers['Content-Type'], 'text/event-stream; charset=utf-8')
+        self.assertEqual(r.headers['Cache-Control'], 'no-cache')
+        self.assertEqual(r.headers['X-Accel-Buffering'], 'no')
+        self.assertEqual(self.tipuri(r), ['conectat', 'mesaj'])
+        mesaj = next(b for b in self.blocuri(r) if 'event: mesaj' in b)
+        self.assertTrue(any(l.startswith('id: ') for l in mesaj))
+        self.assertEqual(self.data(mesaj)['text'], 'Nou')
+
     def test_capabilitatea_evenimente_in_get(self):
         for token in (DEVICE, FULL):
             self.assertIn('evenimente', self.vedere(token)['capabilitati'])

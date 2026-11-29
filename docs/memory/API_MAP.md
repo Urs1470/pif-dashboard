@@ -187,11 +187,11 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| GET | `/api/healthz` | `healthz` | 457 |
-| GET | `/login` | `login_page` | 463 |
-| POST | `/login` | `login` | 473 |
-| GET | `/logout` | `logout` | 487 |
-| GET | `/` | `index` | 496 |
-| GET | `/service-worker.js` | `service_worker` | 509 |
-| POST | `/webhook/deploy` | `webhook_deploy` | 543 |
+| GET | `/api/healthz` | `healthz` | 459 |
+| GET | `/login` | `login_page` | 465 |
+| POST | `/login` | `login` | 475 |
+| GET | `/logout` | `logout` | 489 |
+| GET | `/` | `index` | 498 |
+| GET | `/service-worker.js` | `service_worker` | 511 |
+| POST | `/webhook/deploy` | `webhook_deploy` | 545 |
 

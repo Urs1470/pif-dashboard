@@ -10,9 +10,9 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `36:esteCacheVechi`, `40:esteTorqa`, `59:retrage`
 
-## app.py (652 linii)
+## app.py (654 linii)
 
-`96:_retele_de_incredere`, `110:_ip_valid`, `121:_proxy_de_incredere`, `133:_adresa_socket`, `139:_client_ip`, `160:get_or_create_secret_key`, `178:file_hash`, `205:inject_version`, `229:make_session_permanent`, `239:setup_logging`, `283:_identitate_cerere`, `292:_limita_identitate`, `298:check_rate_limit`, `339:check_login_rate_limit`, `350:before_request_func`, `383:_default_csp`, `411:after_request_func`, `435:get_hashed_pin`, `444:_git_commit`, `458:healthz`, `464:login_page`, `474:login`, `488:logout`, `497:index`, `510:service_worker`, `515:add_sw_header`, `536:get_deploy_secret`, `544:webhook_deploy`, `635:page_not_found`, `642:internal_error`
+`98:_retele_de_incredere`, `112:_ip_valid`, `123:_proxy_de_incredere`, `135:_adresa_socket`, `141:_client_ip`, `162:get_or_create_secret_key`, `180:file_hash`, `207:inject_version`, `231:make_session_permanent`, `241:setup_logging`, `285:_identitate_cerere`, `294:_limita_identitate`, `300:check_rate_limit`, `341:check_login_rate_limit`, `352:before_request_func`, `385:_default_csp`, `413:after_request_func`, `437:get_hashed_pin`, `446:_git_commit`, `460:healthz`, `466:login_page`, `476:login`, `490:logout`, `499:index`, `512:service_worker`, `517:add_sw_header`, `538:get_deploy_secret`, `546:webhook_deploy`, `637:page_not_found`, `644:internal_error`
 
 ## database.py (2322 linii)
 

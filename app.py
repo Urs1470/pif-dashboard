@@ -22,6 +22,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from database import init_db, close_db
 from utils import get_json_or_400, safe_next_url, scope_token_cerere
 from csrf import init_csrf
+from cors import init_cors
 from ratelimit import LimitaIncercari
 
 app = Flask(__name__)
@@ -67,6 +68,7 @@ app.register_blueprint(torqa_web_bp)
 app.session_interface = SesiuneFaraStatice()
 
 init_csrf(app)
+init_cors(app)    # inaintea limitei de cereri din before_request_func: preflight-ul nu trece prin ea
 
 # ============ CLIENT IP ============
 
