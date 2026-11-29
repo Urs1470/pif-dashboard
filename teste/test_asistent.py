@@ -57,6 +57,12 @@ v1.8 (clasa `VoceV18`):
     `sursa: voce`, `torq` -> `raspuns` al asistentului fara push; `fir/noi` nu le intoarce; idempotent pe `(conversatie, n)`; ordinea
     dupa `n`; 300 de randuri pe ora (429 + Retry-After, nimic scris) separat de cele 30 ale lui Ion; `conversatie` si `n` in GET;
   - `voce` in `capabilitati`.
+v1.10 (clasa `CarduriV110`):
+  - `carduri` (1-5 de {id, titlu <= 80, text <= 400, propunere?: {actiune a-z0-9_-, descriere <= 200}}) doar pe mesajul `brief` al asistentului,
+    id-uri unice, camp necunoscut = 400 cu calea, `[]` pe mesajele fara carduri, `carduri` in `capabilitati`;
+  - `POST /api/asistent/fir/<id>/carduri/<card_id>` {raspuns: da|nu, motiv?}: pune `raspuns` pe card si, in aceeasi scriere, un mesaj `nou`
+    al lui Ion cu `card {...}` si `raspuns_la` = brief (il preia conducatorul); dublu-tap = 200 `repetat` fara scriere, alt raspuns = 409,
+    card fara propunere = 409, necunoscut = 404, motiv doar la `nu`; nu intra in cele 30 de mesaje pe ora; sesiune, dispozitiv, masina.
 Directorul datelor e unul temporar: un test nu scrie niciodata in `uploads/` din proiect. Nicio proba nu atinge
 reteaua: `fcm.trimite_date` sau `fcm._http_post` sunt inlocuite.
 """
@@ -341,7 +347,7 @@ class Vedere(Baza):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
                              'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'],
-                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente'],
+                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri'],
                              'fir_rev': 0, 'fir_delta': False,
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
                              'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False, 'ultimele': [], 'erori': []},
@@ -389,7 +395,7 @@ class Vedere(Baza):
         self.assertEqual((len(fir), fir[0]['text'], fir[-1]['text']), (100, 'mesaj 30', 'mesaj 129'))
         self.assertEqual(set(fir[0]), {'id', 'ts', 'cine', 'tip', 'titlu', 'text', 'sursa', 'item_id', 'task_id',
                                         'link', 'butoane', 'raspuns_la', 'stare', 'stare_detaliu', 'via',
-                                        'ref', 'tinta', 'alegere', 'optiuni', 'masina', 'raspuns', 'are_detalii', 'sugestii', 'actualizat',
+                                        'ref', 'tinta', 'alegere', 'optiuni', 'masina', 'raspuns', 'carduri', 'card', 'are_detalii', 'sugestii', 'actualizat',
                                     'pasi', 'durata_s', 'oprire_ceruta', 'atasamente', 'conversatie', 'n', 'rev'})
         self.assertEqual(fir[0]['butoane'], [])
 
@@ -611,7 +617,7 @@ class Fir(Baza):
                              'text': 'Ce am azi?', 'sursa': 'dictat', 'item_id': None, 'task_id': None, 'link': None,
                              'butoane': [], 'raspuns_la': None, 'stare': 'nou', 'stare_detaliu': None,
                              'via': 'dispozitiv', 'ref': None, 'tinta': 'auto', 'alegere': None, 'optiuni': [],
-                             'masina': None, 'raspuns': None, 'are_detalii': False, 'sugestii': [],
+                             'masina': None, 'raspuns': None, 'carduri': [], 'card': None, 'are_detalii': False, 'sugestii': [],
                              'actualizat': None, 'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': [],
                              'conversatie': None, 'n': None, 'rev': REV0 + 1})
 
@@ -4163,7 +4169,7 @@ class CapabilitatiV17(Baza):
     def test_get_anunta_capabilitatile_si_pastreaza_ref_tipuri(self):
         for token in (DEVICE, FULL):
             v = self.vedere(token)
-            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente'])
+            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri'])
             self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'])
 
     def test_un_client_vechi_scrie_ca_inainte(self):
@@ -4269,7 +4275,7 @@ class VoceV18(Baza):
                              'butoane': [], 'raspuns_la': None, 'stare': 'gata', 'stare_detaliu': None, 'via': 'dispozitiv',
                              'ref': None, 'tinta': 'auto', 'alegere': None, 'optiuni': [], 'sugestii': [], 'actualizat': None,
                              'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': [], 'conversatie': 'ab-12_Z',
-                             'n': 3, 'masina': None, 'raspuns': None, 'are_detalii': False, 'rev': REV0 + 1})
+                             'n': 3, 'masina': None, 'raspuns': None, 'carduri': [], 'card': None, 'are_detalii': False, 'rev': REV0 + 1})
 
     def test_randul_torq_e_raspuns_al_asistentului_cu_sursa_voce(self):
         r = self.voce_ok(randuri=[{'n': 4, 'cine': 'torq', 'text': 'Sunt 8 fara zece.'}])
@@ -5062,3 +5068,226 @@ class EvenimenteV19(Baza):
         self.addCleanup(signal.signal, signal.SIGUSR1, vechi)
         self.assertFalse(asistent._urmareste_oprirea(signal.SIGUSR1))
         self.assertEqual(signal.getsignal(signal.SIGUSR1), signal.SIG_DFL)
+
+
+# --------------------------------------------------------------------------- carduri (v1.10)
+
+class CarduriV110(Baza):
+    """v1.10: brieful viu. `carduri` pe mesajul `brief`; `POST .../fir/<id>/carduri/<card_id>` {raspuns: da|nu, motiv?}."""
+
+    CARDURI = [
+        {'id': 'azi', 'titlu': 'Ce te asteapta azi', 'text': 'Doua taskuri cu termen azi.'},
+        {'id': 'p1', 'titlu': 'Curat inbox-ul', 'text': 'Sunt 40 de stiri mai vechi de o luna.',
+         'propunere': {'actiune': 'curata-inbox', 'descriere': 'Arhivez stirile vechi din inbox'}},
+        {'id': 'p2', 'titlu': 'Reiau backup-ul', 'text': 'Backup-ul de noapte a picat.',
+         'propunere': {'actiune': 'reia-lucrare', 'descriere': 'Reiau backup-ul de noapte'}},
+    ]
+
+    def brief(self, carduri=None, token=FULL, **camp):
+        corp = {'tip': 'brief', 'text': '1. Doua taskuri azi', 'titlu': 'Azi', 'carduri': self.CARDURI if carduri is None else carduri}
+        corp.update(camp)
+        r = self.scrie_asistent(token=token, **corp)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        return r.get_json()['id']
+
+    def raspunde(self, mid, card, raspuns='da', token=DEVICE, **camp):
+        return self.client.post('/api/asistent/fir/%s/carduri/%s' % (mid, card), json=dict({'raspuns': raspuns}, **camp),
+                                headers=self.h(token))
+
+    def mesaj(self, id_):
+        return next(m for m in self.vedere()['fir'] if m['id'] == id_)
+
+    def test_cardurile_se_stocheaza_si_se_intorc_cu_cheile_fixe(self):
+        mid = self.brief()
+        m = self.mesaj(mid)
+        self.assertEqual([c['id'] for c in m['carduri']], ['azi', 'p1', 'p2'])
+        self.assertEqual(m['carduri'][0], {'id': 'azi', 'titlu': 'Ce te asteapta azi', 'text': 'Doua taskuri cu termen azi.',
+                                           'propunere': None, 'raspuns': None})
+        self.assertEqual(m['carduri'][1]['propunere'], {'actiune': 'curata-inbox', 'descriere': 'Arhivez stirile vechi din inbox'})
+        self.assertIsNone(m['card'])
+        self.assertIn('carduri', self.vedere()['capabilitati'])
+
+    def test_mesajele_fara_carduri_au_lista_goala(self):
+        self.scrie_asistent(tip='brief', text='Brief vechi')
+        self.scrie_ion('salut')
+        for m in self.vedere()['fir']:
+            self.assertEqual((m['carduri'], m['card']), ([], None), m['cine'])
+
+    def test_cardurile_nu_intra_pe_alt_tip_decat_brief(self):
+        for tip in ('info', 'raspuns', 'rezultat', 'alerta'):
+            with self.subTest(tip=tip):
+                r = self.scrie_asistent(tip=tip, carduri=self.CARDURI)
+                self.assertEqual(r.status_code, 400)
+                self.assertIn('corpul.carduri', r.get_json()['error'])
+        self.assertEqual(self.vedere()['fir'], [])
+
+    def test_carduri_null_e_valid_si_nu_scrie_nimic_in_plus(self):
+        self.assertEqual(self.scrie_asistent(tip='brief', text='x', carduri=None).status_code, 201)
+        self.assertNotIn('carduri', self.randuri('fir.jsonl')[-1])
+
+    def test_carduri_invalide_dau_400_cu_calea_si_nu_scriu_nimic(self):
+        card = dict(self.CARDURI[1])
+        cazuri = (('lista goala', [], 'corpul.carduri'),
+                  ('nu e lista', 'azi', 'corpul.carduri'),
+                  ('6 carduri', [dict(card, id='c%d' % i) for i in range(6)], 'corpul.carduri'),
+                  ('cardul nu e obiect', ['azi'], 'corpul.carduri[0]'),
+                  ('camp necunoscut', [dict(card, culoare='rosu')], 'corpul.carduri[0].culoare'),
+                  ('fara id', [{k: v for k, v in card.items() if k != 'id'}], 'corpul.carduri[0].id'),
+                  ('id cu spatiu', [dict(card, id='un card')], 'corpul.carduri[0].id'),
+                  ('id de 41', [dict(card, id='a' * 41)], 'corpul.carduri[0].id'),
+                  ('id duplicat', [card, dict(card)], 'corpul.carduri[1].id'),
+                  ('titlu gol', [dict(card, titlu='  ')], 'corpul.carduri[0].titlu'),
+                  ('titlu de 81', [dict(card, titlu='t' * 81)], 'corpul.carduri[0].titlu'),
+                  ('text lipsa', [{k: v for k, v in card.items() if k != 'text'}], 'corpul.carduri[0].text'),
+                  ('text de 401', [dict(card, text='t' * 401)], 'corpul.carduri[0].text'),
+                  ('propunere nu e obiect', [dict(card, propunere='da')], 'corpul.carduri[0].propunere'),
+                  ('propunere cu camp strain', [dict(card, propunere={'actiune': 'a', 'descriere': 'b', 'x': 1})],
+                   'corpul.carduri[0].propunere.x'),
+                  ('actiune cu majuscule', [dict(card, propunere={'actiune': 'Curata', 'descriere': 'b'})],
+                   'corpul.carduri[0].propunere.actiune'),
+                  ('descriere de 201', [dict(card, propunere={'actiune': 'a', 'descriere': 'd' * 201})],
+                   'corpul.carduri[0].propunere.descriere'),
+                  ('descriere goala', [dict(card, propunere={'actiune': 'a', 'descriere': ' '})],
+                   'corpul.carduri[0].propunere.descriere'))
+        for nume, carduri, cale in cazuri:
+            with self.subTest(nume):
+                r = self.scrie_asistent(tip='brief', text='x', carduri=carduri)
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                self.assertIn(cale, r.get_json()['error'])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'fir.jsonl')))
+
+    def test_limitele_exacte_trec(self):
+        card = {'id': 'a' * 40, 'titlu': 't' * 80, 'text': 'x' * 400, 'propunere': {'actiune': 'a' * 40, 'descriere': 'd' * 200}}
+        r = self.scrie_asistent(tip='brief', text='x', carduri=[dict(card, id='c%d' % i) for i in range(4)] + [card])
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+
+    def test_da_pune_raspunsul_pe_card_si_mesajul_lui_ion_in_coada(self):
+        mid = self.brief()
+        self.acum += timedelta(seconds=30)
+        r = self.raspunde(mid, 'p1')
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        cor = r.get_json()
+        ion = self.noi()
+        self.assertEqual(len(ion), 1)
+        self.assertEqual((ion[0]['id'], ion[0]['cine'], ion[0]['text'], ion[0]['stare'], ion[0]['raspuns_la'], ion[0]['via']),
+                         (cor['id'], 'ion', 'Da: Arhivez stirile vechi din inbox', 'nou', mid, 'dispozitiv'))
+        self.assertEqual(ion[0]['card'], {'mesaj': mid, 'id': 'p1', 'raspuns': 'da', 'actiune': 'curata-inbox',
+                                          'descriere': 'Arhivez stirile vechi din inbox', 'motiv': None})
+        card = self.mesaj(mid)['carduri'][1]
+        self.assertEqual(card['raspuns'], {'valoare': 'da', 'ts': '2026-11-22T08:00:30Z', 'motiv': None, 'mesaj': cor['id']})
+        self.assertEqual(cor['raspuns'], {'valoare': 'da', 'ts': '2026-11-22T08:00:30Z', 'motiv': None})
+        self.assertEqual(ion[0]['ts'], card['raspuns']['ts'], 'aceeasi scriere, acelasi moment')
+        self.assertIsNone(self.mesaj(mid)['carduri'][2]['raspuns'], 'celelalte carduri raman deschise')
+
+    def test_nu_cu_motiv(self):
+        mid = self.brief()
+        r = self.raspunde(mid, 'p2', 'nu', motiv='  Il reiau eu, la birou  ')
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        ion = self.noi()[0]
+        self.assertEqual(ion['text'], 'Nu: Reiau backup-ul de noapte (Il reiau eu, la birou)')
+        self.assertEqual((ion['card']['raspuns'], ion['card']['motiv']), ('nu', 'Il reiau eu, la birou'))
+        self.assertEqual(self.mesaj(mid)['carduri'][2]['raspuns']['motiv'], 'Il reiau eu, la birou')
+
+    def test_motiv_null_sau_lipsa_inseamna_fara_motiv_iar_motivul_gol_e_400(self):
+        mid = self.brief()
+        self.assertEqual(self.raspunde(mid, 'p1', 'nu', motiv=None).status_code, 201)
+        self.assertIsNone(self.mesaj(mid)['carduri'][1]['raspuns']['motiv'])
+        r = self.raspunde(mid, 'p2', 'nu', motiv='   ')
+        self.assertEqual(r.status_code, 400, 'un motiv gol nu se trimite: clientul il omite')
+        self.assertIn('corpul.motiv', r.get_json()['error'])
+
+    def test_corpul_invalid_da_400_si_nu_scrie(self):
+        mid = self.brief()
+        inainte = self.fisier('fir.jsonl')
+        cazuri = (('fara raspuns', {}, 'corpul.raspuns'), ('raspuns strain', {'raspuns': 'poate'}, 'corpul.raspuns'),
+                  ('camp strain', {'raspuns': 'da', 'x': 1}, 'corpul.x'), ('motiv la da', {'raspuns': 'da', 'motiv': 'fiindca'}, 'corpul.motiv'),
+                  ('motiv de 201', {'raspuns': 'nu', 'motiv': 'm' * 201}, 'corpul.motiv'), ('motiv nu e text', {'raspuns': 'nu', 'motiv': 3}, 'corpul.motiv'))
+        for nume, corp, cale in cazuri:
+            with self.subTest(nume):
+                r = self.client.post('/api/asistent/fir/%s/carduri/p1' % mid, json=corp, headers=self.h(DEVICE))
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                self.assertIn(cale, r.get_json()['error'])
+        self.assertEqual(self.fisier('fir.jsonl'), inainte)
+
+    def test_acelasi_raspuns_a_doua_oara_e_200_fara_scriere(self):
+        mid = self.brief()
+        prim = self.raspunde(mid, 'p1').get_json()
+        inainte = self.fisier('fir.jsonl')
+        r = self.raspunde(mid, 'p1')
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(r.get_json(), dict(prim, repetat=True))
+        self.assertEqual(self.fisier('fir.jsonl'), inainte)
+        self.assertEqual(len(self.noi()), 1, 'un singur mesaj al lui Ion')
+
+    def test_alt_raspuns_dupa_primul_e_409(self):
+        mid = self.brief()
+        self.assertEqual(self.raspunde(mid, 'p1', 'nu').status_code, 201)
+        inainte = self.fisier('fir.jsonl')
+        r = self.raspunde(mid, 'p1', 'da')
+        self.assertEqual(r.status_code, 409, r.get_data(as_text=True))
+        self.assertEqual(self.fisier('fir.jsonl'), inainte)
+
+    def test_cardul_fara_propunere_da_409(self):
+        mid = self.brief()
+        inainte = self.fisier('fir.jsonl')
+        self.assertEqual(self.raspunde(mid, 'azi').status_code, 409)
+        self.assertEqual(self.fisier('fir.jsonl'), inainte)
+
+    def test_necunoscut_da_404(self):
+        mid = self.brief()
+        ion = self.scrie_ion('un mesaj').get_json()['id']
+        info = self.scrie_asistent(tip='info').get_json()['id']
+        for nume, id_, card in (('card', mid, 'zzz'), ('mesaj', 'm_ffffff', 'p1'), ('mesajul lui Ion', ion, 'p1'),
+                                ('mesaj fara carduri', info, 'p1'), ('id de mesaj invalid', 'x', 'p1'), ('card invalid', mid, 'a%20b')):
+            with self.subTest(nume):
+                self.assertEqual(self.raspunde(id_, card).status_code, 404)
+
+    def test_fara_token_401_si_sesiune_cu_csrf(self):
+        mid = self.brief()
+        self.assertEqual(self.raspunde(mid, 'p1', token=None).status_code, 401)
+        self.login()
+        self.client.get('/api/asistent')
+        csrf = {'X-CSRF-Token': self.client.get_cookie('csrf_token').value}
+        r = self.client.post('/api/asistent/fir/%s/carduri/p1' % mid, json={'raspuns': 'da'}, headers=csrf)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertEqual(self.noi()[0]['via'], 'sesiune')
+
+    def test_tokenul_de_masina_raspunde_si_el(self):
+        mid = self.brief()
+        r = self.raspunde(mid, 'p1', token=FULL)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertEqual(self.noi()[0]['via'], 'masina')
+
+    def test_raspunsul_la_card_nu_intra_in_cele_30_de_mesaje_pe_ora(self):
+        mid = self.brief()
+        for i in range(30):
+            self.assertEqual(self.scrie_ion('mesaj %d' % i).status_code, 201)
+        self.assertEqual(self.scrie_ion('al 31-lea').status_code, 429)
+        self.assertEqual(self.raspunde(mid, 'p1').status_code, 201, 'cardul nu se blocheaza dupa o rafala de mesaje')
+
+    def test_raspunsul_misca_rev_si_apare_in_delta(self):
+        mid = self.brief()
+        rev = self.vedere()['fir_rev']
+        self.assertEqual(self.raspunde(mid, 'p1').status_code, 201)
+        r = self.client.get('/api/asistent', query_string={'dupa': rev}, headers=self.h(DEVICE))
+        corp = r.get_json()
+        self.assertTrue(corp['fir_delta'])
+        self.assertEqual([m['id'] for m in corp['fir']][0], mid, 'brieful s-a schimbat (raspuns pe card): vine in delta')
+        self.assertEqual(len(corp['fir']), 2, 'brieful si mesajul lui Ion')
+
+    def test_brieful_cu_raspuns_nu_cade_la_plafonul_de_500(self):
+        mid = self.brief()
+        self.raspunde(mid, 'p1')
+        randuri = self.randuri('fir.jsonl')
+        for i in range(520):
+            randuri.append({'id': 'm_%06x' % (0x100000 + i), 'ts': '2026-11-22T07:00:00Z', 'cine': 'asistent', 'tip': 'info', 'text': 'x',
+                            'stare': None})
+        self.scrie_randuri('fir.jsonl', randuri)
+        self.assertEqual(self.scrie_ion('ultimul').status_code, 201)
+        self.assertEqual(len(self.randuri('fir.jsonl')), 500)
+
+    def test_alte_campuri_ale_brieful_raman_ca_inainte(self):
+        mid = self.brief(butoane=['deschide'], push={'prioritate': 'silent'})
+        m = self.mesaj(mid)
+        self.assertEqual((m['tip'], m['titlu'], m['butoane'], m['text']), ('brief', 'Azi', ['deschide'], '1. Doua taskuri azi'))
+
