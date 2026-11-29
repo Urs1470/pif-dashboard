@@ -5,7 +5,7 @@ laptop-server), un fir de chat cu asistentul (mesajele lui Ion devin taskuri în
 vin înapoi în fir) și notificări push native prin FCM. pif-dashboard e doar **depozitul și poșta**: stochează
 registrul, acțiunile, firul și tokenurile și trimite push-ul. Nu rulează LLM și nu creează taskuri.
 Codul: `blueprints/asistent.py` (rutele), `blueprints/fcm.py` (transportul FCM, doar bibliotecă standard). v1.1 (aditiv: `ref`, `tinta`,
-`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”. v1.7 (aditiv: `pasi` și `durata_s` pe răspuns, butonul Stop, poze și PDF atașate la mesaj, `capabilitati` în `GET`): secțiunea „v1.7”. v1.8 (aditiv: conversația vocală cu Torq intră în același fir, `POST /api/asistent/fir/voce`, `sursa: voce`): secțiunea „v1.8”.
+`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”. v1.7 (aditiv: `pasi` și `durata_s` pe răspuns, butonul Stop, poze și PDF atașate la mesaj, `capabilitati` în `GET`): secțiunea „v1.7”. v1.8 (aditiv: conversația vocală cu Torq intră în același fir, `POST /api/asistent/fir/voce`, `sursa: voce`): secțiunea „v1.8”. v1.9 (aditiv, cu o schimbare de sens la `push`: `rev`, `?dupa=` și `ETag` pe `GET /api/asistent`, fluxul `GET /api/asistent/evenimente`, push-ul trimis din fundal): secțiunea „v1.9”.
 
 Trei părți vorbesc prin pif-dashboard (fișiere ca `blueprints/sistem.py`, fără tabele, fără migrare):
 - **asistentul** de pe laptop-server (`tools/asistent/atentie.py` în Knowledge), cu tokenul de MAȘINĂ;
@@ -22,6 +22,7 @@ pif-dashboard rulează pe același laptop-server ca asistentul (gunicorn, 127.0.
 | `actiuni.jsonl` | acțiunile lui Ion pe itemi, cu starea (`asteapta` → `consumat`) | atomic, max 500 de rânduri (cad cele consumate) |
 | `fir.jsonl` | mesajele firului (Ion și asistentul) | atomic, max 500 (cad întâi cele terminate) |
 | `push.json` | tokenurile FCM ale dispozitivelor, drepturi 600 | atomic, max 20 |
+| `push-rezultate.json` | rezultatul ultimelor trimiteri FCM (trimise, erori), drepturi 600 (v1.9) | atomic, ultimele 20 |
 | `prezenta.json` | ultima raportare a fiecărei mașini (v1.1) | atomic |
 | `detalii/<id>.md` | detaliile (Markdown) unui mesaj al asistentului, un fișier per mesaj (v1.2) | atomic, drepturi 600; cade cu mesajul |
 | `atasamente/<id>.<ext>` | pozele și PDF-urile atașate mesajelor lui Ion, un fișier per atașament (v1.7) | atomic, drepturi 600; **nu se șterg** (vezi v1.7, „Retenție”) |
@@ -437,6 +438,89 @@ La o conversație vocală lungă, mesajele scrise mai vechi pot ieși mai repede
 
 Rollback: `git revert` al commitului v1.8. Rândurile vocale deja scrise rămân în `fir.jsonl` (cu `conversatie` și `n`, pe care un dashboard fără v1.8 nu le mai întoarce) și se citesc ca mesaje obișnuite;
 nimic nu se validează la citire. Fără schemă, fără migrare.
+
+## v1.9 (2026-11-29, aditiv): citire ieftină, un singur flux de evenimente, push în fundal
+
+Etapa 1 din planul Torq (`Knowledge/references/decizii/2026-11-29-torq-asistent-central.md`). Pe server, `GET /api/asistent` (106 KB) era citit la 4–60 s de Torqa
+și la 5 s de conducător; fluxul `live/flux` ținea un worker sync până la 60 s (unul singur pe tot serverul); FCM se trimitea în cererea POST, până la 10 s; toți demonii
+locali împărțeau un singur coș de 60 de cereri pe minut (123 de 429 într-o săptămână, cu un POST pierdut). Fără schemă, fără migrare; pur aditiv pentru clienții de azi,
+cu o singură schimbare de sens, la `push` (mai jos).
+
+### Citire ieftină: `rev`, `?dupa=`, `ETag`
+
+- **`rev`** (întreg, pe fiecare mesaj din `GET`, `fir/noi` și din fluxul de evenimente): crește când conținutul rândului se schimbă (mesaj nou, stare, Stop, editare pe loc,
+  răspuns la întrebare, `are_detalii`). E în milisecunde de la epocă (13 cifre azi, sub 2^53), dar niciodată mai mic decât cel mai mare `rev` din fir + 1: rămâne crescător
+  și când ceasul se dă înapoi. Schimbarea se vede dintr-o amprentă a rândului păstrată pe rând (`_h`, nu iese în API), deci nicio rută nu trebuie să-și amintească să-l pună.
+  Amprenta se calculează doar pentru ultimele 200 de rânduri ale firului (fereastra din vedere e 100): un rând mai vechi nu mai poate intra în ea. Un rând care n-a mai fost scris
+  de la v1.9 are `rev: 0` până la prima scriere a firului (atunci toate rândurile primesc câte un `rev`, în ordinea firului).
+- **`GET /api/asistent` are în plus** `fir_rev` (cel mai mare `rev` din fir, 0 la un fir gol sau nescris încă de v1.9) și `fir_delta` (bool).
+- **`GET /api/asistent?dupa=<rev>`** (întreg ≥ 0, până la 15 cifre, altfel 400): `fir` conține doar mesajele din cele 100 din vedere cu `rev` mai mare decât `dupa`, în ordinea firului,
+  `fir_delta: true`. Restul vederii (`registru`, `veghe`, `masini`, `actiuni_in_asteptare`, `push`) rămâne complet. Cu `dupa` lipsă, `0` sau mai mare decât `fir_rev` (client dintr-un alt
+  timp, de exemplu după o restaurare a bazei) răspunsul e complet și `fir_delta: false`. Clientul contopește după `id` (mesajul nou se adaugă, cel existent se înlocuiește), păstrează
+  ultimele 100 în ordinea firului și reține `fir_rev` pentru cererea următoare. Un mesaj care iese din fereastra de 100 nu se anunță: clientul îl taie singur.
+- **`ETag` slab** (`W/"<20 hex>"`) pe tot corpul **fără `acum`**, pe ambele forme (completă și delta), și `Cache-Control: private, no-cache`. Cu `If-None-Match` potrivit: **304**, fără corp, cu
+  același `ETag`. Autentificarea se verifică înainte: fără token valid rămâne 401, indiferent de `If-None-Match`. Un browser (Torqa web) revalidează singur și primește corpul din cache la 304;
+  pe Android (CapacitorHttp nu are cache HTTP) clientul trimite el `If-None-Match` și ține ultimul corp. La 304, `acum` din corpul ținut e vechi: ora serverului e în antetul `Date`.
+  ETag-ul se schimbă și când se schimbă `vechime_min` (la minut) sau prezența unei mașini (la fiecare raportare, deci cel mult de câteva ori pe minut): nu există 304 pe o vedere „stricată”.
+- **Forma cererii pentru un client de tip conducător** (urllib, fără cache HTTP): prima dată `GET /api/asistent`, apoi, în buclă, `GET /api/asistent?dupa=<fir_rev>` cu `If-None-Match: <ETag-ul ultimului
+  răspuns la ACELAȘI URL>`; `304` = nimic nou; `200` = contopește `fir`, ia noul `fir_rev` și noul `ETag`. Pentru „există un mesaj nou al lui Ion?” rămâne mai ieftin `GET /api/asistent/fir/noi` (listă mică).
+- `capabilitati` primește `delta` (formele `?dupa=`, `fir_rev`, `fir_delta`, `rev`) și `evenimente` (fluxul de mai jos).
+
+### Un singur flux de evenimente: `GET /api/asistent/evenimente` (SSE)
+
+Sesiune sau orice Bearer valid (dispozitiv, mașină); fără autentificare 401. Cursor: antetul `Last-Event-ID` (îl pune browserul la reconectare) sau `?dupa=<rev>` (prima conectare: `EventSource` nu
+poate pune antete; `Last-Event-ID` are întâietate; invalid în query → 400, invalid în antet → ignorat); fără niciunul, doar ce se schimbă de acum. Răspuns `text/event-stream`, `Cache-Control: no-cache`,
+`X-Accel-Buffering: no`. Se uită la fișiere din 0,5 în 0,5 secunde (doar `stat`; firul se recitește când se schimbă și, ca plasă de siguranță, la 10 s).
+
+| bloc | când | `id:` | `data` |
+|---|---|---|---|
+| `retry: 2000` | la început | – | – |
+| `event: conectat` | primul eveniment | – | `{"fir_rev": N}` |
+| `event: resetare` | în loc de `conectat`, când cursorul clientului e din viitor (bază restaurată) | – | `{"fir_rev": N}`: clientul recitește tot cu `GET` |
+| `event: mesaj` | un mesaj din ultimele 100 al firului, nou sau schimbat (stare, Stop, editare pe loc, răspuns la întrebare, `are_detalii`), în ordinea `rev` | `rev` | mesajul, ca în `GET /api/asistent` (upsert după `id`) |
+| `event: live` | textul parțial al unui răspuns în lucru, câte unul la fiecare `seq` nou | – (nu strică `Last-Event-ID`) | `{id, text, unealta, gata, seq, la}`; la conectare se trimite starea curentă a celor în lucru, nu a celor deja terminate |
+| `event: schimbat` | `registru.json` sau `actiuni.jsonl` s-a schimbat | – | `{"ce": "registru"}` sau `{"ce": "actiuni"}`: clientul recitește `GET` (cu ETag) |
+| `: ping` | 15 s fără nimic | – | – |
+| `event: ocupat` | fluxul nu se poate deschide: `{"motiv": "fara_fire"}` (serverul nu are fire) sau `{"motiv": "prea_multe"}` (8 fluxuri pe worker) | – | clientul îl închide și citește prin polling (`?dupa=` + ETag) |
+
+Un flux se închide singur după 5 minute; browserul se reconectează cu `Last-Event-ID` și primește ce a ratat (mesajele schimbate de mai multe ori vin o singură dată, cu starea de acum).
+Prezența mașinilor (`masini`) nu are eveniment: se schimbă cu timpul, nu cu scrieri, deci rămâne la citirea periodică. Orice schimbare ratată se prinde la citirea periodică (recomandat 60 s) cu
+`GET /api/asistent?dupa=<fir_rev>`. Pe Android, unde CapacitorHttp nu face stream, Torqa rămâne pe polling cu `?dupa=` + `ETag` (sau pe un flux nativ, cu `HttpURLConnection`).
+
+**Server.** Fluxul ține un fir al workerului cât durează, nu workerul întreg, deci cere un server cu fire. Cu workeri `sync` nu se deschide (`event: ocupat`, `fara_fire`) și serverul nu se blochează.
+Unitatea systemd (în afara repo-ului) trebuie să pornească gunicorn cu `--worker-class gthread --threads 16` (rămân `--workers 2` și `--timeout 120`: la gthread timeout-ul nu se aplică duratei unei cereri;
+verificat local cu `--timeout 3` și un flux ținut 9 s: niciun `WORKER TIMEOUT`). Cu 16 de fire pe worker, fluxurile iau cel mult 8 (`FLUXURI_EV_MAX`), restul rămân cererilor. La oprire (`SIGTERM`, deci la
+fiecare deploy) fluxurile se închid singure în 0,5 s (`_urmareste_oprirea`: un handler înlănțuit peste cel al gunicorn); fără el, gunicorn ar aștepta `--graceful-timeout` (30 s implicit) cât e un flux
+deschis. Măsurat local, oprirea cu un flux deschis: 30,0 s înainte, 1,1 s acum. **Fluxul vechi `live/flux` rămâne neschimbat** (un singur flux pe tot serverul, 60 s) pentru Torqa vechi; sub gthread el
+ține doar un fir, nu un worker.
+
+### Push în fundal
+
+`POST /api/asistent/fir` (mesaj al asistentului cu `push`) nu mai așteaptă FCM. Verificările ieftine rămân în cerere, cu aceleași răspunsuri: `fcm_neconfigurat`, `fara_tokenuri`. Altfel mesajul intră într-o
+coadă mărginită (50 pe worker) și un fir de fundal (câte unul pe proces) îl trimite cu aceeași funcție ca înainte (un apel FCM pe dispozitiv, plafon 10 s, fără reîncercări: ca înainte). Răspunsul **201**
+spune `push: {"incercat": true, "trimise": <dispozitive în coadă>, "erori": [], "motiv": "in_coada"}`: **`trimise` numără destinatarii, nu confirmările**. (Un client care citea `trimise == 0` ca „n-a plecat
+nicăieri”, ca rezerva Telegram a conducătorului, nu o declanșează din greșeală pe o trimitere în curs; rezultatul real se vede mai jos.) Coada plină: `incercat: false`, `erori: ["coada de push plina"]`.
+
+Rezultatul trimiterii se scrie în `push-rezultate.json` (ultimele 20, drepturi 600) și apare în **`GET /api/asistent` → `push`**: `{"configurat": bool, "ultimele": [{msg_id, ts, incercat, trimise, erori, motiv}], "erori": [...]}`,
+unde `erori` sunt erorile ultimelor 10 trimiteri (`...aaaaaa: HTTP 503`, `UNREGISTERED`). Un token `UNREGISTERED` se scoate din `push.json` ca înainte. Un mesaj rămas în coadă când workerul se oprește
+(deploy, restart) se trimite în cele cel mult 8 s de la oprire; mai târziu se pierde doar notificarea: mesajul rămâne în fir.
+
+### Limita de cereri pe identitate (operațional, nu face parte din contractul de rute)
+
+Coșul de 60 de cereri pe minut al IP-ului s-a împărțit: tokenul de mașină (`PIF_API_TOKEN`: conducătorul, veghea, coada), tokenul de dispozitiv (Torqa) și sesiunea lui Ion au fiecare coșul lor, pe IP. Mașina are
+10 × limita (600/minut, `PIF_RATE_LIMIT_MASINA`); cererile fără autentificare validă, inclusiv un Bearer greșit, rămân pe coșul anonim al IP-ului, în altă magazie. Plafonul de 30 de mesaje ale lui Ion pe oră nu s-a atins.
+
+### Ce nu s-a făcut: scrierea firului
+
+`fir.jsonl` rămâne un fișier rescris întreg sub blocarea globală (SQLite e etapa 4). Măsurat pe un fir de 500 de rânduri (490 KB): citirea 1,5 ms, rescrierea cu fsync 1,4 ms (2,5 ms cu `rev`),
+`GET /api/asistent` 2,3 ms; un `PUT .../live` nu rescrie firul (scrie `live/<id>.json`; doar îl citește sub blocare, 1,5 ms). Nu aceste scrieri blochează serverul, ci workerii sync ținuți de flux
+și de FCM; de aceea nu s-a atins formatul.
+
+**Compatibilitate.** Un Torqa sau un conducător fără v1.9 ignoră `rev`, `fir_rev`, `fir_delta`, `delta`, `evenimente`, `push.ultimele` și `push.erori`; `ETag` și `Cache-Control` nu-l deranjează (un browser doar revalidează).
+Singura schimbare de sens: `push.trimise` din răspunsul `POST /fir` (numără destinatarii în coadă) și `push.motiv: "in_coada"`; `push.erori` din POST e gol cât timp trimiterea nu s-a terminat. Un Torqa v1.9 pe un
+dashboard fără v1.9 nu găsește `delta` / `evenimente` în `capabilitati` și rămâne pe citirea completă.
+
+Rollback: `git revert` al commiturilor v1.9. Rândurile din `fir.jsonl` rămân cu `rev` și `_h` (câmpuri pe care un dashboard fără v1.9 le ignoră); `push-rezultate.json` se poate șterge. Fără schemă, fără migrare.
 
 ## Ce nu intră
 
