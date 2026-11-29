@@ -70,6 +70,7 @@
 import atexit
 import contextlib
 import functools
+import hashlib
 import json
 import logging
 import math
@@ -131,6 +132,7 @@ MAX_RANDURI_ACTIUNI = 500
 MAX_RANDURI_FIR = 500
 MAX_TOKENURI = 20
 FIR_IN_VEDERE = 100
+RANDURI_CU_AMPRENTA = 2 * FIR_IN_VEDERE            # v1.9: cate randuri de la coada firului isi urmaresc schimbarile (`_stampileaza_rev`)
 MESAJE_PE_ORA = 30
 MAX_ZILE = 31
 MAX_IDLE_S = 10 ** 9                              # ~31 de ani: o garda de tip, nu o regula de produs
@@ -162,7 +164,7 @@ ATASAMENTE_PE_ORA = 20
 MAX_ATASAMENTE_MESAJ = 4
 EXTENSII_ATASAMENT = {'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf'}
 TIPURI_DECLARATE = frozenset(EXTENSII_ATASAMENT) | {'image/jpg', 'application/octet-stream', ''}   # ce poate spune clientul
-CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce')   # v1.7/v1.8: ce stie serverul; clientul se poarta dupa lista
+CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta')   # v1.7-v1.9: ce stie serverul; clientul se poarta dupa lista
 RANDURI_VOCE_PE_CERERE = 50                         # v1.8: transcrierea vocala
 RANDURI_VOCE_PE_ORA = 300
 MAX_TEXT_VOCE = 2000
@@ -191,6 +193,7 @@ _RE_ATASAMENT = re.compile(r'a_[0-9a-f]{12}')
 _RE_FISIER_ATASAMENT = re.compile(r'a_[0-9a-f]{12}\.(jpg|png|webp|pdf)')
 _RE_CONVERSATIE = re.compile(r'[A-Za-z0-9_-]{1,80}')
 _RE_NUMAR = re.compile(r'[0-9]{1,9}')
+_RE_REV = re.compile(r'[0-9]{1,15}')                 # v1.9: `rev` = milisecunde de la epoca (13 cifre azi), sub 2^53
 _RE_TMP_DETALII = re.compile(r'm_[0-9a-f]{6,16}\.md\.[0-9a-f]{6}\.tmp')   # ce lasa `_scrie_atomic` cand procesul moare la mijloc
 TMP_VECHI_S = 300                                  # un .tmp mai vechi de 5 minute nu mai e al nimanui
 _RE_SURSA_REG = re.compile(r'[a-z0-9][a-z0-9_-]{0,39}')
@@ -779,6 +782,42 @@ def _intrebare_deschisa(r):
     return r.get('cine') == 'asistent' and r.get('tip') in TIPURI_CU_OPTIUNI and not r.get('raspuns')
 
 
+def _amprenta(r):
+    """Amprenta continutului unui rand din fir, fara `rev` si `_h` (v1.9): doua randuri cu acelasi continut au aceeasi amprenta."""
+    brut = {k: v for k, v in r.items() if k not in ('rev', '_h')}
+    return hashlib.sha1(json.dumps(brut, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()[:12]
+
+
+def _rev(r):
+    """`rev` stocat pe un rand (intreg), sau 0 la un rand care n-a mai fost scris de la v1.9."""
+    v = r.get('rev')
+    return v if type(v) is int and v > 0 else 0
+
+
+def _stampileaza_rev(randuri):
+    """v1.9: pune `rev` pe fiecare rand al carui continut s-a schimbat de la ultima scriere (sau care nu are `rev`). `rev` e un
+    numar care creste: milisecundele ceasului, dar niciodata mai putin decat cel mai mare `rev` din fir + 1, deci ramane
+    crescator si cand ceasul se da inapoi sau doua scrieri cad in aceeasi milisecunda. Un client care tine `rev`-ul cel mai
+    mare pe care l-a vazut cere `GET /api/asistent?dupa=<rev>` si primeste doar randurile schimbate (nou, stare, oprire,
+    editare, raspuns la intrebare). Schimbarea se vede dupa `_h`, amprenta continutului de la ultima scriere: astfel
+    nicio ruta care modifica un rand nu trebuie sa-si aminteasca sa puna `rev`. Amprenta se calculeaza doar pentru ultimele
+    RANDURI_CU_AMPRENTA randuri (de doua ori fereastra din vedere: un rand mai vechi nu mai poate intra in ea, deci nu are
+    cine sa-i ceara schimbarea); cele dinaintea lor primesc doar un `rev` daca n-au niciunul. Costul pe 500 de randuri:
+    ~1 ms, nu ~3 ms. Doar sub `_blocat()`, ca restul scrierii."""
+    rev = max([int(_acum().timestamp() * 1000)] + [_rev(r) for r in randuri])
+    prag = len(randuri) - RANDURI_CU_AMPRENTA
+    for ix, r in enumerate(randuri):
+        if ix < prag:
+            if not _rev(r):
+                rev += 1
+                r['rev'] = rev
+            continue
+        h = _amprenta(r)
+        if r.get('_h') != h or not _rev(r):
+            rev += 1
+            r['rev'], r['_h'] = rev, h
+
+
 def _scrie_fir(randuri, pastreaza=()):
     """Rescrie atomic fir.jsonl, max 500: intai cad cele mai vechi mesaje TERMINATE (ale asistentului
     si ale lui Ion deja gata/eroare), apoi, daca e nevoie, cele mai vechi oricare ar fi (doar cu 500 de
@@ -802,6 +841,7 @@ def _scrie_fir(randuri, pastreaza=()):
             logger.warning('Asistent: firul are %d mesaje neprocesate; cad cele mai vechi', exces + MAX_RANDURI_FIR)
             pastrate = pastrate[exces:]
         randuri = pastrate
+    _stampileaza_rev(randuri)
     _scrie_atomic(F_FIR, _jsonl_bytes(randuri))
     if corupte:
         logger.warning('Asistent: %d linii ilizibile mutate in %s.corupt; fisierele de detalii nu se matura in aceasta scriere',
@@ -841,7 +881,8 @@ def _mesaj(r, cu_detalii):
             'n': r.get('n') if isinstance(r.get('n'), int) and not isinstance(r.get('n'), bool) else None,
             'masina': r.get('masina'),
             'raspuns': r.get('raspuns') if isinstance(r.get('raspuns'), dict) else None,
-            'are_detalii': r['id'] in cu_detalii}
+            'are_detalii': r['id'] in cu_detalii,
+            'rev': _rev(r)}
 
 
 # --------------------------------------------------------------------------- detalii (v1.2)
@@ -1656,15 +1697,22 @@ def put_detalii(id_):
         return _eroare(404, 'mesaj necunoscut')
     try:
         with _blocat():
-            rand = next((r for r in _citeste_fir(True) if r['id'] == id_), None)
+            randuri = _citeste_fir(True)
+            rand = next((r for r in randuri if r['id'] == id_), None)
             if rand is None:
                 return _eroare(404, 'mesaj necunoscut')
             if rand.get('cine') != 'asistent':
                 return _eroare(409, 'mesajul nu e al asistentului: nu are detalii')
+            inainte = os.path.exists(_cale(_nume_detalii(id_)))
             if detalii is None:
                 _sterge_detalii(id_)
             else:
                 _scrie_detalii(id_, detalii)
+            if inainte != (detalii is not None):
+                # `are_detalii` e pe mesaj: cand se schimba, randul primeste un `rev` nou (v1.9), ca `?dupa=` sa-l
+                # intoarca. `cu_detalii` nu iese in GET; doar schimba amprenta randului.
+                rand['cu_detalii'] = detalii is not None
+                _scrie_fir(randuri)
     except OSError:
         logger.exception('Asistent: scrierea detaliilor a esuat pe disc')
         return _eroare(500, 'Eroare pe disc la salvarea detaliilor.')
@@ -1766,7 +1814,16 @@ def put_prezenta(masina):
 def get_asistent():
     """Vederea pentru pagina System: registrul (doar itemii activi), veghea, ultimele 100 de mesaje,
     actiunile in asteptare, starea push-ului, `masini` (prezenta, v1.1), `ref_tipuri` (v1.6: ce tipuri de `ref` primeste serverul) si `capabilitati` (v1.7, `voce` din v1.8). Sesiune sau orice Bearer valid
-    (inclusiv dispozitivul). Fara registru urcat: `registru.generat = null`, `items = []`, `veghe = null`."""
+    (inclusiv dispozitivul). Fara registru urcat: `registru.generat = null`, `items = []`, `veghe = null`.
+
+    v1.9, citire ieftina. `ETag` (slab) pe tot corpul FARA `acum`, deci neschimbat cat timp nu s-a schimbat nimic;
+    `If-None-Match` cu el da 304 fara corp (`Cache-Control: private, no-cache`: un browser reverifica singur). `?dupa=<rev>`
+    (intreg >= 0, altfel 400): `fir` contine doar mesajele din cele 100 din vedere cu `rev` mai mare; `fir_rev` e cel mai mare
+    `rev` din fir, de retinut pentru cererea urmatoare; `fir_delta` spune ce forma are `fir`. Fara `dupa`, cu `dupa=0` sau
+    cu un `dupa` mai mare decat `fir_rev` (client din alt timp: baza restaurata) raspunsul e complet."""
+    brut_dupa = request.args.get('dupa')
+    if brut_dupa is not None and not _RE_REV.fullmatch(brut_dupa):
+        return _eroare(400, 'dupa: intreg >= 0 (rev-ul cel mai mare vazut, din fir_rev)')
     acum = _acum()
     cu_detalii = _ids_detalii()
     registru = _citeste_registru()
@@ -1778,18 +1835,42 @@ def get_asistent():
                            'items': [it for it in registru['items'] if _activ(it, acum)],
                            'surse': registru['surse']}
         veghe = registru['veghe']
-    return jsonify({
+    fir = _citeste_fir()
+    fir_rev = max((_rev(r) for r in fir), default=0)
+    fereastra = fir[-FIR_IN_VEDERE:]
+    dupa = int(brut_dupa) if brut_dupa is not None else 0
+    delta = 1 <= dupa <= fir_rev
+    if delta:
+        fereastra = [r for r in fereastra if _rev(r) > dupa]
+    corp = {
         'v': 1, 'acum': _z(acum),
         'ref_tipuri': list(TIPURI_REF),
         'capabilitati': list(CAPABILITATI),
         'registru': vedere_registru,
         'veghe': veghe,
-        'fir': [_mesaj(r, cu_detalii) for r in _citeste_fir()[-FIR_IN_VEDERE:]],
+        'fir': [_mesaj(r, cu_detalii) for r in fereastra],
+        'fir_rev': fir_rev,
+        'fir_delta': delta,
         'actiuni_in_asteptare': [{'uid': r['uid'], 'item_id': r.get('item_id'), 'actiune': r.get('actiune')}
                                  for r in _citeste_actiuni() if _in_asteptare(r)],
         'push': _vedere_push(),
         'masini': _masini(acum),
-    })
+    }
+    return _raspuns_cu_etag(corp, ('acum',))
+
+
+def _raspuns_cu_etag(corp, fara=()):
+    """JSON cu `ETag` slab = amprenta corpului fara cheile din `fara` (cele care se schimba singure, ca `acum`), si
+    `Cache-Control: private, no-cache`. Cu `If-None-Match` potrivit: 304 fara corp (aceleasi antete, ETag-ul inclus)."""
+    amprenta = hashlib.sha1(json.dumps({k: v for k, v in corp.items() if k not in fara}, sort_keys=True,
+                                       ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()[:20]
+    if request.if_none_match.contains_weak(amprenta):
+        raspuns = Response(status=304)
+    else:
+        raspuns = jsonify(corp)
+    raspuns.set_etag(amprenta, weak=True)
+    raspuns.headers['Cache-Control'] = 'private, no-cache'
+    return raspuns
 
 
 @asistent_bp.route('/api/asistent/fir/<id_>/detalii', methods=['GET'])

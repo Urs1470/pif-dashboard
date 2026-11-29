@@ -30,28 +30,28 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| PUT | `/api/asistent/registru` | `put_registru` | 1445 |
-| GET | `/api/asistent/actiuni` | `get_actiuni` | 1471 |
-| POST | `/api/asistent/actiuni/<uid>/consumat` | `post_consumat` | 1486 |
-| GET | `/api/asistent/fir/noi` | `get_fir_noi` | 1519 |
-| GET | `/api/asistent/fir/<id_>/oprire` | `get_oprire` | 1529 |
-| POST | `/api/asistent/fir/<id_>/stare` | `post_stare` | 1547 |
-| PUT | `/api/asistent/fir/<id_>` | `put_mesaj` | 1590 |
-| PUT | `/api/asistent/fir/<id_>/detalii` | `put_detalii` | 1636 |
-| PUT | `/api/asistent/fir/<id_>/live` | `put_live` | 1674 |
-| PUT | `/api/asistent/prezenta/<masina>` | `put_prezenta` | 1726 |
-| GET | `/api/asistent` | `get_asistent` | 1764 |
-| GET | `/api/asistent/fir/<id_>/detalii` | `get_detalii` | 1795 |
-| GET | `/api/asistent/fir/<id_>/live` | `get_live` | 1812 |
-| GET | `/api/asistent/fir/<id_>/live/flux` | `get_live_flux` | 1841 |
-| POST | `/api/asistent/actiune` | `post_actiune` | 1867 |
-| POST | `/api/asistent/fir` | `post_fir` | 2090 |
-| POST | `/api/asistent/fir/<id_>/oprire` | `post_oprire` | 2118 |
-| POST | `/api/asistent/fir/voce` | `post_voce` | 2173 |
-| POST | `/api/asistent/atasamente` | `post_atasament` | 2223 |
-| GET | `/api/asistent/atasamente/<id_>` | `get_atasament` | 2273 |
-| POST | `/api/asistent/push/token` | `post_token` | 2306 |
-| DELETE | `/api/asistent/push/token` | `sterge_token` | 2342 |
+| PUT | `/api/asistent/registru` | `put_registru` | 1486 |
+| GET | `/api/asistent/actiuni` | `get_actiuni` | 1512 |
+| POST | `/api/asistent/actiuni/<uid>/consumat` | `post_consumat` | 1527 |
+| GET | `/api/asistent/fir/noi` | `get_fir_noi` | 1560 |
+| GET | `/api/asistent/fir/<id_>/oprire` | `get_oprire` | 1570 |
+| POST | `/api/asistent/fir/<id_>/stare` | `post_stare` | 1588 |
+| PUT | `/api/asistent/fir/<id_>` | `put_mesaj` | 1631 |
+| PUT | `/api/asistent/fir/<id_>/detalii` | `put_detalii` | 1677 |
+| PUT | `/api/asistent/fir/<id_>/live` | `put_live` | 1722 |
+| PUT | `/api/asistent/prezenta/<masina>` | `put_prezenta` | 1774 |
+| GET | `/api/asistent` | `get_asistent` | 1812 |
+| GET | `/api/asistent/fir/<id_>/detalii` | `get_detalii` | 1876 |
+| GET | `/api/asistent/fir/<id_>/live` | `get_live` | 1893 |
+| GET | `/api/asistent/fir/<id_>/live/flux` | `get_live_flux` | 1922 |
+| POST | `/api/asistent/actiune` | `post_actiune` | 1948 |
+| POST | `/api/asistent/fir` | `post_fir` | 2171 |
+| POST | `/api/asistent/fir/<id_>/oprire` | `post_oprire` | 2199 |
+| POST | `/api/asistent/fir/voce` | `post_voce` | 2254 |
+| POST | `/api/asistent/atasamente` | `post_atasament` | 2304 |
+| GET | `/api/asistent/atasamente/<id_>` | `get_atasament` | 2354 |
+| POST | `/api/asistent/push/token` | `post_token` | 2387 |
+| DELETE | `/api/asistent/push/token` | `sterge_token` | 2423 |
 
 ## blueprints/echipa.py (5 rute)
 

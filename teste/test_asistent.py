@@ -79,6 +79,7 @@ from _aplicatia import DEVICE, FULL, CuAplicatia
 from blueprints import asistent, fcm
 
 ACUM = datetime(2026, 11, 22, 8, 0, 0, tzinfo=timezone.utc)
+REV0 = int(ACUM.timestamp() * 1000)               # v1.9: primul `rev` scris cu ceasul fixat la ACUM
 TOKEN_FCM = 'fcm-token-' + 'a' * 60
 APLICATIE = 'org.iupif.torqa'
 OPENSSL = shutil.which('openssl')
@@ -339,7 +340,8 @@ class Vedere(Baza):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
                              'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'],
-                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce'],
+                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta'],
+                             'fir_rev': 0, 'fir_delta': False,
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
                              'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False, 'ultimele': [], 'erori': []},
                              'masini': [{'id': i, 'nume': n, 'stare': 'offline', 'ultima': None, 'idle_min': None}
@@ -387,7 +389,7 @@ class Vedere(Baza):
         self.assertEqual(set(fir[0]), {'id', 'ts', 'cine', 'tip', 'titlu', 'text', 'sursa', 'item_id', 'task_id',
                                         'link', 'butoane', 'raspuns_la', 'stare', 'stare_detaliu', 'via',
                                         'ref', 'tinta', 'alegere', 'optiuni', 'masina', 'raspuns', 'are_detalii', 'sugestii', 'actualizat',
-                                    'pasi', 'durata_s', 'oprire_ceruta', 'atasamente', 'conversatie', 'n'})
+                                    'pasi', 'durata_s', 'oprire_ceruta', 'atasamente', 'conversatie', 'n', 'rev'})
         self.assertEqual(fir[0]['butoane'], [])
 
     def test_sesiunea_si_tokenul_de_masina_citesc_la_fel(self):
@@ -610,7 +612,7 @@ class Fir(Baza):
                              'via': 'dispozitiv', 'ref': None, 'tinta': 'auto', 'alegere': None, 'optiuni': [],
                              'masina': None, 'raspuns': None, 'are_detalii': False, 'sugestii': [],
                              'actualizat': None, 'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': [],
-                             'conversatie': None, 'n': None})
+                             'conversatie': None, 'n': None, 'rev': REV0 + 1})
 
     def test_sursa_implicita_scris_si_cine_ion_acceptat(self):
         self.scrie_ion(cine='ion')
@@ -1945,7 +1947,7 @@ class EditareV15(Baza):
         dupa = {m['id']: m for m in self.vedere()['fir']}
         self.assertEqual(dupa[alt], inainte[alt])
         schimbate = {k for k in dupa[id_] if dupa[id_][k] != inainte[id_][k]}
-        self.assertEqual(schimbate, {'text', 'actualizat'})
+        self.assertEqual(schimbate, {'text', 'actualizat', 'rev'})
         self.assertEqual(self.fisier('detalii/%s.md' % id_), b'# Jurnal')
         self.assertTrue(dupa[id_]['are_detalii'])
 
@@ -2748,11 +2750,21 @@ class Detalii(Baza):
         self.assertEqual(self.pe_disc(), [id_ + '.md'], 'niciun .tmp ramas')
         self.assertEqual(self.citeste(id_).get_json()['ts'], '2026-11-22T08:01:30Z', 'doar ts avanseaza')
 
-    def test_put_nu_atinge_firul(self):
+    def test_put_nu_schimba_mesajul_ci_doar_rev_cand_are_detalii_se_schimba(self):
+        """v1.9: `are_detalii` e pe mesaj, deci prima punere (sau stergerea) da randului un `rev` nou, ca `?dupa=` sa-l intoarca;
+        o a doua punere (are_detalii ramane true) nu rescrie firul."""
         id_ = self.mesaj_asistent()
-        fir = self.fisier('fir.jsonl')
+        inainte = self.randuri('fir.jsonl')[0]
         self.pune_detalii(id_, self.MD)
+        dupa = self.randuri('fir.jsonl')[0]
+        schimbate = {k for k in set(inainte) | set(dupa) if inainte.get(k) != dupa.get(k)}
+        self.assertEqual(schimbate, {'cu_detalii', 'rev', '_h'})
+        self.assertGreater(dupa['rev'], inainte['rev'])
+        fir = self.fisier('fir.jsonl')
+        self.pune_detalii(id_, self.MD + ' (a doua oara)')
         self.assertEqual(self.fisier('fir.jsonl'), fir)
+        self.pune_detalii(id_, None)
+        self.assertGreater(self.randuri('fir.jsonl')[0]['rev'], dupa['rev'], 'stergerea schimba si ea are_detalii')
 
     def test_put_mesaj_necunoscut_404_si_mesajul_lui_ion_409(self):
         self.mesaj_asistent()
@@ -4150,7 +4162,7 @@ class CapabilitatiV17(Baza):
     def test_get_anunta_capabilitatile_si_pastreaza_ref_tipuri(self):
         for token in (DEVICE, FULL):
             v = self.vedere(token)
-            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce'])
+            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta'])
             self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'])
 
     def test_un_client_vechi_scrie_ca_inainte(self):
@@ -4256,7 +4268,7 @@ class VoceV18(Baza):
                              'butoane': [], 'raspuns_la': None, 'stare': 'gata', 'stare_detaliu': None, 'via': 'dispozitiv',
                              'ref': None, 'tinta': 'auto', 'alegere': None, 'optiuni': [], 'sugestii': [], 'actualizat': None,
                              'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': [], 'conversatie': 'ab-12_Z',
-                             'n': 3, 'masina': None, 'raspuns': None, 'are_detalii': False})
+                             'n': 3, 'masina': None, 'raspuns': None, 'are_detalii': False, 'rev': REV0 + 1})
 
     def test_randul_torq_e_raspuns_al_asistentului_cu_sursa_voce(self):
         r = self.voce_ok(randuri=[{'n': 4, 'cine': 'torq', 'text': 'Sunt 8 fara zece.'}])
@@ -4454,3 +4466,242 @@ class VoceV18(Baza):
         self.scrie_ion('Scris')
         self.voce_ok(randuri=[self.ion_voce(0, 'Zis')])
         self.assertEqual([(m['text'], m['sursa']) for m in self.fir()], [('Scris', 'scris'), ('Zis', 'voce')])
+
+
+# --------------------------------------------------------------------------- v1.9: citire ieftina (rev, ?dupa=, ETag)
+
+class CitireIeftinaV19(Baza):
+    """v1.9: fiecare rand din fir poarta `rev` (creste cand continutul se schimba); `GET /api/asistent?dupa=<rev>` intoarce doar
+    randurile schimbate; `ETag` slab pe corp (fara `acum`) si 304 la `If-None-Match`."""
+
+    def citeste(self, query=None, token=DEVICE, **antete):
+        return self.client.get('/api/asistent', query_string=query, headers=dict(self.h(token), **antete))
+
+    def ion(self, text='mesaj'):
+        r = self.scrie_ion(text)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        return r.get_json()['id']
+
+    def asistent(self, **camp):
+        r = self.scrie_asistent(**camp)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        return r.get_json()['id']
+
+    def rev(self, id_):
+        return self.revuri()[id_]
+
+    def revuri(self):
+        return {m['id']: m['rev'] for m in self.vedere()['fir']}
+
+    # ----- rev
+
+    def test_fiecare_scriere_da_un_rev_nou_chiar_cu_ceasul_fixat(self):
+        a, b, c = self.ion('a'), self.ion('b'), self.asistent()
+        self.assertEqual([self.rev(x) for x in (a, b, c)], [REV0 + 1, REV0 + 2, REV0 + 3])
+        self.assertEqual(self.vedere()['fir_rev'], REV0 + 3)
+
+    def test_ceasul_dat_inapoi_nu_strica_ordinea(self):
+        a = self.ion('a')
+        self.acum = ACUM - timedelta(days=2)
+        b = self.ion('b')
+        self.assertGreater(self.rev(b), self.rev(a))
+
+    def test_doar_randul_schimbat_primeste_rev_nou(self):
+        a, b = self.ion('a'), self.ion('b')
+        inainte = self.revuri()
+        self.assertEqual(self.stare(a, 'preluat').status_code, 200)
+        dupa = self.revuri()
+        self.assertEqual(dupa[b], inainte[b], 'randul neatins isi pastreaza rev-ul')
+        self.assertGreater(dupa[a], inainte[a])
+        self.assertEqual(self.vedere()['fir_rev'], dupa[a])
+
+    def test_o_scriere_fara_schimbare_nu_misca_rev(self):
+        a = self.ion('a')
+        self.stare(a, 'preluat')
+        inainte = self.revuri()
+        self.assertEqual(self.stare(a, 'preluat').status_code, 200, 'aceeasi stare a doua oara: reincercare')
+        self.assertEqual(self.revuri(), inainte)
+
+    def test_stop_editarea_si_raspunsul_la_intrebare_schimba_rev(self):
+        ion = self.ion('fa ceva')
+        r0 = self.rev(ion)
+        self.assertEqual(self.client.post('/api/asistent/fir/%s/oprire' % ion, headers=self.h(DEVICE)).status_code, 202)
+        self.assertGreater(self.rev(ion), r0, 'Stop')
+        lucreaza = self.asistent(tip='lucreaza', text='pas 1')
+        l0 = self.rev(lucreaza)
+        r = self.client.put('/api/asistent/fir/%s' % lucreaza, json={'text': 'pas 2'}, headers=self.h(FULL))
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertGreater(self.rev(lucreaza), l0, 'editare pe loc')
+        intrebare = self.asistent(tip='intrebare', text='care?', optiuni=[{'id': 'a', 'eticheta': 'A'}])
+        q0 = self.rev(intrebare)
+        r = self.scrie_ion('A', raspuns_la=intrebare, alegere='a')
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertGreater(self.rev(intrebare), q0, 'intrebarea primeste `raspuns`')
+        self.assertGreater(self.rev(r.get_json()['id']), self.rev(intrebare))
+
+    def test_un_rand_vechi_fara_rev_are_rev_0_pana_la_prima_scriere(self):
+        self.scrie_randuri('fir.jsonl', [{'id': 'm_%06x' % i, 'ts': '2026-11-20T08:00:00Z', 'cine': 'asistent', 'tip': 'info',
+                                          'text': 'vechi %d' % i} for i in range(3)])
+        v = self.vedere()
+        self.assertEqual(([m['rev'] for m in v['fir']], v['fir_rev'], v['fir_delta']), ([0, 0, 0], 0, False))
+        self.assertEqual(len(self.citeste({'dupa': 5}).get_json()['fir']), 3, 'dupa > fir_rev: raspuns complet')
+        self.asistent(text='nou')
+        revuri = [m['rev'] for m in self.vedere()['fir']]
+        self.assertTrue(all(r > 0 for r in revuri) and revuri == sorted(set(revuri)), revuri)
+
+    # ----- ?dupa=
+
+    def test_dupa_intoarce_doar_randurile_cu_rev_mai_mare(self):
+        a, b = self.ion('a'), self.ion('b')
+        v = self.vedere()
+        self.assertEqual((v['fir_delta'], [m['id'] for m in v['fir']]), (False, [a, b]))
+        c = self.asistent()
+        self.stare(a, 'preluat')
+        d = self.citeste({'dupa': v['fir_rev']}).get_json()
+        self.assertEqual((d['fir_delta'], [m['id'] for m in d['fir']]), (True, [a, c]), 'ordinea firului, nu a modificarii')
+        self.assertEqual(d['fir_rev'], self.vedere()['fir_rev'])
+        self.assertEqual(d['fir'][0]['stare'], 'preluat')
+
+    def test_dupa_cat_fir_rev_da_fir_gol_si_pastreaza_restul_vederii(self):
+        self.pune_ok(item())
+        self.ion('a')
+        v = self.vedere()
+        d = self.citeste({'dupa': v['fir_rev']}).get_json()
+        self.assertEqual((d['fir'], d['fir_delta'], d['fir_rev']), ([], True, v['fir_rev']))
+        for camp in ('registru', 'veghe', 'masini', 'actiuni_in_asteptare', 'push', 'capabilitati', 'ref_tipuri'):
+            self.assertEqual(d[camp], v[camp], camp)
+
+    def test_dupa_0_lipsa_sau_din_viitor_dau_raspuns_complet(self):
+        self.ion('a')
+        self.ion('b')
+        rev = self.vedere()['fir_rev']
+        for query in (None, {'dupa': '0'}, {'dupa': str(rev + 1)}, {'dupa': '999999999999999'}):
+            with self.subTest(query=query):
+                d = self.citeste(query).get_json()
+                self.assertEqual((len(d['fir']), d['fir_delta']), (2, False))
+
+    def test_dupa_invalid_da_400(self):
+        for dupa in ('-1', 'abc', '1.5', '', '1' * 16, '١٢٣'):
+            with self.subTest(dupa=dupa):
+                r = self.citeste({'dupa': dupa})
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                self.assertIn('dupa', r.get_json()['error'])
+
+    def test_delta_ramane_in_fereastra_celor_100(self):
+        vechi = self.ion('vechi')
+        for i in range(105):
+            self.asistent(text='m%d' % i)
+        rev = self.vedere()['fir_rev']
+        self.stare(vechi, 'preluat')                                  # un rand iesit din fereastra se schimba
+        d = self.citeste({'dupa': rev}).get_json()
+        self.assertEqual(d['fir'], [], 'randul schimbat nu e in cele 100 din vedere')
+        self.assertGreater(d['fir_rev'], rev)
+
+    def test_clientul_care_tine_delta_ajunge_la_acelasi_fir_ca_citirea_completa(self):
+        def contopeste(fir, delta):
+            pe_id = {m['id']: m for m in fir}
+            for m in delta:
+                pe_id[m['id']] = m
+            return list(pe_id.values())[-100:]
+        client = self.vedere()
+        fir, rev = client['fir'], client['fir_rev']
+        pasi = [
+            lambda: self.ion('prima'),
+            lambda: self.asistent(text='raspuns'),
+            lambda: self.stare(self.noi(FULL)[0]['id'], 'preluat'),
+            lambda: self.asistent(tip='lucreaza', text='lucrez'),
+            lambda: self.client.post('/api/asistent/fir/%s/oprire' % self.ultimul('ion'), headers=self.h(DEVICE)),
+            lambda: self.client.put('/api/asistent/fir/%s/detalii' % self.ultimul('asistent'), json={'detalii': '# D'}, headers=self.h(FULL)),
+            lambda: self.ion('a doua'),
+        ]
+        for ix, pas in enumerate(pasi):
+            pas()
+            d = self.citeste({'dupa': rev}).get_json()
+            self.assertTrue(d['fir'], 'pasul %d a schimbat ceva' % ix)
+            fir, rev = contopeste(fir, d['fir']), d['fir_rev']
+            self.assertEqual(fir, self.vedere()['fir'], 'dupa pasul %d' % ix)
+
+    def ultimul(self, cine):
+        return [m for m in self.vedere()['fir'] if m['cine'] == cine][-1]['id']
+
+    # ----- ETag
+
+    def test_raspunsul_are_etag_slab_si_cache_control_private_no_cache(self):
+        r = self.citeste()
+        self.assertEqual(r.status_code, 200)
+        self.assertRegex(r.headers['ETag'], r'^W/"[0-9a-f]{20}"$')
+        self.assertEqual(r.headers['Cache-Control'], 'private, no-cache')
+
+    def test_etag_nu_depinde_de_acum_dar_depinde_de_continut(self):
+        self.ion('a')
+        e1 = self.citeste().headers['ETag']
+        self.acum = ACUM + timedelta(seconds=30)
+        self.assertEqual(self.citeste().headers['ETag'], e1, 'doar `acum` s-a schimbat')
+        self.asistent()
+        self.assertNotEqual(self.citeste().headers['ETag'], e1)
+
+    def test_etag_se_schimba_cu_vechimea_registrului_si_cu_prezenta(self):
+        self.pune_ok(item())
+        e1 = self.citeste().headers['ETag']
+        self.acum = ACUM + timedelta(minutes=2)
+        e2 = self.citeste().headers['ETag']
+        self.assertNotEqual(e1, e2, 'vechime_min a crescut')
+        r = self.client.put('/api/asistent/prezenta/ionpc', json={'activ': True, 'idle_s': 5}, headers=self.h(FULL))
+        self.assertEqual(r.status_code, 200)
+        self.assertNotEqual(self.citeste().headers['ETag'], e2)
+
+    def test_if_none_match_potrivit_da_304_fara_corp(self):
+        self.ion('a')
+        etag = self.citeste().headers['ETag']
+        r = self.citeste(**{'If-None-Match': etag})
+        self.assertEqual((r.status_code, r.get_data()), (304, b''))
+        self.assertEqual(r.headers['ETag'], etag)
+        self.assertEqual(r.headers['Cache-Control'], 'private, no-cache')
+        self.assertEqual(self.citeste(**{'If-None-Match': etag.replace('W/', '')}).status_code, 304, 'si fara W/')
+        self.assertEqual(self.citeste(**{'If-None-Match': '"alt", ' + etag}).status_code, 304, 'dintr-o lista')
+
+    def test_if_none_match_vechi_sau_strain_da_200_complet(self):
+        self.ion('a')
+        etag = self.citeste().headers['ETag']
+        self.asistent()
+        for inm in (etag, 'W/"nu-e-asta"', '"x"'):
+            with self.subTest(inm=inm):
+                r = self.citeste(**{'If-None-Match': inm})
+                self.assertEqual((r.status_code, len(r.get_json()['fir'])), (200, 2))
+
+    def test_304_si_pentru_forma_delta(self):
+        self.ion('a')
+        rev = self.vedere()['fir_rev']
+        r = self.citeste({'dupa': rev})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.citeste({'dupa': rev}, **{'If-None-Match': r.headers['ETag']}).status_code, 304)
+        self.ion('b')
+        self.assertEqual(self.citeste({'dupa': rev}, **{'If-None-Match': r.headers['ETag']}).status_code, 200)
+
+    def test_etag_la_fiecare_identitate_si_304_nu_ocoleste_autentificarea(self):
+        self.ion('a')
+        etag = self.citeste().headers['ETag']
+        for token in (DEVICE, FULL):
+            self.assertEqual(self.citeste(token=token, **{'If-None-Match': etag}).status_code, 304)
+        for token in (None, 'gresit'):
+            r = self.citeste(token=token, **{'If-None-Match': etag})
+            self.assertEqual(r.status_code, 401, 'un ETag cunoscut nu inlocuieste tokenul')
+        self.login()
+        self.assertEqual(self.client.get('/api/asistent', headers={'If-None-Match': etag}).status_code, 304)
+
+    def test_capabilitatea_delta_in_get(self):
+        for token in (DEVICE, FULL):
+            self.assertIn('delta', self.vedere(token)['capabilitati'])
+
+    def test_randurile_dinaintea_ferestrei_de_amprenta_primesc_rev_dar_nu_si_amprenta(self):
+        n = asistent.RANDURI_CU_AMPRENTA + 50
+        self.scrie_randuri('fir.jsonl', [{'id': 'm_%06x' % i, 'ts': '2026-11-20T08:00:00Z', 'cine': 'asistent', 'tip': 'info',
+                                          'text': 'vechi %d' % i} for i in range(n)])
+        self.asistent(text='nou')
+        randuri = self.randuri('fir.jsonl')
+        self.assertEqual(len(randuri), n + 1)
+        revuri = [r['rev'] for r in randuri]
+        self.assertEqual(revuri, sorted(set(revuri)), 'toate au rev, crescator in ordinea firului')
+        taiate = n + 1 - asistent.RANDURI_CU_AMPRENTA
+        self.assertEqual([('_h' in r) for r in randuri[:taiate]], [False] * taiate)
+        self.assertTrue(all('_h' in r for r in randuri[taiate:]))
