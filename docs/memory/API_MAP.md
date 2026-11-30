@@ -41,29 +41,29 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 | PUT | `/api/asistent/fir/<id_>/live` | `put_live` | 2136 |
 | PUT | `/api/asistent/prezenta/<masina>` | `put_prezenta` | 2189 |
 | GET | `/api/asistent` | `get_asistent` | 2230 |
-| GET | `/api/asistent/fir/<id_>/detalii` | `get_detalii` | 2298 |
-| GET | `/api/asistent/fir/<id_>/live` | `get_live` | 2323 |
-| GET | `/api/asistent/fir/<id_>/live/flux` | `get_live_flux` | 2352 |
-| GET | `/api/asistent/evenimente` | `get_evenimente` | 2378 |
-| POST | `/api/asistent/actiune` | `post_actiune` | 2404 |
-| POST | `/api/asistent/fir` | `post_fir` | 2631 |
-| POST | `/api/asistent/fir/<id_>/carduri/<card_id>` | `post_card` | 2659 |
-| POST | `/api/asistent/fir/<id_>/oprire` | `post_oprire` | 2720 |
-| POST | `/api/asistent/fir/voce` | `post_voce` | 2774 |
-| POST | `/api/asistent/atasamente` | `post_atasament` | 2822 |
-| GET | `/api/asistent/atasamente/<id_>` | `get_atasament` | 2872 |
-| POST | `/api/asistent/push/token` | `post_token` | 2905 |
-| DELETE | `/api/asistent/push/token` | `sterge_token` | 2941 |
+| GET | `/api/asistent/fir/<id_>/detalii` | `get_detalii` | 2299 |
+| GET | `/api/asistent/fir/<id_>/live` | `get_live` | 2324 |
+| GET | `/api/asistent/fir/<id_>/live/flux` | `get_live_flux` | 2353 |
+| GET | `/api/asistent/evenimente` | `get_evenimente` | 2379 |
+| POST | `/api/asistent/actiune` | `post_actiune` | 2405 |
+| POST | `/api/asistent/fir` | `post_fir` | 2632 |
+| POST | `/api/asistent/fir/<id_>/carduri/<card_id>` | `post_card` | 2660 |
+| POST | `/api/asistent/fir/<id_>/oprire` | `post_oprire` | 2721 |
+| POST | `/api/asistent/fir/voce` | `post_voce` | 2775 |
+| POST | `/api/asistent/atasamente` | `post_atasament` | 2823 |
+| GET | `/api/asistent/atasamente/<id_>` | `get_atasament` | 2873 |
+| POST | `/api/asistent/push/token` | `post_token` | 2906 |
+| DELETE | `/api/asistent/push/token` | `sterge_token` | 2942 |
 
 ## blueprints/calculator.py (5 rute)
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| GET | `/api/asistent/calculator` | `get_calculator` | 490 |
-| GET | `/api/asistent/calculator/cadru` | `get_cadru` | 501 |
-| POST | `/api/asistent/calculator/preluare` | `post_preluare` | 523 |
-| POST | `/api/asistent/calculator/preluare/bilet` | `post_bilet` | 567 |
-| POST | `/api/asistent/calculator/predare` | `post_predare` | 603 |
+| GET | `/api/asistent/calculator` | `get_calculator` | 506 |
+| GET | `/api/asistent/calculator/cadru` | `get_cadru` | 517 |
+| POST | `/api/asistent/calculator/preluare` | `post_preluare` | 539 |
+| POST | `/api/asistent/calculator/preluare/bilet` | `post_bilet` | 585 |
+| POST | `/api/asistent/calculator/predare` | `post_predare` | 623 |
 
 ## blueprints/echipa.py (5 rute)
 

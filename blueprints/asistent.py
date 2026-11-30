@@ -2267,7 +2267,8 @@ def get_asistent():
     corp = {
         'v': 1, 'acum': _z(acum),
         'ref_tipuri': list(TIPURI_REF),
-        'capabilitati': list(CAPABILITATI),
+        # `preluare` (Take over) doar cand serverul il permite (`PIF_CALCULATOR_PRELUARE=1`, calculator.preluare_permisa)
+        'capabilitati': list(CAPABILITATI) + (['preluare'] if _calculator().preluare_permisa() else []),
         'registru': vedere_registru,
         'veghe': veghe,
         'fir': [_mesaj(r, cu_detalii) for r in fereastra],

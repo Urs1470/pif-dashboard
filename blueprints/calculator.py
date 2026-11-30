@@ -82,6 +82,17 @@ TEXT_CARD_INGHETAT = 'My browser, as I left it.'
 
 _RE_ETICHETA_HOST = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 _RE_ORIGINE = re.compile(r'https://([a-z0-9.-]{1,253})(?::([0-9]{1,5}))?')
+
+
+def preluare_permisa():
+    """Take over e pornit pe server doar cu `PIF_CALCULATOR_PRELUARE=1`. Implicit oprit: recenzia din 2026-11-30 a gasit ca un proces cu uid-ul lui Torq
+    isi poate face singur biletul, poate redeschide pipe-ul CDP prin /proc si poate schimba releul; pana cand releul, Brave-ul lui si biletul stau sub
+    alt uid, rutele de preluare raspund 503 `preluare_oprita`, iar `capabilitati` nu spune `preluare` (Torqa nu arata Take over)."""
+    return os.environ.get('PIF_CALCULATOR_PRELUARE') == '1'
+
+
+# gazde pe care Take over nu le deschide niciodata: retele locale si nume fara domeniu (Torq alege originea; recenzia S2)
+_GAZDE_INTERZISE = re.compile(r'(?:localhost|.*\.localhost|.*\.local|.*\.internal|.*\.lan|.*\.home\.arpa)')
 _RE_MOMENT = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
 
 
@@ -478,6 +489,11 @@ def _origine(corp):
     m = _RE_ORIGINE.fullmatch(v.strip().lower().rstrip('/')) if len(v) <= 300 else None
     if m is None or not all(_RE_ETICHETA_HOST.fullmatch(e) for e in m.group(1).split('.')) or (m.group(2) and not 0 < int(m.group(2)) < 65536):
         raise EroareCorp('corpul.origine: https://host sau https://host:port')
+    gazda = m.group(1)
+    etichete = gazda.split('.')
+    if len(etichete) < 2 or etichete[-1].isdigit() or _GAZDE_INTERZISE.fullmatch(gazda):
+        # un IP (ultima eticheta numerica), un nume fara domeniu sau o retea locala: nu e un site pe care Ion sa se logheze
+        raise EroareCorp('corpul.origine: un site public (https://nume.domeniu), nu o adresa locala sau un IP')
     return 'https://' + m.group(1) + (':' + m.group(2) if m.group(2) else '')
 
 
@@ -526,6 +542,8 @@ def get_cadru():
 def post_preluare():
     """„Take over": Ion preia browserul lui Torq. Corp `{origine?}`. 201 `{preluare, bilet, releu, bilet_expira}`. 409 `torq_lucreaza` cat un mesaj al lui Ion
     e `preluat` de sub 15 minute (o tura ruleaza), 409 `deja_activ`, 503 `releu_indisponibil` (unitatea nu porneste; starea se intoarce pe `oprit`)."""
+    if not preluare_permisa():
+        return _eroare(503, 'preluare_oprita', 'Take over e oprit pe server (PIF_CALCULATOR_PRELUARE)')
     cerere, eroare = _corp(CAMPURI_PRELUARE)
     if eroare:
         return eroare
@@ -570,6 +588,8 @@ def post_preluare():
 def post_bilet():
     """Bilet nou pentru reconectare, cat preluarea e `pornire|activ` (201, aceeasi forma ca la `preluare`; biletul nou il inlocuieste pe disc pe cel vechi,
     care nu mai e valabil). 409 `nu_e_preluare` altfel. Fara corp."""
+    if not preluare_permisa():
+        return _eroare(503, 'preluare_oprita', 'Take over e oprit pe server (PIF_CALCULATOR_PRELUARE)')
     try:
         _vedere()
         with _blocat():

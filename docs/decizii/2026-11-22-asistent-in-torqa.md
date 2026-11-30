@@ -631,6 +631,13 @@ un dashboard fără v1.12 le ignoră). Fără schemă, fără migrare.
 `PIF_CALCULATOR_RELEU_VERIFICAT` **nelăsat setat** până după proba releului. Procesul gunicorn are nevoie de `/run/user/<uid>/bus` (utilizatorul trebuie să aibă `loginctl enable-linger` sau o sesiune) și de
 voie de scriere în `CALC_DIR`. Neverificat pe server.
 
+**Take over e oprit implicit (2026-11-30, după recenzia de securitate).** Un proces cu uid-ul lui Torq își poate face singur biletul, poate
+redeschide pipe-ul CDP al Brave-ului prin `/proc` și poate schimba releul, iar poarta conducătorului nu oprește o tură deja pornită sau cozile
+paralele. Până când releul, Brave-ul lui și biletul rulează sub alt uid, `POST …/preluare` și `…/preluare/bilet` răspund 503 `preluare_oprita`,
+iar `capabilitati` nu spune `preluare`, deci Torqa nu arată Take over. Cu `PIF_CALCULATOR_PRELUARE=1` rutele pornesc și `capabilitati` primește
+`preluare`. Citirea (`GET …/calculator`, `…/cadru`) și cardul înghețat merg oricum. Originea primită trebuie să fie un site public: un IP,
+`localhost`, un nume fără domeniu sau o rețea locală (`.local`, `.internal`, `.lan`, `.home.arpa`) dau 400 `corp_invalid`.
+
 ## Ce nu intră
 
 - Web push în browser (desktop): nu; pagina se reîmprospătează la deschidere și la 60 s cât e vizibilă. (Web push-ul vechi, cu `pywebpush`,

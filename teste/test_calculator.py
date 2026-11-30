@@ -42,6 +42,9 @@ class Calculator(Baza):
         self.calc = os.path.join(self.dir_temp(), 'calculator')           # nu exista: modulul il creeaza (700)
         self.patch(calculator, 'CALC_DIR', self.calc)
         os.environ.pop('PIF_CALCULATOR_RELEU_VERIFICAT', None)
+        # Take over e oprit implicit pe server; testele rutelor lui il pornesc, `PreluareOprita` de mai jos il tine oprit
+        os.environ['PIF_CALCULATOR_PRELUARE'] = '1'
+        self.addCleanup(os.environ.pop, 'PIF_CALCULATOR_PRELUARE', None)
         self.apeluri = []
         self.unitate_pica = None
 
@@ -303,7 +306,7 @@ class Preluare(Calculator):
     def test_originea_se_normalizeaza_si_corpul_poate_lipsi(self):
         self.assertEqual(self.preia_ok(origine=' HTTPS://WWW.Emag.RO/ ')['preluare']['origine'], ORIGINE)
         self.preda_ok(motiv='renunt')
-        self.assertEqual(self.preia_ok(origine='https://localhost:8443')['preluare']['origine'], 'https://localhost:8443')
+        self.assertEqual(self.preia_ok(origine='https://shop.example.com:8443')['preluare']['origine'], 'https://shop.example.com:8443')
         self.preda_ok(motiv='renunt')
         r = self.client.post(URL + '/preluare', headers=self.h(DEVICE))
         self.assertEqual(r.status_code, 201)
@@ -869,3 +872,49 @@ class UnitateaSystemd(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PreluareOprita(Calculator):
+    """Fara `PIF_CALCULATOR_PRELUARE=1` (implicit): rutele de preluare dau 503 `preluare_oprita`, nu pornesc unitatea, nu scriu bilet, iar `capabilitati`
+    nu spune `preluare`; citirea calculatorului (cardul, panoul) merge."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ.pop('PIF_CALCULATOR_PRELUARE', None)
+
+    def test_preluarea_si_biletul_sunt_oprite(self):
+        r = self.preia()
+        self.assertEqual(r.status_code, 503, r.get_data(as_text=True))
+        self.assertEqual(r.get_json()['eroare'], 'preluare_oprita')
+        r = self.bilet_nou()
+        self.assertEqual(r.status_code, 503)
+        self.assertEqual(self.apeluri, [], 'unitatea nu porneste')
+        self.assertFalse(os.path.exists(self.cale('bilet.json')), 'niciun bilet scris')
+
+    def test_capabilitati_fara_preluare_si_cu_preluare(self):
+        caps = self.client.get('/api/asistent', headers=self.h(DEVICE)).get_json()['capabilitati']
+        self.assertIn('calculator', caps)
+        self.assertNotIn('preluare', caps)
+        os.environ['PIF_CALCULATOR_PRELUARE'] = '1'
+        caps = self.client.get('/api/asistent', headers=self.h(DEVICE)).get_json()['capabilitati']
+        self.assertIn('preluare', caps)
+
+    def test_citirea_calculatorului_merge(self):
+        r = self.client.get(URL, headers=self.h(DEVICE))
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(r.get_json()['preluare']['stare'], 'oprit')
+
+
+class OriginePublica(Calculator):
+    """Originea pe care o deschide Take over: doar un site public, niciodata un IP, `localhost`, un nume fara domeniu sau o retea locala (recenzia S2)."""
+
+    def test_refuza_adrese_locale_si_ip(self):
+        for rea in ('https://127.0.0.1', 'https://127.0.0.1:8443', 'https://localhost', 'https://localhost:5000', 'https://router',
+                    'https://nas.local', 'https://x.internal', 'https://10.0.0.1', 'https://printer.lan', 'https://a.home.arpa', 'https://foo.localhost'):
+            r = self.preia(origine=rea)
+            self.assertEqual(r.status_code, 400, rea)
+        self.assertEqual(self.apeluri, [])
+
+    def test_primeste_un_site_public(self):
+        self.preia_ok(origine='https://www.emag.ro')
+        self.assertEqual(self.citeste_json('bilet.json')['origine'], 'https://www.emag.ro')
