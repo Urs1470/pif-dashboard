@@ -582,6 +582,55 @@ comute dacă trebuie, să urmărească și să intervină dacă trebuie” (`Kno
 prezența nu cade. Un client fără `resurse` pe un dashboard cu v1.11 merge ca înainte; coada tratează o mașină fără resurse ca „pornită și logată, fără date” (liberă, cu mențiunea în motiv).
 Rollback: `git revert`; `resurse` rămâne în `prezenta.json` (câmp pe care un dashboard fără v1.11 îl ignoră la citire). Fără schemă, fără migrare.
 
+## v1.12 (2026-11-30, aditiv): calculatorul lui Torq și „Take over"
+
+Torq lucrează într-un browser pe laptop-server (kitul `tools/browser-mcp`, Knowledge). Torqa îi arată ultimul cadru („Torq's computer"), iar când Torq cere logarea, Ion apasă
+„Take over", scrie parola în browserul lui Torq direct de pe telefon și apasă „Give back". Contractul dintre piese: `Knowledge` (sesiunea P6 „computer", 2026-11-30); aici e doar partea
+pif-dashboard, în `blueprints/calculator.py` (`asistent.py` doar se leagă de ea). pif-dashboard e poșta și casierul: **imaginea preluării nu trece niciodată pe aici**: telefonul vorbește
+direct cu releul (`releu.py`, WebSocket pe `127.0.0.1:27707`, cale `/releu/calculator`); serverul nu are nicio rută care primește sau ține un cadru (un test pazește asta).
+
+Pe disc, sub `CALC_DIR` = `PIF_CALCULATOR_DIR` (implicit `~/.local/state/asistent/calculator`, drepturi 700): `cadru.jpg` și `browser.json` (le scrie `proxy.py`, aici doar citite),
+`preluare.json` (starea, atomic, 600), `bilet.json` (biletul, atomic, 600), `calculator.lock` (blocare fcntl: 2 workeri × 16 fire). Fără tabelă, fără migrare.
+
+- **`GET /api/asistent/calculator`** → `{browser, preluare, permisiuni}`. `browser`: `{n, url, titlu, la, activ, urma}` sau `null` (fără `browser.json` valid, adică `n` întreg ≥ 0);
+  `activ` = data fișierului `cadru.jpg` e sub 30 s; `urma` cel mult 12 linii `{la, text}`, cele noi la sfârșit; `url` doar `http(s)://` (altfel `null`), textele fără caractere de control
+  și tăiate. `preluare`: `{stare: "oprit"}` sau `{stare: "pornire|activ", id: "p_…", origine, inceput, expira}`; `permisiuni`: `["browser", "files", "shell", "memory"]`.
+  Sesiune sau orice Bearer valid, inclusiv conducătorul. `Cache-Control: private, no-store`.
+- **`GET /api/asistent/calculator/cadru`** → `image/jpeg`, `ETag: "<n>"`, `Cache-Control: private, no-store`, 304 la `If-None-Match`, 404 fără cadru sau cu un fișier care nu începe ca JPEG.
+- **`POST …/calculator/preluare`** `{origine?: "https://host[:port]"}` → 201 `{preluare: {…, stare: "pornire"}, bilet, releu: "/releu/calculator", bilet_expira}`. Biletul: `secrets.token_urlsafe(32)`
+  (43 de caractere), valabil 60 s; pe disc stă **doar sha256-ul** (`bilet.json`: `{sha256, preluare_id, expira, folosit: false}`, 600, scriere atomică, `folosit` îl pune releul).
+  `409 torq_lucreaza` cât un mesaj al lui Ion e `preluat` de sub 15 minute; `409 deja_activ`; `503 releu_indisponibil` dacă `systemctl --user start --no-block browser-preluare.service` pică
+  (starea se întoarce pe `oprit`, biletul se șterge). Preluarea expiră la 15 minute de la început.
+- **`POST …/calculator/preluare/bilet`** (fără corp) → 201, aceeași formă ca la `preluare`, bilet nou cât preluarea e `pornire|activ` (reconectare); biletul nou îl înlocuiește pe cel vechi. 409 `nu_e_preluare` altfel.
+- **`POST …/calculator/predare`** `{motiv: "gata|renunt", origine?}` → 200 `{preluare: {stare: "oprit"}, mesaj}`. Oprește unitatea (`503 releu_indisponibil` dacă nu se poate; preluarea rămâne și cererea se
+  poate repeta), apoi, în aceeași scriere cu starea: la `gata`, un mesaj al lui Ion (`tip: mesaj`, `stare: nou`, `via` din autentificare) cu textul „I logged in on emag.ro. Go on where you stopped.”
+  (fără gazdă când nu se știe originea: „I logged in. Go on where you stopped.”) și `eveniment: {fel: "predare", origine, la, parola_neimpartita}`; Torqa desenează rândul discret din `eveniment`,
+  nu din text. La `renunt`: `mesaj: null`, conducătorul nu e trezit. `parola_neimpartita` e `true` **doar cu `PIF_CALCULATOR_RELEU_VERIFICAT=1`** în mediul serverului (îl pune coordonatorul după ce releul a fost
+  construit și probat; regula 4). Retrimitere: aceeași predare (același motiv) în 10 minute după prima dă 200 cu același răspuns și `repetat: true`, fără mesaj nou; altfel, fără preluare în curs, `409 nu_e_preluare`.
+- **Expirarea**: la prima citire după 15 minute fără predare (`GET calculator`, `fir/noi`, orice rută de preluare) starea devine `oprit`, unitatea se oprește (încercare unică, eșecul se loghează) și
+  apare **o singură dată** un mesaj `intrebare` al lui Torq, „You left my browser without giving it back. Shall I go on?”, cu opțiunile `go_on` („Go on”) și `not_now` („Not now”). Mesajul se scrie înaintea
+  trecerii pe `oprit`, cu un marcaj intern pe preluare: o scriere picată la mijloc nu dublează întrebarea.
+- **`GET /api/asistent/fir/noi`** întoarce `[]` cât preluarea e `pornire|activ`: conducătorul nu primește mesaje cât Ion tastează în browserul lui Torq; mesajele rămân în fir și ajung după predare sau expirare.
+- **Cardul înghețat** (`POST /fir/<id>/stare` cu `gata|eroare`, doar la tranziția reală; o reîncercare nu rescrie): dacă `cadru.jpg` e mai nou decât `preluat_la` al mesajului (momentul în care conducătorul
+  l-a preluat; fără el, `ts`), cadrul se copiază ca atașament (`a_<12 hex>.jpg`, ca la urcare, nu se șterge) și ultimul mesaj al lui Torq din tură (`ts` ≥ preluare, nu cel `lucreaza`) primește
+  `browser: {cadru, url, titlu, urma: [cel mult 6]}`; fără un asemenea mesaj intră un mesaj `info` („My browser, as I left it.”, `raspuns_la` = mesajul lui Ion) care poartă doar `browser`. Cheile `browser` și
+  `eveniment` apar în mesaj doar când există (celelalte mesaje își păstrează forma). `preluat_la` stă pe rândul mesajului lui Ion și nu iese în `GET`.
+- **Acces**: toate rutele cer autentificare (401 altfel). `preluare`, `preluare/bilet` și `predare` refuză tokenul de mașină (`PIF_API_TOKEN`) cu **403** `doar_ion`, ca conducătorul să nu poată porni singur o preluare
+  (regula 2); sesiunea (cu CSRF) și tokenul de dispozitiv trec. Erorile au forma depozitului `{"error": text}` plus `"eroare": <cod stabil>` (`torq_lucreaza`, `deja_activ`, `releu_indisponibil`, `nu_e_preluare`, `doar_ion`,
+  `fara_cadru`, `corp_invalid`, `stocare`); fiecare cerere eșuată lasă un rând în log (metodă, cale, status, cod; niciodată corpul sau biletul).
+- **Unitatea**: `calculator._unitate('start'|'stop')` rulează `systemctl --user <start|stop> --no-block browser-preluare.service`, fără shell, cu plafon de 10 s, cu mediul redus la `PATH`, `XDG_RUNTIME_DIR=/run/user/<uid>` și
+  `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/<uid>/bus` (procesul gunicorn nu are sesiune de login). Testele o înlocuiesc; nicio probă nu cheamă systemctl.
+
+**Compatibilitate.** Pur aditiv: rute noi, `calculator` în `capabilitati` (Torqa arată „Torq's computer" doar dacă îl găsește acolo), `browser`/`eveniment` doar pe mesajele care le au. Un Torqa fără v1.12
+ignoră cheile noi și arată mesajele obișnuite (cardul înghețat fără `browser` e un mesaj `info` cu text; predarea e un mesaj al lui Ion cu text). Singura schimbare de comportament pentru conducător: `fir/noi` e gol cât
+Ion are browserul, și doar atunci.
+**Rollback.** `git revert` al commiturilor v1.12 (sau scos `calculator_bp` din `app.py`). `CALC_DIR` se poate șterge; `preluat_la`, `browser`, `eveniment` și `calculator_preluare` rămân pe rândurile din fir (câmpuri pe care
+un dashboard fără v1.12 le ignoră). Fără schemă, fără migrare.
+
+**Pe server (de pus de coordonator).** `PIF_CALCULATOR_DIR` (dacă nu e implicitul; același director îl scriu `proxy.py` și `releu.py`, același utilizator, deci și `browser-preluare.service` rulează ca utilizatorul serverului);
+`PIF_CALCULATOR_RELEU_VERIFICAT` **nelăsat setat** până după proba releului. Procesul gunicorn are nevoie de `/run/user/<uid>/bus` (utilizatorul trebuie să aibă `loginctl enable-linger` sau o sesiune) și de
+voie de scriere în `CALC_DIR`. Neverificat pe server.
+
 ## Ce nu intră
 
 - Web push în browser (desktop): nu; pagina se reîmprospătează la deschidere și la 60 s cât e vizibilă. (Web push-ul vechi, cu `pywebpush`,
