@@ -431,13 +431,17 @@ def _citeste_cadru_brut():
 
 # --------------------------------------------------------------------------- biletul
 
-def _bilet_nou(preluare_id, acum):
+def _bilet_nou(preluare_id, acum, origine=None):
     """Biletul unic: `secrets.token_urlsafe(32)` (43 de caractere). Pe disc: doar amprenta sha256 (nimeni care citeste fisierul nu poate folosi
-    biletul), cu `folosit: false`; unul nou il inlocuieste pe cel vechi. Intoarce (bilet, expira ISO)."""
+    biletul), cu `folosit: false`; unul nou il inlocuieste pe cel vechi. Cu `origine` (https, deja validata), releul deschide la prima
+    conexiune pagina site-ului pentru care se cere logarea, nu fila ramasa din sesiunea lui Torq. Intoarce (bilet, expira ISO)."""
     bilet = secrets.token_urlsafe(32)
     expira = _z(acum + timedelta(seconds=BILET_S))
-    _scrie_json(F_BILET, {'sha256': hashlib.sha256(bilet.encode('ascii')).hexdigest(), 'preluare_id': preluare_id,
-                          'expira': expira, 'folosit': False})
+    continut = {'sha256': hashlib.sha256(bilet.encode('ascii')).hexdigest(), 'preluare_id': preluare_id,
+                'expira': expira, 'folosit': False}
+    if origine:
+        continut['origine'] = origine
+    _scrie_json(F_BILET, continut)
     return bilet, expira
 
 
@@ -542,7 +546,7 @@ def post_preluare():
             st = _fara_preluare(st['ultima_predare'])
             st.update(stare='pornire', id='p_' + secrets.token_hex(6), origine=origine, inceput=_z(acum),
                       expira=_z(acum + timedelta(seconds=EXPIRA_PRELUARE_S)))
-            bilet, bilet_expira = _bilet_nou(st['id'], acum)
+            bilet, bilet_expira = _bilet_nou(st['id'], acum, origine)
             _scrie_preluare(st)
     except asistent._ERORI_STOCARE:
         return _eroare_stocare()
@@ -572,7 +576,7 @@ def post_bilet():
             st = _incarca()
             if not _activa(st):
                 return _eroare(409, 'nu_e_preluare', 'nu e nicio preluare in curs')
-            bilet, bilet_expira = _bilet_nou(st['id'], _acum())
+            bilet, bilet_expira = _bilet_nou(st['id'], _acum(), st.get('origine'))
     except asistent._ERORI_STOCARE:
         return _eroare_stocare()
     return _raspuns_bilet(st, bilet, bilet_expira, 201)

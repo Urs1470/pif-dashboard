@@ -211,6 +211,14 @@ class Preluare(Calculator):
                 self.assertNotIn(corp['bilet'].encode(), fh.read(), 'biletul nu sta in clar in %s' % nume)
         self.assertEqual(sorted(os.listdir(self.calc)), ['bilet.json', 'calculator.lock', 'preluare.json'], 'niciun .tmp ramas')
 
+    def test_biletul_poarta_originea_logarii_pentru_releu(self):
+        # releul deschide la prima conexiune pagina site-ului cerut (doar https, deja validat), nu fila ramasa din sesiunea lui Torq
+        self.preia_ok(origine='https://www.emag.ro')
+        self.assertEqual(self.citeste_json('bilet.json')['origine'], 'https://www.emag.ro')
+        r = self.bilet_nou()
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertEqual(self.citeste_json('bilet.json')['origine'], 'https://www.emag.ro', 'si biletul de reconectare')
+
     def test_biletul_nu_ajunge_in_log(self):
         with self.assertLogs('pif_dashboard', level='DEBUG') as jurnal:
             calculator.logger.warning('proba')
