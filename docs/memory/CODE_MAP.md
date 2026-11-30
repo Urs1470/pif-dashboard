@@ -46,9 +46,9 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `41:conexiune`, `63:snapshot`, `75:citire`, `91:deschisa`, `96:_intreg`, `100:coloane`, `108:_document`, `113:_din_rand`, `126:_randuri`, `130:amprenta`, `138:max_rev`, `143:numara`, `147:fereastra`, `157:toate`, `162:rand_dupa_id`, `168:exista`, `172:ids`, `176:noi_ion`, `181:preluate_ion`, `186:ale_asistentului`, `191:deschise_ion`, `198:ts_recente`, `208:conversatii_existente`, `219:Tranzactie`, `325:scrie`, `347:export_jsonl`
 
-## blueprints/calculator.py (657 linii)
+## blueprints/calculator.py (661 linii)
 
-`88:EroareUnitate`, `94:_acum`, `98:_z`, `102:_moment`, `112:_eroare`, `121:_doar_ion`, `132:_eroare_stocare`, `139:_cale`, `143:_dir`, `147:_scrie_atomic`, `164:_scrie_json`, `168:_citeste_json`, `189:_sterge`, `198:_blocat`, `223:_unitate`, `247:_opreste_unitatea_fara_zgomot`, `257:_fara_preluare`, `261:_incarca`, `277:_activa`, `281:_expirata`, `285:_vedere_preluare`, `292:_bilet_folosit`, `297:_scrie_preluare`, `301:_intrebarea_expirarii`, `316:_vedere`, `352:preluare_activa`, `364:_text_curat`, `371:_stat_cadru`, `378:_citeste_browser`, `404:cadru_inghetat`, `418:_citeste_cadru_brut`, `434:_bilet_nou`, `444:_raspuns_bilet`, `454:_corp`, `466:_origine`, `480:_host`, `488:get_calculator`, `499:get_cadru`, `522:post_preluare`, `566:post_bilet`, `581:_raspuns_predare`, `590:_mesaj_dupa_id`, `602:post_predare`, `651:_repetare_predare`
+`88:EroareUnitate`, `94:_acum`, `98:_z`, `102:_moment`, `112:_eroare`, `121:_doar_ion`, `132:_eroare_stocare`, `139:_cale`, `143:_dir`, `147:_scrie_atomic`, `164:_scrie_json`, `168:_citeste_json`, `189:_sterge`, `198:_blocat`, `223:_unitate`, `247:_opreste_unitatea_fara_zgomot`, `257:_fara_preluare`, `261:_incarca`, `277:_activa`, `281:_expirata`, `285:_vedere_preluare`, `292:_bilet_folosit`, `297:_scrie_preluare`, `301:_intrebarea_expirarii`, `316:_vedere`, `352:preluare_activa`, `364:_text_curat`, `371:_stat_cadru`, `378:_citeste_browser`, `404:cadru_inghetat`, `418:_citeste_cadru_brut`, `434:_bilet_nou`, `448:_raspuns_bilet`, `458:_corp`, `470:_origine`, `484:_host`, `492:get_calculator`, `503:get_cadru`, `526:post_preluare`, `570:post_bilet`, `585:_raspuns_predare`, `594:_mesaj_dupa_id`, `606:post_predare`, `655:_repetare_predare`
 
 ## blueprints/echipa.py (1231 linii)
 
