@@ -43,6 +43,7 @@ from blueprints.materiale import materiale_bp
 from blueprints.mail_lot import mail_lot_bp
 from blueprints.sistem import sistem_bp
 from blueprints.asistent import asistent_bp, importa_fir_vechi
+from blueprints.calculator import calculator_bp
 from blueprints.torqa_erori import torqa_erori_bp
 from blueprints.torqa_web import torqa_web_bp, SesiuneFaraStatice, CSP_TORQA, PREFIX_URL
 
@@ -59,6 +60,7 @@ app.register_blueprint(materiale_bp)
 app.register_blueprint(mail_lot_bp)
 app.register_blueprint(sistem_bp)
 app.register_blueprint(asistent_bp)
+app.register_blueprint(calculator_bp)
 app.register_blueprint(torqa_erori_bp)
 app.register_blueprint(torqa_web_bp)
 
