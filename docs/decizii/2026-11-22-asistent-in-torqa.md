@@ -635,7 +635,10 @@ voie de scriere în `CALC_DIR`. Neverificat pe server.
 redeschide pipe-ul CDP al Brave-ului prin `/proc` și poate schimba releul, iar poarta conducătorului nu oprește o tură deja pornită sau cozile
 paralele. Până când releul, Brave-ul lui și biletul rulează sub alt uid, `POST …/preluare` și `…/preluare/bilet` răspund 503 `preluare_oprita`,
 iar `capabilitati` nu spune `preluare`, deci Torqa nu arată Take over. Cu `PIF_CALCULATOR_PRELUARE=1` rutele pornesc și `capabilitati` primește
-`preluare`. Citirea (`GET …/calculator`, `…/cadru`) și cardul înghețat merg oricum. Originea primită trebuie să fie un site public: un IP,
+`preluare`. Ion, tot pe 2026-11-30, a ales să nu separe uid-ul: „nu trebuie să super-reglezi browserul sau pe Torq, lasă-l cu drepturi și
+permisiuni depline, voi fi atent în folosirea lui”. Codul rămâne oprit implicit; la publicare variabila se pune în `/etc/pif-dashboard.env`
+după proba releului (Knowledge, `tools/browser-mcp/README.md` § Deploy al releului), iar limita rămasă (un Torq care caută anume să ocolească
+releul) e acceptată de Ion. Citirea (`GET …/calculator`, `…/cadru`) și cardul înghețat merg oricum. Originea primită trebuie să fie un site public: un IP,
 `localhost`, un nume fără domeniu sau o rețea locală (`.local`, `.internal`, `.lan`, `.home.arpa`) dau 400 `corp_invalid`.
 
 ## Ce nu intră
