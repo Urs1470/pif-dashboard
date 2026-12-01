@@ -4542,6 +4542,10 @@ class FisiereV113(Baza):
                   ('fara extensie', 'Montaj', 'Montaj.xlsx'),
                   ('punct la sfarsit', 'Montaj.', 'Montaj.xlsx'),
                   ('mai multe puncte', 'Montaj v1.2.final.xlsx', 'Montaj v1.2.final.xlsx'),
+                  ('versiune fara extensie', 'Plan 1.5', 'Plan 1.5.xlsx'),
+                  ('versiune cu v fara extensie', 'Oferta v1.2', 'Oferta v1.2.xlsx'),
+                  ('sufix necunoscut ramane', 'Raport.final', 'Raport.final.xlsx'),
+                  ('versiune si extensie', 'Plan 1.5.xlsx', 'Plan 1.5.xlsx'),
                   ('diacritice', 'Raport lună ț.xlsx', 'Raport lună ț.xlsx'),
                   ('120 de caractere cu tot cu extensie', lung, 'a' * 115 + '.xlsx'))
         for nume, brut, asteptat in cazuri:

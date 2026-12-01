@@ -226,6 +226,10 @@ TIPURI_OFFICE = {'xl/workbook.xml': TIP_XLSX, 'word/document.xml': TIP_DOCX, 'pp
 TIPURI_CU_DESCARCARE = frozenset((TIP_XLSX, TIP_DOCX, TIP_PPTX))   # `Content-Disposition: attachment` implicit; restul `inline`
 MAX_NUME_ATASAMENT = 120                            # v1.13: caractere, cu tot cu extensie
 EXTENSII_REFUZATE = frozenset(('html', 'htm', 'xhtml', 'shtml', 'svg', 'svgz', 'exe', 'dll', 'msi', 'com', 'scr', 'bat', 'cmd', 'ps1', 'vbs', 'jar', 'apk'))
+# v1.13: extensiile pe care `_nume_final` le inlocuieste cu cea a tipului; orice alt sufix dupa ultimul punct (`Plan 1.5`) ramane in nume
+EXTENSII_DE_INLOCUIT = frozenset(EXTENSII_ATASAMENT.values()) | EXTENSII_REFUZATE | frozenset((
+    'jpeg', 'jpe', 'jfif', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'xls', 'xlsm', 'xlsb', 'xltx', 'ods', 'doc', 'docm', 'dotx', 'odt', 'rtf', 'ppt',
+    'pptm', 'ppsx', 'odp', 'markdown', 'text', 'log', 'tsv', 'json', 'xml', 'zip'))
 SEMNE_MARCAJ = (b'<!doctype html', b'<html', b'<head', b'<body', b'<script', b'<svg')   # un text care incepe asa e HTML/SVG, nu text (415)
 CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere')   # v1.7-v1.13: ce stie serverul; clientul se poarta dupa lista
 RANDURI_VOCE_PE_CERERE = 50                         # v1.8: transcrierea vocala
@@ -1186,11 +1190,11 @@ def _extensie_baza(baza):
 
 
 def _nume_final(baza, ext, id_):
-    """v1.13: numele pastrat al atasamentului: `baza` (de la `_baza_nume`) fara extensia veche (1-5 caractere ASCII alfanumerice), cu extensia
-    tipului din octeti (`Montaj.xlsx`; `poza.png` care e JPEG devine `poza.jpg`), cel mult 120 de caractere cu tot cu extensie. Gol dupa curatare:
-    `<id>.<ext>`."""
+    """v1.13: numele pastrat al atasamentului: `baza` (de la `_baza_nume`) fara extensia veche (doar una cunoscuta, `EXTENSII_DE_INLOCUIT`: in
+    `Plan 1.5` sau `Oferta v1.2` partea de dupa punct e versiune, nu extensie), cu extensia tipului din octeti (`Montaj.xlsx`; `poza.png` care e
+    JPEG devine `poza.jpg`), cel mult 120 de caractere cu tot cu extensie. Gol dupa curatare: `<id>.<ext>`."""
     stem, punct, veche = baza.rpartition('.')
-    if punct and 1 <= len(veche) <= 5 and veche.isascii() and veche.isalnum():
+    if punct and veche.lower() in EXTENSII_DE_INLOCUIT:
         baza = stem
     stem = baza[:MAX_NUME_ATASAMENT - len(ext) - 1].rstrip('. ')
     return '%s.%s' % (stem or id_, ext)
