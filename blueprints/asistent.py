@@ -8,7 +8,7 @@
 #   - asistentul (token de MASINA, sesiune): PUT registru, GET/POST actiuni, POST fir (cine=asistent),
 #     GET fir/noi, POST fir/<id>/stare, PUT fir/<id> (v1.5), PUT fir/<id>/detalii, PUT fir/<id>/live. Tokenul de DISPOZITIV primeste 403 pe ele.
 #   - Torqa (sesiune sau token de dispozitiv): GET /api/asistent, POST actiune, POST fir (mesajul lui
-#     Ion), POST fir/voce (transcrierea vocala, v1.8), push/token, GET fir/<id>/detalii, GET fir/<id>/live si live/flux. Serviciul nativ Android foloseste acelasi
+#     Ion), POST fir/voce (transcrierea vocala, v1.8), POST atasamente + GET atasamente/<id>[/info] (v1.7, v1.13), push/token, GET fir/<id>/detalii, GET fir/<id>/live si live/flux. Serviciul nativ Android foloseste acelasi
 #     token de dispozitiv.
 #
 # Fisiere, nu tabele (tiparul `blueprints/sistem.py`: fiecare rulare trimite starea completa, se reface
@@ -24,7 +24,9 @@
 #   asistent.lock    blocarea (fcntl) a fisierelor de mai jos si de aici (registru, actiuni, push, prezenta, atasamente, live); firul nu o mai
 #                    foloseste (v49): SQLite serializeaza scrierile lui
 #   detalii/<id>.md  detaliile (Markdown) unui mesaj al asistentului, un fisier per mesaj (v1.2), atomic
-#   atasamente/<id>.<ext>  pozele si PDF-urile mesajelor lui Ion (v1.7), atomic; nu se sterg (inca)
+#   atasamente/<id>.<ext>  fisierele atasate mesajelor (v1.7: poze, PDF; v1.13: + GIF, xlsx, docx, pptx, md, csv, txt), atomic; nu se sterg (inca)
+#   atasamente/<id>.json   numele pastrat, tipul, marimea, sha256 si momentul unui atasament (v1.13), atomic, scris INAINTEA fisierului de date;
+#                          lipseste la atasamentele din v1.7 si la cadrele inghetate (v1.12): atunci numele e `<id>.<ext>`
 #   live/<id>.json   textul partial al raspunsului la un mesaj al lui Ion, cat il scrie asistentul (v1.3), atomic;
 #                    efemer: se matura la 15 minute
 #
@@ -92,6 +94,13 @@
 # si ultimul mesaj al lui Torq din tura primeste `browser {cadru, url, titlu, urma}` (cardul inghetat; fara mesaj in tura, un mesaj `info` care il poarta); `browser` si `eveniment`
 # (`{fel: predare, origine, la, parola_neimpartita}` pe mesajul lui Ion de la predare) apar in mesaj doar cand exista (celelalte mesaje isi pastreaza forma). `capabilitati`: `calculator`. Fara schema, fara migrare.
 #
+# v1.13 (fisiere in fir, in ambele sensuri; decizia 2026-11-22-asistent-in-torqa.md, sectiunea v1.13): `POST /api/asistent/atasamente` primeste si GIF, xlsx, docx, pptx
+# (ZIP cu membrii potriviti, fara macro-uri), Markdown, CSV si text UTF-8 (tipul tot dupa octeti; numele conteaza doar la texte; HTML, SVG, executabile, ZIP necunoscut,
+# UTF-8 invalid sau NUL: 415); numele se pastreaza curatat (cel mult 120 de caractere, extensia dupa tip) in `atasamente/<id>.json` {nume, tip, marime, sha256, ts};
+# raspunsul 201 poarta si `nume`, `sha256`. `GET .../atasamente/<id>` da `Content-Disposition` cu numele (`inline` pentru imagini, PDF, texte; `attachment` pentru
+# xlsx/docx/pptx sau cu `?descarca=1`), iar `GET .../atasamente/<id>/info` da {id, nume, tip, marime, sha256}. Mesajul asistentului (`cine: asistent`) primeste
+# `atasamente` (aceleasi reguli ca la Ion); fiecare mesaj poarta `fisiere` [{id, nume, tip, marime}], calculat la citire. `capabilitati`: `fisiere`. Fara schema.
+#
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
 
@@ -99,6 +108,7 @@ import atexit
 import contextlib
 import functools
 import hashlib
+import io
 import json
 import logging
 import math
@@ -111,6 +121,7 @@ import sqlite3
 import threading
 import time
 import urllib.parse
+import zipfile
 from datetime import datetime, timedelta, timezone
 
 try:
@@ -199,9 +210,24 @@ MAX_ATASAMENT = 10 * 1024 * 1024                    # v1.7: octeti pe fisier
 MARGINA_MULTIPART = 64 * 1024                       # antetele si delimitatorii formularului, peste fisier
 ATASAMENTE_PE_ORA = 20
 MAX_ATASAMENTE_MESAJ = 4
-EXTENSII_ATASAMENT = {'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf'}
-TIPURI_DECLARATE = frozenset(EXTENSII_ATASAMENT) | {'image/jpg', 'application/octet-stream', ''}   # ce poate spune clientul
-CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator')   # v1.7-v1.12: ce stie serverul; clientul se poarta dupa lista
+TIP_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+TIP_DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+TIP_PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+TIP_MD, TIP_CSV, TIP_TXT = 'text/markdown; charset=utf-8', 'text/csv; charset=utf-8', 'text/plain; charset=utf-8'
+# v1.7: JPEG, PNG, WebP, PDF. v1.13: + GIF, Excel, Word, PowerPoint, Markdown, CSV, text. Cheia e tipul servit (si pus in `tip`), valoarea extensia de pe disc.
+EXTENSII_ATASAMENT = {'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'application/pdf': 'pdf',
+                      TIP_XLSX: 'xlsx', TIP_DOCX: 'docx', TIP_PPTX: 'pptx', TIP_MD: 'md', TIP_CSV: 'csv', TIP_TXT: 'txt'}
+# Ce poate spune clientul (doar filtru; decide continutul): v1.7 + GIF, cele trei MIME Office, ZIP (generic), `application/vnd.ms-excel` (Windows
+# declara asa un .csv) si textele.
+TIPURI_DECLARATE = frozenset(('image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'application/pdf', 'application/octet-stream', '',
+                              TIP_XLSX, TIP_DOCX, TIP_PPTX, 'application/zip', 'application/x-zip-compressed', 'application/vnd.ms-excel',
+                              'text/plain', 'text/markdown', 'text/x-markdown', 'text/csv'))
+TIPURI_OFFICE = {'xl/workbook.xml': TIP_XLSX, 'word/document.xml': TIP_DOCX, 'ppt/presentation.xml': TIP_PPTX}   # membrul care da tipul unui ZIP Office
+TIPURI_CU_DESCARCARE = frozenset((TIP_XLSX, TIP_DOCX, TIP_PPTX))   # `Content-Disposition: attachment` implicit; restul `inline`
+MAX_NUME_ATASAMENT = 120                            # v1.13: caractere, cu tot cu extensie
+EXTENSII_REFUZATE = frozenset(('html', 'htm', 'xhtml', 'shtml', 'svg', 'svgz', 'exe', 'dll', 'msi', 'com', 'scr', 'bat', 'cmd', 'ps1', 'vbs', 'jar', 'apk'))
+SEMNE_MARCAJ = (b'<!doctype html', b'<html', b'<head', b'<body', b'<script', b'<svg')   # un text care incepe asa e HTML/SVG, nu text (415)
+CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere')   # v1.7-v1.13: ce stie serverul; clientul se poarta dupa lista
 RANDURI_VOCE_PE_CERERE = 50                         # v1.8: transcrierea vocala
 RANDURI_VOCE_PE_ORA = 300
 MAX_TEXT_VOCE = 2000
@@ -227,7 +253,8 @@ _RE_MSG = re.compile(r'm_[0-9a-f]{6,16}')
 _RE_FISIER_DETALII = re.compile(r'(m_[0-9a-f]{6,16})\.md')
 _RE_NUME_LIVE = re.compile(r'm_[0-9a-f]{6,16}\.json(\.[0-9a-f]{6}\.tmp)?')   # ce are voie sa stearga matura din `live/`
 _RE_ATASAMENT = re.compile(r'a_[0-9a-f]{12}')
-_RE_FISIER_ATASAMENT = re.compile(r'a_[0-9a-f]{12}\.(jpg|png|webp|pdf)')
+_RE_FISIER_ATASAMENT = re.compile(r'a_[0-9a-f]{12}\.(%s)' % '|'.join(EXTENSII_ATASAMENT.values()))   # doar fisierele de date: `.json` (sidecar, v1.13) nu se numara
+_RE_SHA256 = re.compile(r'[0-9a-f]{64}')
 _RE_CONVERSATIE = re.compile(r'[A-Za-z0-9_-]{1,80}')
 _RE_CARD_ID = re.compile(r'[A-Za-z0-9_-]{1,40}')
 _RE_ACTIUNE_CARD = re.compile(r'[a-z0-9][a-z0-9_-]{0,39}')
@@ -252,7 +279,7 @@ CAMPURI_PICAT = frozenset(('nume', 'detaliu'))
 CAMPURI_ACTIUNE = frozenset(('item_id', 'actiune', 'zile', 'din'))
 CAMPURI_CONSUMAT = frozenset(('rezultat', 'mesaj'))
 CAMPURI_FIR_ASISTENT = frozenset(('cine', 'tip', 'text', 'titlu', 'item_id', 'task_id', 'link', 'butoane',
-                                  'raspuns_la', 'push', 'optiuni', 'masina', 'ref', 'detalii', 'sugestii', 'pasi', 'durata_s', 'carduri'))
+                                  'raspuns_la', 'push', 'optiuni', 'masina', 'ref', 'detalii', 'sugestii', 'pasi', 'durata_s', 'carduri', 'atasamente'))
 CAMPURI_FIR_ION = frozenset(('cine', 'text', 'sursa', 'raspuns_la', 'ref', 'tinta', 'alegere', 'atasamente'))
 CAMPURI_PAS = frozenset(('unealta', 'eticheta'))
 CAMPURI_CARD = frozenset(('id', 'titlu', 'text', 'propunere'))
@@ -955,6 +982,8 @@ def _mesaj(r, cu_detalii):
             'durata_s': r.get('durata_s') if isinstance(r.get('durata_s'), int) and not isinstance(r.get('durata_s'), bool) else None,
             'oprire_ceruta': r.get('oprire_ceruta') if isinstance(r.get('oprire_ceruta'), str) else None,
             'atasamente': r.get('atasamente') if isinstance(r.get('atasamente'), list) else [],
+            # v1.13: calculat la citire (din `<id>.json` de langa fisier), nu stocat; doar id-urile care au fisier pe disc, in ordinea din `atasamente`
+            'fisiere': _fisiere(r['atasamente']) if isinstance(r.get('atasamente'), list) else [],
             'conversatie': r.get('conversatie') if isinstance(r.get('conversatie'), str) else None,
             'n': r.get('n') if isinstance(r.get('n'), int) and not isinstance(r.get('n'), bool) else None,
             'masina': r.get('masina'),
@@ -1082,17 +1111,132 @@ def _gaseste_atasament(id_):
     return None
 
 
-def _tip_dupa_octeti(octeti):
-    """Tipul fisierului dupa primii octeti (nu dupa ce spune clientul), sau None."""
+def _tip_office(octeti):
+    """Tipul unui ZIP Office (xlsx, docx, pptx) dupa membrii lui, sau None. ZIP-ul trebuie sa se deschida cu `zipfile` si sa aiba
+    `[Content_Types].xml` si membrul principal al tipului (`xl/workbook.xml`, `word/document.xml`, `ppt/presentation.xml`). Cu macro-uri
+    (`*/vbaProject.bin` sau un tip de continut `macroEnabled`: .xlsm, .docm, .pptm) nu e tip permis. Nu se extrage nimic din arhiva: se citesc doar
+    lista membrilor si `[Content_Types].xml` (cel mult 1 MB)."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(octeti)) as z:
+            membri = set(z.namelist())
+            if '[Content_Types].xml' not in membri:
+                return None
+            tip = next((t for m, t in TIPURI_OFFICE.items() if m in membri), None)
+            if tip is None or {'xl/vbaProject.bin', 'word/vbaProject.bin', 'ppt/vbaProject.bin'} & membri:
+                return None
+            with z.open('[Content_Types].xml') as fh:
+                if b'macroEnabled' in fh.read(1024 * 1024 + 1):
+                    return None
+            return tip
+    except Exception:                                  # ZIP stricat, trunchiat, cu compresie necunoscuta: nu e un tip permis, nu o eroare a serverului
+        return None
+
+
+def _tip_text(octeti, extensie):
+    """Markdown, CSV sau text simplu: UTF-8 valid (BOM permis), fara NUL. Numele (`extensie`, fara punct, minuscule) conteaza doar aici:
+    `md`/`markdown`, `csv`, orice altceva = text. HTML si SVG (dupa nume sau dupa inceputul continutului) si executabilele din `EXTENSII_REFUZATE`
+    nu sunt text: 415, ca sa nu intre nimic care s-ar putea servi ca pagina."""
+    if b'\x00' in octeti:
+        return None
+    try:
+        octeti.decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+    inceput = octeti[:512].lstrip(b'\xef\xbb\xbf \t\r\n').lower()
+    if inceput.startswith(SEMNE_MARCAJ) or (inceput.startswith(b'<?xml') and b'<svg' in inceput) or extensie in EXTENSII_REFUZATE:
+        return None
+    if extensie in ('md', 'markdown'):
+        return TIP_MD
+    return TIP_CSV if extensie == 'csv' else TIP_TXT
+
+
+def _tip_dupa_octeti(octeti, extensie=''):
+    """Tipul fisierului dupa octeti (nu dupa ce spune clientul), sau None. Imaginile si PDF-ul dupa semnatura, Office dupa membrii ZIP-ului,
+    textele dupa UTF-8 valid fara NUL; `extensie` (a numelui trimis) conteaza doar la texte."""
     if octeti.startswith(b'\xff\xd8\xff'):
         return 'image/jpeg'
     if octeti.startswith(b'\x89PNG\r\n\x1a\n'):
         return 'image/png'
     if octeti[:4] == b'RIFF' and octeti[8:12] == b'WEBP':
         return 'image/webp'
+    if octeti[:6] in (b'GIF87a', b'GIF89a'):
+        return 'image/gif'
     if octeti.startswith(b'%PDF-'):
         return 'application/pdf'
-    return None
+    if octeti.startswith(b'PK\x03\x04'):
+        return _tip_office(octeti)
+    return _tip_text(octeti, extensie)
+
+
+_NUME_INTERZISE = frozenset('/\\:*?"<>|')
+
+
+def _baza_nume(brut):
+    """v1.13: numele dat de client, curatat: doar numele de baza (fara cale), fara caractere de control sau de directie (cele din `_LINK_INTERZISE`) si fara
+    `/ \\ : * ? " < > |`, fara spatii (si puncte) la capete. Poate pastra extensia veche; `_nume_final` o inlocuieste. Gol cand nu ramane nimic."""
+    if not isinstance(brut, str):
+        return ''
+    brut = brut.replace('\\', '/').rsplit('/', 1)[-1]
+    return ''.join(c for c in brut if c not in _LINK_INTERZISE and c not in _NUME_INTERZISE).strip().rstrip('. ')
+
+
+def _extensie_baza(baza):
+    """Extensia (fara punct, minuscule) a unui nume curatat, sau `''` fara punct."""
+    return baza.rpartition('.')[2].lower() if '.' in baza else ''
+
+
+def _nume_final(baza, ext, id_):
+    """v1.13: numele pastrat al atasamentului: `baza` (de la `_baza_nume`) fara extensia veche (1-5 caractere ASCII alfanumerice), cu extensia
+    tipului din octeti (`Montaj.xlsx`; `poza.png` care e JPEG devine `poza.jpg`), cel mult 120 de caractere cu tot cu extensie. Gol dupa curatare:
+    `<id>.<ext>`."""
+    stem, punct, veche = baza.rpartition('.')
+    if punct and 1 <= len(veche) <= 5 and veche.isascii() and veche.isalnum():
+        baza = stem
+    stem = baza[:MAX_NUME_ATASAMENT - len(ext) - 1].rstrip('. ')
+    return '%s.%s' % (stem or id_, ext)
+
+
+def _sha256_fisier(cale):
+    h = hashlib.sha256()
+    with open(cale, 'rb') as fh:
+        for bucata in iter(lambda: fh.read(1024 * 1024), b''):
+            h.update(bucata)
+    return h.hexdigest()
+
+
+def _info_dupa_cale(id_, cale, tip, cu_sha):
+    """{id, nume, tip, marime, sha256} al unui atasament gasit (v1.13), sau None daca fisierul a disparut. `nume` si `sha256` vin din `<id>.json`
+    (scris la urcare); `marime` si `tip` din fisierul de date (el se serveste). Un atasament vechi (v1.7) sau cu `.json` ilizibil are `nume` =
+    `<id>.<ext>`, iar `sha256` se calculeaza din fisier (doar cu `cu_sha`; altfel `None`). OSError la calculul sha256 se ridica."""
+    ext = EXTENSII_ATASAMENT[tip]
+    try:
+        marime = os.path.getsize(cale)
+    except OSError:
+        return None
+    meta = {}
+    try:
+        with open(_cale(os.path.join(D_ATASAMENTE, id_ + '.json')), 'rb') as fh:
+            citit = json.loads(fh.read(65536).decode('utf-8'))
+        if isinstance(citit, dict):
+            meta = citit
+    except (OSError, ValueError, RecursionError):      # lipsa (atasament vechi), ilizibil sau JSON stricat: ca fara `.json`
+        pass
+    nume = _nume_final(_baza_nume(meta.get('nume')), ext, id_)
+    sha = meta.get('sha256')
+    if not (isinstance(sha, str) and _RE_SHA256.fullmatch(sha)):
+        sha = _sha256_fisier(cale) if cu_sha else None
+    return {'id': id_, 'nume': nume, 'tip': tip, 'marime': marime, 'sha256': sha}
+
+
+def _fisiere(ids):
+    """v1.13: `fisiere` al unui mesaj: {id, nume, tip, marime} pentru fiecare id din `atasamente` care are fisier pe disc, in aceeasi ordine."""
+    iesire = []
+    for id_ in ids:
+        gasit = _gaseste_atasament(id_)
+        info = _info_dupa_cale(id_, gasit[0], gasit[1], False) if gasit is not None else None
+        if info is not None:
+            iesire.append({k: info[k] for k in ('id', 'nume', 'tip', 'marime')})
+    return iesire
 
 
 def _momente_atasamente(acum):
@@ -2570,6 +2714,7 @@ def _fir_asistent(corp):
             carduri = _carduri(corp, 'corpul')
         masina = _enum(corp, 'masina', 'corpul', IDS_MASINI) if corp.get('masina') is not None else None
         ref = _ref(corp['ref'], 'corpul.ref') if corp.get('ref') is not None else None
+        atasamente = _atasamente(corp, 'corpul') if corp.get('atasamente') is not None else []     # v1.13: aceleasi reguli si erori ca la mesajul lui Ion
         detalii = _detalii_text(corp, 'corpul') if corp.get('detalii') is not None else None
         prioritate = None
         if corp.get('push') is not None:
@@ -2588,6 +2733,8 @@ def _fir_asistent(corp):
                     'pasi': pasi, 'durata_s': durata_s}
             if carduri:
                 rand['carduri'] = carduri
+            if atasamente:                                         # ca `carduri`: mesajele fara atasamente isi pastreaza randul de pe disc
+                rand['atasamente'] = atasamente
             fir.adauga(rand)
             if detalii is not None:
                 # Fisierul se scrie cat tranzactia tine blocarea de scriere, inainte de COMMIT; daca scrierea fisierului sau COMMIT-ul pica,
@@ -2823,13 +2970,16 @@ def post_voce():
 @asistent_bp.route('/api/asistent/atasamente', methods=['POST'])
 @login_required
 def post_atasament():
-    """v1.7: urca o poza sau un PDF pe care Ion il ataseaza unui mesaj. Sesiune sau orice Bearer valid. Multipart, campul `fisier`;
-    numele fisierului nu se foloseste si nu se pastreaza. Tipul se hotaraste dupa primii octeti (JPEG, PNG, WebP, PDF), nu dupa ce zice
-    clientul: un tip declarat in afara listei (sau `application/octet-stream`/gol, care se accepta) si octeti necunoscuti dau 415.
-    Pana la 10 MB (413; plafonul de 32 KB al corpurilor JSON nu se aplica aici), 20 de incarcari pe ora (429 cu Retry-After; se numara
-    fisierele scrise, nu cererile respinse). 400: lipseste campul sau fisierul e gol. Se scrie atomic ca `atasamente/a_<12 hex>.<ext>`
-    (600), numaratoarea si scrierea sub blocarea asistentului. Fiecare cerere face un fisier nou: o retrimitere dubleaza (clientul
-    retine id-ul din raspuns). Raspuns 201: {id, tip, marime}."""
+    """v1.7, extins in v1.13: urca un fisier pe care Ion (sau asistentul) il ataseaza unui mesaj. Sesiune sau orice Bearer valid. Multipart, campul `fisier`
+    si, optional, `nume` (altfel numele fisierului din multipart). Tipul se hotaraste dupa octeti: JPEG, PNG, WebP, GIF, PDF, xlsx, docx, pptx (ZIP cu
+    membrii potriviti, fara macro-uri), iar textele (Markdown, CSV, text) doar cu UTF-8 valid fara NUL, dupa nume `.md`/`.csv`, altfel text; tipul
+    declarat de client e doar filtru (`TIPURI_DECLARATE`). Octeti necunoscuti, SVG/HTML/executabile, ZIP care nu e Office, UTF-8 invalid sau NUL: 415.
+    Numele se pastreaza curatat (`_baza_nume`, `_nume_final`: fara cale, fara `/ \\ : * ? " < > |`, cel mult 120 de caractere, extensia dupa tip) in
+    `atasamente/<id>.json` {nume, tip, marime, sha256, ts}, scris INAINTEA fisierului de date (un cititor care gaseste fisierul gaseste si numele).
+    Pana la 10 MB (413; plafonul de 32 KB al corpurilor JSON nu se aplica aici), 20 de incarcari pe ora (429 cu Retry-After; se numara fisierele de date
+    scrise, nu `.json`-urile si nu cererile respinse). 400: lipseste campul sau fisierul e gol. Fisierul se scrie atomic ca `atasamente/a_<12 hex>.<ext>`
+    (600), numaratoarea si scrierea sub blocarea asistentului; daca scrierea fisierului pica, `.json`-ul se scoate. Fiecare cerere face un fisier nou: o
+    retrimitere dubleaza (clientul retine id-ul din raspuns). Raspuns 201: {id, tip, marime, nume, sha256}."""
     mare = 'fisier prea mare (maxim %d MB)' % (MAX_ATASAMENT // 1024 // 1024)
     limita = MAX_ATASAMENT + MARGINA_MULTIPART
     if request.content_length is not None and request.content_length > limita:
@@ -2837,21 +2987,25 @@ def post_atasament():
     request.max_content_length = limita                        # si fara Content-Length (chunked): werkzeug se opreste la limita
     try:
         f = request.files.get('fisier')
+        nume_cerut = request.form.get('nume')
     except RequestEntityTooLarge:
         return _eroare(413, mare)
     if f is None:
         return _eroare(400, 'corpul: lipseste fisierul (camp multipart `fisier`)')
     declarat = (f.mimetype or '').lower()
     if declarat not in TIPURI_DECLARATE:
-        return _eroare(415, 'tip nepermis (permise: %s)' % ', '.join(EXTENSII_ATASAMENT))
+        return _eroare(415, 'tip nepermis (permise: %s)' % ', '.join(EXTENSII_ATASAMENT.values()))
     octeti = f.stream.read(MAX_ATASAMENT + 1)
     if len(octeti) > MAX_ATASAMENT:
         return _eroare(413, mare)
     if not octeti:
         return _eroare(400, 'fisierul e gol')
-    tip = _tip_dupa_octeti(octeti)
+    baza = _baza_nume(nume_cerut if isinstance(nume_cerut, str) and nume_cerut.strip() else f.filename)
+    tip = _tip_dupa_octeti(octeti, _extensie_baza(baza))
     if tip is None:
-        return _eroare(415, 'continutul nu e JPEG, PNG, WebP sau PDF')
+        return _eroare(415, 'continutul nu e JPEG, PNG, WebP, GIF, PDF, xlsx, docx, pptx, Markdown, CSV sau text UTF-8')
+    ext = EXTENSII_ATASAMENT[tip]
+    sha = hashlib.sha256(octeti).hexdigest()
     acum = _acum()
     try:
         with _blocat():
@@ -2863,27 +3017,59 @@ def post_atasament():
                 id_ = 'a_' + secrets.token_hex(6)
                 if _gaseste_atasament(id_) is None:
                     break
-            _scrie_atomic(os.path.join(D_ATASAMENTE, '%s.%s' % (id_, EXTENSII_ATASAMENT[tip])), octeti, acum)
+            nume = _nume_final(baza, ext, id_)
+            meta = os.path.join(D_ATASAMENTE, id_ + '.json')
+            _scrie_atomic(meta, _json_bytes({'nume': nume, 'tip': tip, 'marime': len(octeti), 'sha256': sha, 'ts': _z(acum)}), acum)
+            try:
+                _scrie_atomic(os.path.join(D_ATASAMENTE, '%s.%s' % (id_, ext)), octeti, acum)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.remove(_cale(meta))
+                raise
     except OSError:
         logger.exception('Asistent: scrierea atasamentului a esuat pe disc')
         return _eroare(500, 'Eroare pe disc la salvarea atasamentului.')
-    return jsonify({'id': id_, 'tip': tip, 'marime': len(octeti)}), 201
+    return jsonify({'id': id_, 'tip': tip, 'marime': len(octeti), 'nume': nume, 'sha256': sha}), 201
 
 
 @asistent_bp.route('/api/asistent/atasamente/<id_>', methods=['GET'])
 @login_required
 def get_atasament(id_):
     """v1.7: fisierul unui atasament, cu tipul stabilit la urcare (din octeti). Sesiune sau orice Bearer valid (dispozitiv, masina).
-    `Cache-Control: private, max-age=86400`, `nosniff`, `inline`; suporta If-None-Match si Range. 404 id care nu e `a_<12 hex>` sau
-    necunoscut (nicio cale din id nu ajunge pe disc inainte de potrivirea stricta)."""
+    `Cache-Control: private, max-age=86400`, `nosniff`; suporta If-None-Match si Range. 404 id care nu e `a_<12 hex>` sau necunoscut (nicio cale din id
+    nu ajunge pe disc inainte de potrivirea stricta). v1.13: `Content-Disposition` cu numele pastrat, `inline; filename*=UTF-8''<nume>` pentru imagini, PDF si
+    texte, `attachment; ...` pentru xlsx/docx/pptx; `?descarca=1` forteaza `attachment` pentru orice tip. Octetii sunt cei urcati, nemodificati."""
+    gasit = _gaseste_atasament(id_)
+    info = _info_dupa_cale(id_, gasit[0], gasit[1], False) if gasit is not None else None
+    if info is None:
+        return _eroare(404, 'atasament necunoscut')
+    cale, tip = gasit
+    raspuns = send_file(cale, mimetype=tip.split(';')[0], conditional=True, etag=True, max_age=86400)
+    raspuns.headers['Content-Type'] = tip                     # textele: werkzeug adauga singur `; charset=utf-8`, deci tipul se pune explicit, exact cum e in `tip`
+    raspuns.headers['Cache-Control'] = 'private, max-age=86400'
+    raspuns.headers['X-Content-Type-Options'] = 'nosniff'
+    mod = 'attachment' if request.args.get('descarca') == '1' or tip in TIPURI_CU_DESCARCARE else 'inline'
+    raspuns.headers['Content-Disposition'] = "%s; filename*=UTF-8''%s" % (mod, urllib.parse.quote(info['nume'], safe=''))
+    return raspuns
+
+
+@asistent_bp.route('/api/asistent/atasamente/<id_>/info', methods=['GET'])
+@login_required
+def get_atasament_info(id_):
+    """v1.13: {id, nume, tip, marime, sha256} al unui atasament, fara fisier. Sesiune sau orice Bearer valid; 404 ca la GET. `sha256` vine din `<id>.json`;
+    la un atasament vechi (fara `.json`) se calculeaza din fisier, la cerere."""
     gasit = _gaseste_atasament(id_)
     if gasit is None:
         return _eroare(404, 'atasament necunoscut')
-    cale, tip = gasit
-    raspuns = send_file(cale, mimetype=tip, conditional=True, etag=True, max_age=86400)
-    raspuns.headers['Cache-Control'] = 'private, max-age=86400'
-    raspuns.headers['X-Content-Type-Options'] = 'nosniff'
-    raspuns.headers['Content-Disposition'] = 'inline'
+    try:
+        info = _info_dupa_cale(id_, gasit[0], gasit[1], True)
+    except OSError:
+        logger.exception('Asistent: citirea atasamentului a esuat pe disc')
+        return _eroare(500, 'Eroare pe disc la citirea atasamentului.')
+    if info is None:
+        return _eroare(404, 'atasament necunoscut')
+    raspuns = jsonify(info)
+    raspuns.headers['Cache-Control'] = 'private, no-cache'
     return raspuns
 
 

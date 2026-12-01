@@ -5,7 +5,7 @@ laptop-server), un fir de chat cu asistentul (mesajele lui Ion devin taskuri în
 vin înapoi în fir) și notificări push native prin FCM. pif-dashboard e doar **depozitul și poșta**: stochează
 registrul, acțiunile, firul și tokenurile și trimite push-ul. Nu rulează LLM și nu creează taskuri.
 Codul: `blueprints/asistent.py` (rutele), `blueprints/fcm.py` (transportul FCM, doar bibliotecă standard). v1.1 (aditiv: `ref`, `tinta`,
-`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”. v1.7 (aditiv: `pasi` și `durata_s` pe răspuns, butonul Stop, poze și PDF atașate la mesaj, `capabilitati` în `GET`): secțiunea „v1.7”. v1.8 (aditiv: conversația vocală cu Torq intră în același fir, `POST /api/asistent/fir/voce`, `sursa: voce`): secțiunea „v1.8”. v1.9 (aditiv, cu o schimbare de sens la `push`: `rev`, `?dupa=` și `ETag` pe `GET /api/asistent`, fluxul `GET /api/asistent/evenimente`, push-ul trimis din fundal): secțiunea „v1.9”. v1.10 (aditiv: `carduri` pe mesajul `brief`, `POST /api/asistent/fir/<id>/carduri/<card_id>` cu „da” / „nu”, `card` pe răspunsul lui Ion): secțiunea „v1.10”. v1.11 (aditiv: `resurse` în prezența mașinilor, cât de ocupat e fiecare PC, pentru plasarea lucrărilor cozii): secțiunea „v1.11”.
+`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”. v1.7 (aditiv: `pasi` și `durata_s` pe răspuns, butonul Stop, poze și PDF atașate la mesaj, `capabilitati` în `GET`): secțiunea „v1.7”. v1.8 (aditiv: conversația vocală cu Torq intră în același fir, `POST /api/asistent/fir/voce`, `sursa: voce`): secțiunea „v1.8”. v1.9 (aditiv, cu o schimbare de sens la `push`: `rev`, `?dupa=` și `ETag` pe `GET /api/asistent`, fluxul `GET /api/asistent/evenimente`, push-ul trimis din fundal): secțiunea „v1.9”. v1.10 (aditiv: `carduri` pe mesajul `brief`, `POST /api/asistent/fir/<id>/carduri/<card_id>` cu „da” / „nu”, `card` pe răspunsul lui Ion): secțiunea „v1.10”. v1.11 (aditiv: `resurse` în prezența mașinilor, cât de ocupat e fiecare PC, pentru plasarea lucrărilor cozii): secțiunea „v1.11”. v1.13 (aditiv: fișiere în fir în ambele sensuri, adică atașamentele cresc la GIF, xlsx, docx, pptx, md, csv, txt, își păstrează numele, se pot pune și pe mesajul asistentului, iar mesajele primesc `fisiere`): secțiunea „v1.13”.
 
 Trei părți vorbesc prin pif-dashboard (fișiere ca `blueprints/sistem.py`, fără tabele, fără migrare):
 - **asistentul** de pe laptop-server (`tools/asistent/atentie.py` în Knowledge), cu tokenul de MAȘINĂ;
@@ -25,7 +25,8 @@ pif-dashboard rulează pe același laptop-server ca asistentul (gunicorn, 127.0.
 | `push-rezultate.json` | rezultatul ultimelor trimiteri FCM (trimise, erori), drepturi 600 (v1.9) | atomic, ultimele 20 |
 | `prezenta.json` | ultima raportare a fiecărei mașini (v1.1) | atomic |
 | `detalii/<id>.md` | detaliile (Markdown) unui mesaj al asistentului, un fișier per mesaj (v1.2) | atomic, drepturi 600; cade cu mesajul |
-| `atasamente/<id>.<ext>` | pozele și PDF-urile atașate mesajelor lui Ion, un fișier per atașament (v1.7) | atomic, drepturi 600; **nu se șterg** (vezi v1.7, „Retenție”) |
+| `atasamente/<id>.<ext>` | fișierele atașate mesajelor (v1.7: poze, PDF; v1.13: + GIF, xlsx, docx, pptx, md, csv, txt), un fișier per atașament | atomic, drepturi 600; **nu se șterg** (vezi v1.7, „Retenție”) |
+| `atasamente/<id>.json` | numele păstrat, tipul, mărimea, sha256 și momentul unui atașament (v1.13); lipsește la cele din v1.7 și la cadrele înghețate | atomic, drepturi 600, scris înaintea fișierului de date |
 | `asistent.lock` | doar blocarea (fcntl): doi workeri nu rescriu deodată | — |
 
 Ca la `/api/sistem`: fișierele nu intră în backup, nu au schemă; registrul se reface la fiecare rulare a
@@ -122,6 +123,7 @@ sunt obligatorii; `termen`, `prima_data`, `amanat_pana`, `link` pot lipsi sau fi
 autentificării (sesiune cu PIN, token de dispozitiv, token de mașină); `null` la mesajele asistentului. Clientul nu-l poate trimite (400).
 `actualizat` (aditiv, v1.5): momentul ultimei editări (`PUT /api/asistent/fir/<id>`), `null` cât mesajul n-a fost editat.
 `pasi` (listă, `[]`), `durata_s` (întreg sau `null`), `oprire_ceruta` (ISO sau `null`) și `atasamente` (listă de id-uri, `[]`) (aditiv, v1.7): vezi secțiunea „v1.7”.
+`fisiere` (listă de `{id, nume, tip, marime}`, `[]`) (aditiv, v1.13): vezi secțiunea „v1.13”.
 
 ## Push FCM (în backend)
 
@@ -362,7 +364,7 @@ Trei rute noi, două câmpuri pe mesajul asistentului, unul pe mesajul lui Ion; 
 - `PUT /api/asistent/fir/<id>/live` răspunde `{seq, oprire_ceruta}`: asistentul află de Stop din PUT-ul live pe care îl face oricum și
   cheamă `GET …/oprire` doar când n-a pus nimic live de câteva secunde (o unealtă lungă), ca să nu treacă de limita de 60 de cereri pe minut.
 
-**3. Atașamente.**
+**3. Atașamente.** *(v1.13 extinde tipurile și păstrează numele; ce nu schimbă secțiunea „v1.13” rămâne valabil.)*
 - `POST /api/asistent/atasamente`: sesiune (cu CSRF) sau orice Bearer valid; `multipart/form-data`, câmpul `fisier`. Numele fișierului trimis de client nu se folosește și nu se păstrează.
   Tipul se hotărăște **după primii octeți**: JPEG (`FF D8 FF`), PNG (semnătura de 8 octeți), WebP (`RIFF….WEBP`), PDF (`%PDF-` la început). Tipul declarat de client se verifică doar ca filtru:
   în afara `image/jpeg|jpg|png|webp`, `application/pdf`, `application/octet-stream` sau gol → **415**; unul permis dar diferit de octeți se acceptă, iar fișierul rămâne cu tipul din octeți (deci și
@@ -379,7 +381,7 @@ Trei rute noi, două câmpuri pe mesajul asistentului, unul pe mesajul lui Ion; 
 - Mesajul lui Ion (`POST /api/asistent/fir`, `CAMPURI_FIR_ION`) primește `atasamente`: listă de **1–4** id-uri unice, fiecare cu fișier pe disc; un id necunoscut, în alt format, duplicat, lista goală sau
   peste 4 → **400** cu calea (`corpul.atasamente[1]: atasament necunoscut`), fără nicio scriere în fir. Mesajul rămâne cu `text` obligatoriu (clientul trimite, de pildă, „Ce scrie aici?”). Se stochează pe
   rândul din fir și se întoarce în `GET /api/asistent` și în `fir/noi` ca `atasamente` (`[]` când lipsesc), deci asistentul își ia fișierele cu `GET .../atasamente/<id>` și tokenul de mașină.
-  Mesajul asistentului nu primește `atasamente` (camp necunoscut, 400).
+  Mesajul asistentului nu primește `atasamente` (camp necunoscut, 400). *(Din v1.13 îl primește; vezi „v1.13”.)*
 
 **4. Capabilități.** `GET /api/asistent` primește `capabilitati: ["ref-task", "pasi", "oprire", "atasamente"]` (și păstrează `ref_tipuri`). Clientul arată Stop, poze și pași doar când cheia lor e în listă;
 un dashboard fără v1.7 nu are cheia, iar clientul cade pe comportamentul de dinainte.
@@ -640,6 +642,66 @@ permisiuni depline, voi fi atent în folosirea lui”. Codul rămâne oprit impl
 după proba releului (Knowledge, `tools/browser-mcp/README.md` § Deploy al releului), iar limita rămasă (un Torq care caută anume să ocolească
 releul) e acceptată de Ion. Torqa nu mai citește `parola_neimpartita` și nu mai arată „Password not shared with Torq”, deci `PIF_CALCULATOR_RELEU_VERIFICAT` nu se pune. Citirea (`GET …/calculator`, `…/cadru`) și cardul înghețat merg oricum. Originea primită trebuie să fie un site public: un IP,
 `localhost`, un nume fără domeniu sau o rețea locală (`.local`, `.internal`, `.lan`, `.home.arpa`) dau 400 `corp_invalid`.
+
+## v1.13 (2026-12-01, aditiv): fișiere în fir, în ambele sensuri
+
+Ion vrea ca asistentul să-i trimită în fir Excel, Word, PowerPoint, Markdown, PDF, CSV, text și imagini, iar el să atașeze aceleași tipuri. Pornește de la v1.7 („3. Atașamente”), care rămâne
+valabil în tot ce nu schimbă textul de mai jos. Contractul scris înaintea codului (2026-12-01) are șase secțiuni; aici sunt cele ale serverului (1–4), iar 5 (Torqa) și 6 (conducătorul,
+unealta `ataseaza`) stau în repo-urile lor. Fără schemă și fără migrare: atașamentele stau deja pe rândul din fir, iar `fisiere` se calculează la citire din `<id>.json`.
+
+**1. Tipurile (`POST /api/asistent/atasamente`).** Tipul se hotărăște tot după octeți; numele contează doar la textele simple.
+
+| tip | MIME servit (și pus în `tip`) | ext | cum se recunoaște |
+|---|---|---|---|
+| JPEG / PNG / WebP / PDF | ca în v1.7 | jpg / png / webp / pdf | ca în v1.7 |
+| GIF | `image/gif` | gif | `GIF87a` sau `GIF89a` |
+| Excel | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` | xlsx | ZIP (`PK\x03\x04`) care se deschide cu `zipfile`, cu `[Content_Types].xml` și `xl/workbook.xml` |
+| Word | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` | docx | ZIP cu `[Content_Types].xml` și `word/document.xml` |
+| PowerPoint | `application/vnd.openxmlformats-officedocument.presentationml.presentation` | pptx | ZIP cu `[Content_Types].xml` și `ppt/presentation.xml` |
+| Markdown | `text/markdown; charset=utf-8` | md | nume `.md` / `.markdown` și UTF-8 valid (BOM permis), fără NUL |
+| CSV | `text/csv; charset=utf-8` | csv | nume `.csv` și UTF-8 valid fără NUL |
+| text | `text/plain; charset=utf-8` | txt | orice alt nume (sau fără nume) și UTF-8 valid fără NUL |
+
+- **415** pentru: un ZIP care nu e niciunul din cele trei (inclusiv fără `[Content_Types].xml` sau care nu se deschide), `.xlsm` / `.docm` / `.pptm` (un membru `*/vbaProject.bin` sau un tip de conținut `macroEnabled` în
+  `[Content_Types].xml`), formatele vechi (`.xls`, `.doc`, `.ppt`, OLE; au NUL), executabile (au NUL), UTF-8 invalid, NUL în text, HTML și SVG. Nu se extrage nimic din arhivă: se citesc lista membrilor și
+  `[Content_Types].xml` (cel mult 1 MB).
+- Filtrul pe tipul declarat de client se lărgește: în plus față de v1.7, `image/gif`, cele trei MIME Office, `application/zip`, `application/x-zip-compressed`, `application/vnd.ms-excel` (Windows declară așa un `.csv`),
+  `text/plain`, `text/markdown`, `text/x-markdown`, `text/csv`. Orice alt tip declarat (`text/html`, `image/svg+xml`, `application/json`, …) rămâne 415, chiar cu octeți buni. Decizia rămâne la octeți.
+- Mărimea (10 MB), limita de 20 de încărcări pe oră, 413 / 400 / 429 / 500 rămân ca în v1.7. Numărătoarea pe oră numără doar fișierele de date (`_RE_FISIER_ATASAMENT`), nu `.json`-urile.
+- **Numele se păstrează.** Câmpul de formular opțional `nume` sau, fără el (sau gol), numele fișierului din multipart. Se curăță: doar numele de bază (fără cale, cu `/` și `\`), fără caractere de control sau de direcție
+  (aceleași ca la `link`) și fără `/ \ : * ? " < > |`, fără spații și puncte la capete; extensia veche (1–5 caractere ASCII alfanumerice) se înlocuiește cu cea a tipului din octeți (`Montaj.xlsx`; un `poza.png`
+  care e JPEG devine `poza.jpg`); cel mult **120 de caractere cu tot cu extensie**. Gol după curățare: `<id>.<ext>`.
+- Lângă fișier se scrie atomic `atasamente/<id>.json` = `{"nume", "tip", "marime", "sha256", "ts"}` (600), **înaintea** fișierului de date (un cititor care găsește fișierul găsește și numele); dacă scrierea
+  fișierului pică, `.json`-ul se scoate și cererea dă 500. Un `.json` fără fișier de date nu e un atașament (404, nu intră în `atasamente`). Un atașament vechi fără `.json` (v1.7, cadrele înghețate din v1.12) are
+  `nume = "<id>.<ext>"`, iar `sha256` se calculează din fișier la cerere (`/info`).
+- **201** `{"id", "tip", "marime", "nume", "sha256"}` (aditiv față de v1.7). Retrimiterea tot dublează.
+
+**2. Descărcarea (`GET /api/asistent/atasamente/<id>`).** Ca în v1.7, plus `Content-Disposition: inline; filename*=UTF-8''<nume url-encodat>` pentru imagini, PDF și texte și `attachment; filename*=…` pentru
+xlsx / docx / pptx; `?descarca=1` forțează `attachment` pentru orice tip (orice altă valoare a parametrului: ca fără el). Octeții serviți sunt exact cei urcați (sha256 identic), textele nu se re-codează;
+`ETag`, `If-None-Match` (304) și `Range` merg ca la v1.7. `GET /api/asistent/atasamente/<id>/info` (sesiune sau orice Bearer) → 200 `{"id", "nume", "tip", "marime", "sha256"}`; 404 ca la GET.
+
+**3. Mesajele.**
+- **Mesajul asistentului primește `atasamente`:** `POST /api/asistent/fir` cu `cine: asistent` (token de mașină) acceptă 1–4 id-uri unice cu fișier pe disc, aceleași reguli și aceleași erori 400 cu calea
+  (`corpul.atasamente[1]: atasament necunoscut`) ca la mesajul lui Ion, la orice `tip` de mesaj; fără nicio scriere în fir la eroare. Se stochează doar când există (ca `carduri`), deci mesajele fără atașamente își
+  păstrează rândul. Mesajul lui Ion: neschimbat (primește și tipurile noi). Sesiunea și tokenul de dispozitiv rămân fără voie să scrie ca asistent (403).
+- **`fisiere`** pe fiecare mesaj din `GET /api/asistent`, `fir/noi`, `?dupa=` și fluxul SSE (toate trec prin `_mesaj`): `[{"id", "nume", "tip", "marime"}]`, câte unul pentru fiecare id din `atasamente` care are fișier
+  pe disc, în aceeași ordine (`[]` când nu are; un id fără fișier se sare). `atasamente` (lista de id-uri) rămâne neschimbată, pentru clienții vechi. Costul: o căutare de fișier și o citire de `.json` per atașament.
+- `capabilitati` primește `"fisiere"` (după `calculator`, înaintea lui `preluare` când e permis). Clientul arată fișierele altele decât pozele și PDF-urile și le oferă la atașare, iar conducătorul trimite `atasamente`
+  pe mesajul asistentului, doar când cheia e în listă.
+
+**4. Compatibilitate și rollback.** Aditiv, fără schemă nouă. Un Torqa vechi ignoră `fisiere` și vede pe mesajul asistentului doar ce știa (`atasamente`, dacă le randa). Un Torqa v1.13 pe un dashboard fără v1.13 nu
+găsește `fisiere` în `capabilitati` și rămâne la poze și PDF. Rollback: `git revert`; `.json`-urile și fișierele noi (`.xlsx`, `.md`, …) rămân pe disc fără efect (un dashboard vechi nu le servește: `_gaseste_atasament` nu
+cunoaște extensiile noi), iar un mesaj cu `atasamente` pe rândul asistentului nu se validează la citire.
+
+**Alegeri unde contractul tace sau se bate cap în cap** (verificate cu teste în `teste/test_asistent.py`, clasa `FisiereV113`):
+- `tip` (în 201, `fisiere`, `/info`, `<id>.json`) e exact tipul servit, deci la texte poartă `; charset=utf-8` (`text/markdown; charset=utf-8`); clientul care vrea tipul curat îl taie la `;`.
+- „SVG, HTML, executabile → 415” stă lângă „orice alt nume → text”: un text care începe ca HTML sau SVG (`<!doctype html`, `<html`, `<head`, `<body`, `<script`, `<svg`, `<?xml` cu `<svg`) sau al cărui nume are o
+  extensie din lista refuzată (`html`, `htm`, `xhtml`, `shtml`, `svg`, `svgz`, `exe`, `dll`, `msi`, `com`, `scr`, `bat`, `cmd`, `ps1`, `vbs`, `jar`, `apk`) dă 415, deși ar fi UTF-8 valid. Alte scripturi (`.sh`, `.js`, `.py`)
+  intră ca text simplu și se servesc `text/plain`, cu `nosniff`.
+- Antetul `Content-Disposition` nu are rezerva `filename="<nume ASCII>"` (contractul o lasă opțională): toate browserele și clientul Android citesc `filename*`.
+- Cadrul înghețat din v1.12 (`_ataseaza_cadru_inghetat`) se scrie ca până acum, `a_<id>.jpg` fără `.json`; se găsește, se servește cu numele `<id>.jpg` și intră în numărătoarea pe oră ca până acum.
+
+Rollback: `git revert` al commitului v1.13. Fără schemă, fără migrare.
 
 ## Ce nu intră
 

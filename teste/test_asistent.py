@@ -67,6 +67,7 @@ Directorul datelor e unul temporar: un test nu scrie niciodata in `uploads/` din
 reteaua: `fcm.trimite_date` sau `fcm._http_post` sunt inlocuite.
 """
 
+import hashlib
 import io
 import json
 import os
@@ -80,6 +81,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
@@ -376,7 +378,7 @@ class Vedere(Baza):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
                              'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'],
-                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator'],
+                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere'],
                              'fir_rev': 0, 'fir_delta': False,
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
                              'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False, 'ultimele': [], 'erori': []},
@@ -425,7 +427,7 @@ class Vedere(Baza):
         self.assertEqual(set(fir[0]), {'id', 'ts', 'cine', 'tip', 'titlu', 'text', 'sursa', 'item_id', 'task_id',
                                         'link', 'butoane', 'raspuns_la', 'stare', 'stare_detaliu', 'via',
                                         'ref', 'tinta', 'alegere', 'optiuni', 'masina', 'raspuns', 'carduri', 'card', 'are_detalii', 'sugestii', 'actualizat',
-                                    'pasi', 'durata_s', 'oprire_ceruta', 'atasamente', 'conversatie', 'n', 'rev'})
+                                    'pasi', 'durata_s', 'oprire_ceruta', 'atasamente', 'fisiere', 'conversatie', 'n', 'rev'})
         self.assertEqual(fir[0]['butoane'], [])
 
     def test_sesiunea_si_tokenul_de_masina_citesc_la_fel(self):
@@ -647,7 +649,7 @@ class Fir(Baza):
                              'butoane': [], 'raspuns_la': None, 'stare': 'nou', 'stare_detaliu': None,
                              'via': 'dispozitiv', 'ref': None, 'tinta': 'auto', 'alegere': None, 'optiuni': [],
                              'masina': None, 'raspuns': None, 'carduri': [], 'card': None, 'are_detalii': False, 'sugestii': [],
-                             'actualizat': None, 'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': [],
+                             'actualizat': None, 'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': [], 'fisiere': [],
                              'conversatie': None, 'n': None, 'rev': REV0 + 1})
 
     def test_sursa_implicita_scris_si_cine_ion_acceptat(self):
@@ -4043,6 +4045,10 @@ class AtasamenteV17(Baza):
         return os.path.join(self.dir, 'atasamente')
 
     def pe_disc(self):
+        """Fisierele de DATE din `atasamente/` (fara sidecar-ul `<id>.json` din v1.13; acela are testele lui in `FisiereV113`)."""
+        return [n for n in self.tot_pe_disc() if not n.endswith('.json')]
+
+    def tot_pe_disc(self):
         return sorted(os.listdir(self.dir_at())) if os.path.isdir(self.dir_at()) else []
 
     def urca(self, octeti=JPEG, tip='image/jpeg', nume='poza.jpg', token=DEVICE, camp='fisier', client=None, **extra):
@@ -4068,7 +4074,7 @@ class AtasamenteV17(Baza):
                 r = self.urca(octeti, tip, nume='x.' + ext)
                 self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
                 corp = r.get_json()
-                self.assertEqual(sorted(corp), ['id', 'marime', 'tip'])
+                self.assertEqual(sorted(corp), ['id', 'marime', 'nume', 'sha256', 'tip'])
                 self.assertRegex(corp['id'], r'^a_[0-9a-f]{12}$')
                 self.assertEqual((corp['tip'], corp['marime']), (tip, len(octeti)))
                 cale = os.path.join(self.dir_at(), '%s.%s' % (corp['id'], ext))
@@ -4076,11 +4082,16 @@ class AtasamenteV17(Baza):
                     self.assertEqual(fh.read(), octeti)
                 self.assertEqual(stat.S_IMODE(os.stat(cale).st_mode), 0o600)
         self.assertEqual(len(self.pe_disc()), 4)
-        self.assertEqual([n for n in self.pe_disc() if n.endswith('.tmp')], [], 'scriere atomica: niciun .tmp ramas')
+        self.assertEqual(len(self.tot_pe_disc()), 8, 'cate un `.json` langa fiecare fisier de date')
+        self.assertEqual([n for n in self.tot_pe_disc() if n.endswith('.tmp')], [], 'scriere atomica: niciun .tmp ramas')
 
-    def test_numele_trimis_de_client_nu_se_foloseste(self):
-        id_ = self.urca_ok(nume='../../etc/passwd.jpg')
+    def test_numele_trimis_de_client_nu_da_numele_de_pe_disc(self):
+        # v1.13: numele se pastreaza (curatat) in `<id>.json`, dar pe disc fisierul ramane `<id>.<ext>`: nicio cale din nume nu ajunge pe disc
+        r = self.urca(nume='../../etc/passwd.jpg')
+        self.assertEqual(r.status_code, 201)
+        id_ = r.get_json()['id']
         self.assertEqual(self.pe_disc(), [id_ + '.jpg'])
+        self.assertEqual(r.get_json()['nume'], 'passwd.jpg')
 
     def test_doua_urcari_dau_doua_id_uri(self):
         a, b = self.urca_ok(), self.urca_ok()
@@ -4109,7 +4120,7 @@ class AtasamenteV17(Baza):
                   ('jpeg declarat html', JPEG, 'text/html'), ('jpeg declarat svg', JPEG, 'image/svg+xml'),
                   ('pdf declarat video', PDF, 'video/mp4'), ('riff fara webp', b'RIFF\x24\x00\x00\x00WAVEfmt ' + b'x' * 50, 'image/webp'),
                   ('png trunchiat', b'\x89PNG\r\n', 'image/png'), ('un singur octet', b'\xff', 'image/jpeg'),
-                  ('pdf fara antet', b'x%PDF-1.4', 'application/pdf'), ('gif', b'GIF89a' + b'g' * 50, 'image/gif'))
+                  ('pdf fara antet, cu NUL', b'x%PDF-1.4\x00', 'application/pdf'), ('gif trunchiat, cu NUL', b'GIF89\x00', 'image/gif'))
         for nume, octeti, tip in cazuri:
             with self.subTest(nume):
                 r = self.urca(octeti, tip)
@@ -4175,7 +4186,7 @@ class AtasamenteV17(Baza):
 
     def test_cererile_respinse_nu_consuma_din_limita(self):
         for _ in range(25):
-            self.assertEqual(self.urca(b'nu e poza', 'image/jpeg').status_code, 415)
+            self.assertEqual(self.urca(b'nu e poza\x00', 'image/jpeg').status_code, 415)
         for _ in range(20):
             self.urca_ok()
         self.assertEqual(self.urca().status_code, 429)
@@ -4203,7 +4214,7 @@ class AtasamenteV17(Baza):
                 self.assertEqual(r.content_type, tip)
                 self.assertEqual(r.headers['Cache-Control'], 'private, max-age=86400')
                 self.assertEqual(r.headers['X-Content-Type-Options'], 'nosniff')
-                self.assertEqual(r.headers['Content-Disposition'], 'inline')
+                self.assertEqual(r.headers['Content-Disposition'], "inline; filename*=UTF-8''poza.%s" % ext)
 
     def test_get_cu_orice_fel_de_token(self):
         id_ = self.urca_ok()
@@ -4232,7 +4243,7 @@ class AtasamenteV17(Baza):
     def test_get_necunoscut_sau_cu_id_gresit_da_404(self):
         self.urca_ok()
         os.makedirs(self.dir_at(), exist_ok=True)
-        for nume in ('a_000000000000.gif', 'a_000000000001.txt', 'secret.jpg'):
+        for nume in ('a_000000000000.svg', 'a_000000000001.html', 'a_000000000002.json', 'secret.jpg'):
             with open(os.path.join(self.dir_at(), nume), 'wb') as fh:
                 fh.write(JPEG)
         with open(os.path.join(self.dir, 'fir.jsonl'), 'wb') as fh:
@@ -4305,11 +4316,10 @@ class AtasamenteV17(Baza):
             self.assertEqual(r.status_code, 400)
             self.assertIn('corpul.text', r.get_json()['error'])
 
-    def test_asistentul_nu_trimite_atasamente(self):
+    def test_asistentul_trimite_atasamente_din_v1_13(self):
         id_ = self.urca_ok()
-        r = self.scrie_asistent(atasamente=[id_])
-        self.assertEqual(r.status_code, 400)
-        self.assertIn('camp necunoscut', r.get_json()['error'])
+        self.assertEqual(self.scrie_asistent(atasamente=[id_]).status_code, 201)
+        self.assertEqual(self.vedere()['fir'][0]['atasamente'], [id_])
 
     def test_cu_tokenul_de_masina_fara_cine_merge_la_fel(self):
         id_ = self.urca_ok()
@@ -4317,12 +4327,498 @@ class AtasamenteV17(Baza):
         self.assertEqual(self.noi()[0]['atasamente'], [id_])
 
 
+def _zip(*membri):
+    """Un ZIP in memorie cu membrii dati ((nume, continut), ...), ca cele Office din teste."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        for nume, continut in membri:
+            z.writestr(nume, continut)
+    return buf.getvalue()
+
+
+CT = ('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+CT_MACRO = ('[Content_Types].xml', '<Types><Override PartName="/xl/workbook.xml" ContentType="application/vnd.ms-excel.sheet.macroEnabled.main+xml"/></Types>')
+XLSX = _zip(CT, ('xl/workbook.xml', '<workbook/>'), ('xl/worksheets/sheet1.xml', '<worksheet/>'))
+DOCX = _zip(CT, ('word/document.xml', '<document/>'))
+PPTX = _zip(CT, ('ppt/presentation.xml', '<presentation/>'))
+GIF = b'GIF89a' + b'g' * 50
+MD = '# Titlu\n\n- ăâîșț\n'.encode('utf-8')
+CSV = 'a;b\n1;2\n'.encode('utf-8')
+TXT = 'salut\nlume\n'.encode('utf-8')
+TIP_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+TIP_DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+TIP_PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+# (octeti, nume de fisier, tip declarat de client, tip servit, extensie pe disc, `Content-Disposition` implicit)
+TIPURI_V113 = (
+    (GIF, 'anim.gif', 'image/gif', 'image/gif', 'gif', 'inline'),
+    (XLSX, 'Montaj.xlsx', TIP_XLSX, TIP_XLSX, 'xlsx', 'attachment'),
+    (DOCX, 'Raport.docx', TIP_DOCX, TIP_DOCX, 'docx', 'attachment'),
+    (PPTX, 'Prezentare.pptx', TIP_PPTX, TIP_PPTX, 'pptx', 'attachment'),
+    (MD, 'note.md', 'text/markdown', 'text/markdown; charset=utf-8', 'md', 'inline'),
+    (CSV, 'date.csv', 'text/csv', 'text/csv; charset=utf-8', 'csv', 'inline'),
+    (TXT, 'jurnal.txt', 'text/plain', 'text/plain; charset=utf-8', 'txt', 'inline'),
+)
+
+
+class FisiereV113(Baza):
+    """v1.13: tipurile noi (GIF, xlsx, docx, pptx, Markdown, CSV, text), numele pastrat si sidecar-ul `<id>.json`, descarcarea cu `Content-Disposition`,
+    `GET .../atasamente/<id>/info`, `atasamente` pe mesajul asistentului, `fisiere` pe fiecare mesaj si capabilitatea `fisiere`."""
+
+    def dir_at(self):
+        return os.path.join(self.dir, 'atasamente')
+
+    def tot_pe_disc(self):
+        return sorted(os.listdir(self.dir_at())) if os.path.isdir(self.dir_at()) else []
+
+    def urca(self, octeti, fisier='fisier.bin', declarat='application/octet-stream', token=DEVICE, **camp):
+        """`fisier` = numele din multipart, `declarat` = tipul spus de client, `camp` = restul campurilor de formular (ex. `nume`)."""
+        return self.client.post('/api/asistent/atasamente', headers=self.h(token), content_type='multipart/form-data',
+                                data={'fisier': (io.BytesIO(octeti), fisier, declarat), **camp})
+
+    def urca_ok(self, octeti, fisier='fisier.bin', declarat='application/octet-stream', **camp):
+        r = self.urca(octeti, fisier, declarat, **camp)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        return r.get_json()
+
+    def descarca(self, id_, token=DEVICE, **query):
+        r = self.client.get('/api/asistent/atasamente/%s' % id_, headers=self.h(token), query_string=query or None)
+        r.get_data()
+        r.close()
+        return r
+
+    def info(self, id_, token=DEVICE):
+        return self.client.get('/api/asistent/atasamente/%s/info' % id_, headers=self.h(token))
+
+    def sidecar(self, id_):
+        with open(os.path.join(self.dir_at(), id_ + '.json'), 'rb') as fh:
+            return json.loads(fh.read().decode('utf-8'))
+
+    def scrie_vechi(self, id_='a_0123456789ab', octeti=PDF, ext='pdf'):
+        """Un atasament din v1.7: doar fisierul de date, fara `.json`."""
+        os.makedirs(self.dir_at(), exist_ok=True)
+        with open(os.path.join(self.dir_at(), '%s.%s' % (id_, ext)), 'wb') as fh:
+            fh.write(octeti)
+        return id_
+
+    # ----- tipurile
+
+    def test_fiecare_tip_nou_se_accepta_cu_tipul_si_extensia_lui(self):
+        for octeti, fisier, declarat, servit, ext, _ in TIPURI_V113:
+            with self.subTest(ext=ext):
+                corp = self.urca_ok(octeti, fisier, declarat)
+                self.assertEqual(sorted(corp), ['id', 'marime', 'nume', 'sha256', 'tip'])
+                self.assertEqual((corp['tip'], corp['marime'], corp['nume']), (servit, len(octeti), fisier))
+                self.assertEqual(corp['sha256'], hashlib.sha256(octeti).hexdigest())
+                with open(os.path.join(self.dir_at(), '%s.%s' % (corp['id'], ext)), 'rb') as fh:
+                    self.assertEqual(fh.read(), octeti)
+        self.assertEqual([n for n in self.tot_pe_disc() if n.endswith('.tmp')], [])
+
+    def test_tipul_vine_din_octeti_oricare_ar_fi_tipul_declarat(self):
+        for octeti, fisier, ext in ((XLSX, 'x.xlsx', 'xlsx'), (DOCX, 'x.docx', 'docx'), (PPTX, 'x.pptx', 'pptx')):
+            for declarat in ('application/zip', 'application/x-zip-compressed', 'application/octet-stream', ''):
+                with self.subTest(ext=ext, declarat=declarat):
+                    self.assertEqual(self.urca_ok(octeti, fisier, declarat)['nume'], fisier)
+        # Windows declara un .csv drept `application/vnd.ms-excel`
+        self.assertEqual(self.urca_ok(CSV, 'date.csv', 'application/vnd.ms-excel')['tip'], 'text/csv; charset=utf-8')
+        self.assertEqual(self.urca_ok(MD, 'n.md', 'text/x-markdown')['tip'], 'text/markdown; charset=utf-8')
+        self.assertEqual(self.urca_ok(TXT, 'n.txt', 'text/plain')['tip'], 'text/plain; charset=utf-8')
+
+    def test_tipuri_declarate_in_afara_listei_dau_415_si_pentru_octeti_buni(self):
+        for declarat in ('text/html', 'image/svg+xml', 'application/xhtml+xml', 'application/javascript', 'application/x-msdownload', 'video/mp4',
+                         'application/msword', 'application/vnd.ms-excel.sheet.macroEnabled.12', 'application/json'):
+            with self.subTest(declarat=declarat):
+                self.assertEqual(self.urca(TXT, 'n.txt', declarat).status_code, 415)
+                self.assertEqual(self.urca(XLSX, 'n.xlsx', declarat).status_code, 415)
+        self.assertEqual(self.tot_pe_disc(), [])
+
+    def test_textul_se_alege_dupa_nume_nu_dupa_continut(self):
+        cazuri = (('a.md', 'md'), ('A.MD', 'md'), ('a.markdown', 'md'), ('a.csv', 'csv'), ('A.CSV', 'csv'), ('a.txt', 'txt'), ('a.log', 'txt'),
+                  ('a.json', 'txt'), ('fara-extensie', 'txt'), ('', 'txt'))
+        for fisier, ext in cazuri:
+            with self.subTest(fisier=fisier):
+                self.assertEqual(self.urca_ok(TXT, fisier, 'text/plain')['nume'].rpartition('.')[2], ext)
+
+    def test_bom_utf8_se_accepta_la_texte(self):
+        for fisier, ext in (('n.md', 'md'), ('n.csv', 'csv'), ('n.txt', 'txt')):
+            with self.subTest(ext=ext):
+                corp = self.urca_ok(b'\xef\xbb\xbf' + MD, fisier, 'text/plain')
+                self.assertEqual(self.descarca(corp['id']).get_data(), b'\xef\xbb\xbf' + MD, 'textele nu se re-codeaza')
+
+    def test_zip_care_nu_e_office_sau_are_macro_da_415(self):
+        cazuri = (('zip oarecare', _zip(('a.txt', 'x'))),
+                  ('fara [Content_Types].xml', _zip(('xl/workbook.xml', '<w/>'))),
+                  ('fara membrul principal', _zip(CT, ('xl/styles.xml', '<s/>'))),
+                  ('xlsm (tip de continut cu macro)', _zip(CT_MACRO, ('xl/workbook.xml', '<w/>'))),
+                  ('xlsm (vbaProject.bin)', _zip(CT, ('xl/workbook.xml', '<w/>'), ('xl/vbaProject.bin', b'\x01'))),
+                  ('docm', _zip(CT, ('word/document.xml', '<d/>'), ('word/vbaProject.bin', b'\x01'))),
+                  ('pptm', _zip(CT, ('ppt/presentation.xml', '<p/>'), ('ppt/vbaProject.bin', b'\x01'))),
+                  ('xlsx trunchiat', XLSX[:len(XLSX) // 2]),
+                  ('doar antetul ZIP', b'PK\x03\x04' + b'\x00' * 40),
+                  ('xlsb (fara workbook.xml)', _zip(CT, ('xl/workbook.bin', b'\x01'))))
+        for nume, octeti in cazuri:
+            for declarat in ('application/zip', TIP_XLSX):
+                with self.subTest(nume, declarat=declarat):
+                    r = self.urca(octeti, 'x.xlsx', declarat)
+                    self.assertEqual(r.status_code, 415, r.get_data(as_text=True))
+        self.assertEqual(self.tot_pe_disc(), [], 'respinsul nu lasa nici fisier, nici .json')
+
+    def test_formatele_vechi_si_executabilele_dau_415(self):
+        ole = b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1' + b'\x00' * 100                       # .xls, .doc, .ppt vechi
+        cazuri = (('xls', ole, 'a.xls'), ('doc', ole, 'a.doc'), ('exe', b'MZ\x90\x00\x03' + b'\x00' * 60, 'a.exe'),
+                  ('elf', b'\x7fELF\x02\x01\x01' + b'\x00' * 60, 'a.bin'), ('gzip', b'\x1f\x8b\x08\x00' + b'\x00' * 20, 'a.gz'))
+        for nume, octeti, fisier in cazuri:
+            with self.subTest(nume):
+                self.assertEqual(self.urca(octeti, fisier).status_code, 415)
+        self.assertEqual(self.tot_pe_disc(), [])
+
+    def test_utf8_invalid_sau_nul_dau_415(self):
+        cazuri = (('latin-1', 'tăiere'.encode('iso-8859-2')), ('octet izolat', b'abc\xff'), ('NUL', b'abc\x00def'),
+                  ('UTF-16', 'salut'.encode('utf-16')), ('UTF-16 fara BOM', 'salut'.encode('utf-16-le')), ('doar NUL', b'\x00'))
+        for nume, octeti in cazuri:
+            for fisier in ('a.txt', 'a.md', 'a.csv'):
+                with self.subTest(nume, fisier=fisier):
+                    self.assertEqual(self.urca(octeti, fisier, 'text/plain').status_code, 415)
+        self.assertEqual(self.tot_pe_disc(), [])
+
+    def test_html_svg_si_executabile_nu_intra_nici_ca_text(self):
+        html = b'<!DOCTYPE html><html><body><script>alert(1)</script></body></html>'
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+        cazuri = (('html in .txt', html, 'a.txt'), ('html in .md', b'  \n<html>x</html>', 'a.md'), ('svg in .txt', svg, 'a.txt'),
+                  ('svg cu antet xml', b'<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"/>', 'a.txt'),
+                  ('BOM + html', b'\xef\xbb\xbf<HTML>', 'a.txt'), ('text in .html', TXT, 'pagina.html'), ('text in .HTM', TXT, 'pagina.HTM'),
+                  ('text in .svg', TXT, 'a.svg'), ('text in .exe', TXT, 'a.exe'), ('text in .bat', TXT, 'a.bat'), ('text in .ps1', TXT, 'a.ps1'))
+        for nume, octeti, fisier in cazuri:
+            for declarat in ('text/plain', 'application/octet-stream'):
+                with self.subTest(nume, declarat=declarat):
+                    self.assertEqual(self.urca(octeti, fisier, declarat).status_code, 415)
+        self.assertEqual(self.tot_pe_disc(), [])
+        self.assertEqual(self.urca(b'# Cum se foloseste <html> in md\n', 'a.md', 'text/plain').status_code, 201, 'un marcaj in mijlocul textului nu face HTML din el')
+
+    def test_marimea_si_limita_pe_ora_raman_ca_in_v1_7(self):
+        self.assertEqual(self.urca(b'a' * (10 * 1024 * 1024 + 1), 'mare.txt', 'text/plain').status_code, 413)
+        self.assertEqual(self.urca(b'', 'gol.txt', 'text/plain').status_code, 400)
+        self.assertEqual(self.urca(b'a' * (10 * 1024 * 1024), 'maxim.txt', 'text/plain').status_code, 201)
+        for _ in range(19):
+            self.urca_ok(TXT, 'a.txt', 'text/plain')
+        r = self.urca(TXT, 'a.txt', 'text/plain')
+        self.assertEqual(r.status_code, 429, r.get_data(as_text=True))
+        self.assertIn('Retry-After', r.headers)
+
+    def test_numaratoarea_pe_ora_nu_numara_json_urile(self):
+        for _ in range(7):
+            self.urca_ok(TXT, 'a.txt', 'text/plain')
+        self.assertEqual(len(self.tot_pe_disc()), 14)
+        self.assertEqual(len(asistent._momente_atasamente(self.acum)), 7)
+        # si limita se atinge la 20 de fisiere, nu la 10 (20 de fisiere + 20 de `.json` = 40 de intrari pe disc)
+        for _ in range(13):
+            self.urca_ok(TXT, 'a.txt', 'text/plain')
+        self.assertEqual((len(self.tot_pe_disc()), len(asistent._momente_atasamente(self.acum))), (40, 20))
+        self.assertEqual(self.urca(TXT, 'a.txt', 'text/plain').status_code, 429)
+
+    def test_tokenurile_ca_in_v1_7(self):
+        self.assertEqual(self.urca(TXT, 'a.txt', token=None).status_code, 401)
+        self.assertEqual(self.urca(TXT, 'a.txt', token='gresit').status_code, 401)
+        self.assertEqual(self.tot_pe_disc(), [])
+        for token in (DEVICE, FULL):
+            self.assertEqual(self.urca(XLSX, 'a.xlsx', token=token).status_code, 201)
+        id_ = self.urca_ok(XLSX, 'a.xlsx')['id']
+        for ruta in ('/api/asistent/atasamente/%s', '/api/asistent/atasamente/%s/info'):
+            self.assertEqual(self.client.get(ruta % id_).status_code, 401)
+            self.assertEqual(self.client.get(ruta % id_, headers=self.h('gresit')).status_code, 401)
+
+    # ----- numele
+
+    def test_numele_se_curata(self):
+        lung = 'a' * 200 + '.xlsx'
+        cazuri = (('cale unix', '../../etc/Montaj.xlsx', 'Montaj.xlsx'),
+                  ('cale windows', 'C:\\Users\\ion\\Montaj.xlsx', 'Montaj.xlsx'),
+                  ('cale mixta', 'a/b\\c/Montaj.xlsx', 'Montaj.xlsx'),
+                  ('caractere interzise', 'a:b*c?d"e<f>g|h.xlsx', 'abcdefgh.xlsx'),
+                  ('control si directie', 'a\x01b\x1f\x7fc\u202ed\u200ee\x85f.xlsx', 'abcdef.xlsx'),
+                  ('spatii la capete', '   Montaj lunar  .xlsx  ', 'Montaj lunar.xlsx'),
+                  ('spatii in mijloc raman', 'Montaj  lunar.xlsx', 'Montaj  lunar.xlsx'),
+                  ('extensie cu majuscule', 'Montaj.XLSX', 'Montaj.xlsx'),
+                  ('alta extensie decat tipul', 'Montaj.xls', 'Montaj.xlsx'),
+                  ('fara extensie', 'Montaj', 'Montaj.xlsx'),
+                  ('punct la sfarsit', 'Montaj.', 'Montaj.xlsx'),
+                  ('mai multe puncte', 'Montaj v1.2.final.xlsx', 'Montaj v1.2.final.xlsx'),
+                  ('diacritice', 'Raport lună ț.xlsx', 'Raport lună ț.xlsx'),
+                  ('120 de caractere cu tot cu extensie', lung, 'a' * 115 + '.xlsx'))
+        for nume, brut, asteptat in cazuri:
+            with self.subTest(nume):
+                corp = self.urca_ok(XLSX, 'x.xlsx', TIP_XLSX, nume=brut)
+                self.assertEqual(corp['nume'], asteptat)
+                self.assertEqual(self.sidecar(corp['id'])['nume'], asteptat)
+        self.assertEqual(len(asistent._nume_final('a' * 500, 'xlsx', 'a_000000000000')), 120)
+
+    def test_extensia_se_pune_dupa_tipul_din_octeti(self):
+        self.assertEqual(self.urca_ok(JPEG, 'poza.png', 'image/png')['nume'], 'poza.jpg')
+        self.assertEqual(self.urca_ok(PNG, 'poza.jpeg', 'image/jpeg')['nume'], 'poza.png')
+        self.assertEqual(self.urca_ok(PDF, 'raport.docx', 'application/pdf')['nume'], 'raport.pdf')
+        self.assertEqual(self.urca_ok(XLSX, 'tabel.csv', 'text/csv')['nume'], 'tabel.xlsx')
+
+    def test_gol_dupa_curatare_da_id_punct_extensie(self):
+        for brut in ('...', '///', '???', '.xlsx', '  ', '\x01\x02'):
+            with self.subTest(brut=repr(brut)):
+                corp = self.urca_ok(XLSX, 'x.xlsx', TIP_XLSX, nume=brut) if brut.strip() else self.urca_ok(XLSX, '', TIP_XLSX, nume=brut)
+                self.assertEqual(corp['nume'], corp['id'] + '.xlsx')
+
+    def test_campul_nume_are_intaietate_si_numele_din_multipart_e_rezerva(self):
+        self.assertEqual(self.urca_ok(XLSX, 'blob', TIP_XLSX, nume='Plan.xlsx')['nume'], 'Plan.xlsx')
+        self.assertEqual(self.urca_ok(XLSX, 'Din multipart.xlsx', TIP_XLSX)['nume'], 'Din multipart.xlsx')
+        self.assertEqual(self.urca_ok(XLSX, 'Din multipart.xlsx', TIP_XLSX, nume='')['nume'], 'Din multipart.xlsx', 'nume gol = lipsa')
+        self.assertEqual(self.urca_ok(XLSX, 'Din multipart.xlsx', TIP_XLSX, nume='   ')['nume'], 'Din multipart.xlsx')
+
+    def test_sidecar_cu_numele_tipul_marimea_sha_si_momentul(self):
+        corp = self.urca_ok(XLSX, 'Montaj.xlsx', TIP_XLSX)
+        meta = self.sidecar(corp['id'])
+        self.assertEqual(meta, {'nume': 'Montaj.xlsx', 'tip': TIP_XLSX, 'marime': len(XLSX), 'sha256': hashlib.sha256(XLSX).hexdigest(),
+                                'ts': '2026-11-22T08:00:00Z'})
+        self.assertEqual(sorted(self.tot_pe_disc()), sorted([corp['id'] + '.json', corp['id'] + '.xlsx']))
+        if os.name == 'posix':
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.dir_at(), corp['id'] + '.json')).st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.dir_at(), corp['id'] + '.xlsx')).st_mode), 0o600)
+
+    def test_sidecar_scris_inaintea_fisierului_si_scos_daca_fisierul_pica(self):
+        scrise = []
+        real = asistent._scrie_atomic
+
+        def pica_la_al_doilea(nume, octeti, moment=None):
+            scrise.append(nume)
+            if len(scrise) == 2:
+                raise OSError('disc plin')
+            return real(nume, octeti, moment)
+        with mock.patch.object(asistent, '_scrie_atomic', side_effect=pica_la_al_doilea):
+            self.assertEqual(self.urca(XLSX, 'a.xlsx', TIP_XLSX).status_code, 500)
+        self.assertTrue(scrise[0].endswith('.json') and scrise[1].endswith('.xlsx'), scrise)
+        self.assertEqual(self.tot_pe_disc(), [], 'nici fisier, nici .json ramas')
+
+    def test_sidecar_fara_fisier_de_date_nu_e_un_atasament(self):
+        corp = self.urca_ok(XLSX, 'a.xlsx', TIP_XLSX)
+        os.remove(os.path.join(self.dir_at(), corp['id'] + '.xlsx'))
+        self.assertEqual(self.descarca(corp['id']).status_code, 404)
+        self.assertEqual(self.info(corp['id']).status_code, 404)
+        r = self.scrie_ion('Vezi', atasamente=[corp['id']])
+        self.assertEqual((r.status_code, r.get_json()['error']), (400, 'corpul.atasamente[0]: atasament necunoscut'))
+        self.assertEqual(len(asistent._momente_atasamente(self.acum)), 0)
+
+    # ----- descarcarea
+
+    def test_octetii_sunt_cei_urcati_cu_tipul_si_antetele_fiecarui_tip(self):
+        for octeti, fisier, declarat, servit, ext, mod in TIPURI_V113:
+            with self.subTest(ext=ext):
+                corp = self.urca_ok(octeti, fisier, declarat)
+                r = self.descarca(corp['id'])
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual(r.get_data(), octeti)
+                self.assertEqual(hashlib.sha256(r.get_data()).hexdigest(), corp['sha256'])
+                self.assertEqual(r.content_type, servit)
+                self.assertEqual(r.headers['Content-Disposition'], "%s; filename*=UTF-8''%s" % (mod, fisier))
+                self.assertEqual(r.headers['X-Content-Type-Options'], 'nosniff')
+                self.assertEqual(r.headers['Cache-Control'], 'private, max-age=86400')
+
+    def test_descarca_1_forteaza_attachment_pentru_orice_tip(self):
+        for octeti, fisier, declarat, _, ext, _ in TIPURI_V113 + ((JPEG, 'poza.jpg', 'image/jpeg', 'image/jpeg', 'jpg', 'inline'),
+                                                                   (PDF, 'act.pdf', 'application/pdf', 'application/pdf', 'pdf', 'inline')):
+            with self.subTest(ext=ext):
+                id_ = self.urca_ok(octeti, fisier, declarat)['id']
+                r = self.descarca(id_, descarca='1')
+                self.assertEqual(r.headers['Content-Disposition'], "attachment; filename*=UTF-8''%s" % fisier)
+                self.assertEqual(r.get_data(), octeti)
+        id_ = self.urca_ok(JPEG, 'poza.jpg', 'image/jpeg')['id']
+        for valoare in ('0', '', 'true', 'da'):
+            self.assertTrue(self.descarca(id_, descarca=valoare).headers['Content-Disposition'].startswith('inline;'), valoare)
+
+    def test_numele_cu_diacritice_si_spatii_se_url_codeaza_in_antet(self):
+        id_ = self.urca_ok(XLSX, 'x.xlsx', TIP_XLSX, nume='Raport lună ț (v1).xlsx')['id']
+        antet = self.descarca(id_).headers['Content-Disposition']
+        self.assertEqual(antet, "attachment; filename*=UTF-8''Raport%20lun%C4%83%20%C8%9B%20%28v1%29.xlsx")
+        antet.encode('ascii')
+
+    def test_un_nume_nu_poate_injecta_antete(self):
+        id_ = self.urca_ok(XLSX, 'x.xlsx', TIP_XLSX, nume='a\r\nSet-Cookie: x=1\r\n.xlsx')['id']
+        r = self.descarca(id_)
+        self.assertEqual(r.headers['Content-Disposition'], "attachment; filename*=UTF-8''aSet-Cookie%20x%3D1.xlsx")
+        self.assertNotIn('x=1', ' '.join(r.headers.getlist('Set-Cookie')), 'numele nu a ajuns intr-un antet propriu')
+
+    def test_range_si_conditional_merg_si_pe_tipurile_noi(self):
+        id_ = self.urca_ok(XLSX, 'a.xlsx', TIP_XLSX)['id']
+        r = self.client.get('/api/asistent/atasamente/%s' % id_, headers=dict(self.h(DEVICE), Range='bytes=0-3'))
+        self.assertEqual((r.status_code, r.get_data()), (206, b'PK\x03\x04'))
+        r.close()
+        etag = self.descarca(id_).headers['ETag']
+        r = self.client.get('/api/asistent/atasamente/%s' % id_, headers=dict(self.h(DEVICE), **{'If-None-Match': etag}))
+        self.assertEqual(r.status_code, 304)
+        r.close()
+
+    def test_atasamentul_vechi_fara_json_are_numele_id_punct_extensie(self):
+        id_ = self.scrie_vechi()
+        r = self.descarca(id_)
+        self.assertEqual((r.status_code, r.get_data(), r.content_type), (200, PDF, 'application/pdf'))
+        self.assertEqual(r.headers['Content-Disposition'], "inline; filename*=UTF-8''a_0123456789ab.pdf")
+
+    # ----- /info
+
+    def test_info_da_numele_tipul_marimea_si_sha256(self):
+        corp = self.urca_ok(XLSX, 'Montaj.xlsx', TIP_XLSX)
+        for token in (DEVICE, FULL):
+            r = self.info(corp['id'], token)
+            self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+            self.assertEqual(r.get_json(), {'id': corp['id'], 'nume': 'Montaj.xlsx', 'tip': TIP_XLSX, 'marime': len(XLSX),
+                                            'sha256': hashlib.sha256(XLSX).hexdigest()})
+        self.login()
+        r = self.client.get('/api/asistent/atasamente/%s/info' % corp['id'])
+        self.assertEqual(r.status_code, 200)
+
+    def test_info_la_atasament_vechi_calculeaza_sha256_la_cerere(self):
+        id_ = self.scrie_vechi()
+        r = self.info(id_)
+        self.assertEqual(r.get_json(), {'id': id_, 'nume': id_ + '.pdf', 'tip': 'application/pdf', 'marime': len(PDF),
+                                        'sha256': hashlib.sha256(PDF).hexdigest()})
+        self.assertEqual(self.tot_pe_disc(), [id_ + '.pdf'], 'calculul nu scrie nimic pe disc')
+
+    def test_info_cu_json_stricat_cade_pe_valorile_implicite(self):
+        corp = self.urca_ok(XLSX, 'Montaj.xlsx', TIP_XLSX)
+        cale = os.path.join(self.dir_at(), corp['id'] + '.json')
+        for continut in (b'nu e json', b'[1, 2]', b'\xff\xfe', b'{"nume": 5, "sha256": "x"}', b''):
+            with self.subTest(continut=continut):
+                with open(cale, 'wb') as fh:
+                    fh.write(continut)
+                r = self.info(corp['id'])
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual(r.get_json(), {'id': corp['id'], 'nume': corp['id'] + '.xlsx', 'tip': TIP_XLSX, 'marime': len(XLSX),
+                                                'sha256': hashlib.sha256(XLSX).hexdigest()})
+
+    def test_info_necunoscut_sau_cu_id_gresit_da_404(self):
+        self.urca_ok(XLSX, 'a.xlsx', TIP_XLSX)
+        for id_ in ('a_ffffffffffff', '..', 'a_abc', 'a_ffffffffffff.xlsx', '%2e%2e', 'm_abcdef', 'a_' + 'F' * 12):
+            with self.subTest(id=id_):
+                self.assertEqual(self.info(id_).status_code, 404)
+
+    # ----- mesajele
+
+    def test_mesajul_asistentului_poarta_atasamente(self):
+        a, b = self.urca_ok(XLSX, 'Montaj.xlsx', TIP_XLSX)['id'], self.urca_ok(JPEG, 'poza.jpg', 'image/jpeg')['id']
+        r = self.scrie_asistent(tip='raspuns', text='Ti-am pregatit tabelul.', atasamente=[a, b])
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        m = self.vedere()['fir'][-1]
+        self.assertEqual((m['cine'], m['atasamente']), ('asistent', [a, b]))
+        self.assertEqual(self.randuri('fir.jsonl')[-1]['atasamente'], [a, b])
+
+    def test_mesajul_asistentului_fara_atasamente_isi_pastreaza_randul(self):
+        self.assertEqual(self.scrie_asistent().status_code, 201)
+        self.assertNotIn('atasamente', self.randuri('fir.jsonl')[0])
+        m = self.vedere()['fir'][0]
+        self.assertEqual((m['atasamente'], m['fisiere']), ([], []))
+        self.assertEqual(self.scrie_asistent(atasamente=None).status_code, 201)
+
+    def test_mesajul_asistentului_cu_atasamente_gresite_da_400_cu_calea_si_nu_scrie(self):
+        bun = self.urca_ok(XLSX, 'a.xlsx', TIP_XLSX)['id']
+        ids = [self.urca_ok(TXT, 'a.txt', 'text/plain')['id'] for _ in range(4)]
+        cazuri = (('inexistent', [bun, 'a_ffffffffffff'], 'corpul.atasamente[1]: atasament necunoscut'),
+                  ('format gresit', ['a_xyz'], 'corpul.atasamente[0]'), ('traversal', ['../fir'], 'corpul.atasamente[0]'),
+                  ('numar', [5], 'corpul.atasamente[0]'), ('duplicat', [bun, bun], 'corpul.atasamente[1]: duplicat'),
+                  ('nu e lista', bun, 'corpul.atasamente'), ('lista goala', [], 'corpul.atasamente: minimum 1 atasament'),
+                  ('cinci', [bun] + ids, 'corpul.atasamente'))
+        for nume, valoare, asteptat in cazuri:
+            with self.subTest(nume):
+                r = self.scrie_asistent(atasamente=valoare)
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                self.assertIn(asteptat, r.get_json()['error'])
+        self.assertEqual(self.randuri('fir.jsonl'), [], 'niciun mesaj scris')
+        self.assertEqual(self.scrie_asistent(atasamente=[bun] + ids[:3]).status_code, 201, 'patru la limita')
+
+    def test_mesajul_asistentului_cu_atasamente_cere_tot_tokenul_de_masina(self):
+        id_ = self.urca_ok(XLSX, 'a.xlsx', TIP_XLSX)['id']
+        self.assertEqual(self.scrie_asistent(token=DEVICE, atasamente=[id_]).status_code, 403)
+        self.assertEqual(self.scrie_asistent(token=None, atasamente=[id_]).status_code, 401)
+        self.login()
+        csrf = {'X-CSRF-Token': self.client.get_cookie('csrf_token').value}
+        r = self.client.post('/api/asistent/fir', headers=csrf, json={'cine': 'asistent', 'tip': 'info', 'text': 'x', 'atasamente': [id_]})
+        self.assertEqual(r.status_code, 403, 'sesiunea scrie ca Ion; `cine: asistent` ramane doar al tokenului de masina')
+
+    def test_mesajul_lui_ion_ramane_neschimbat_si_primeste_tipurile_noi(self):
+        a, b = self.urca_ok(DOCX, 'Raport.docx', TIP_DOCX)['id'], self.urca_ok(CSV, 'date.csv', 'text/csv')['id']
+        self.assertEqual(self.scrie_ion('Uita-te la ele', atasamente=[a, b]).status_code, 201)
+        self.assertEqual(self.noi()[0]['atasamente'], [a, b])
+        r = self.scrie_ion('x', atasamente=[a, 'a_ffffffffffff'])
+        self.assertEqual((r.status_code, r.get_json()['error']), (400, 'corpul.atasamente[1]: atasament necunoscut'))
+
+    def test_fisiere_pe_fiecare_mesaj_in_ordinea_din_atasamente(self):
+        a = self.urca_ok(XLSX, 'Montaj.xlsx', TIP_XLSX)
+        b = self.urca_ok(JPEG, 'poza.jpg', 'image/jpeg')
+        c = self.urca_ok(MD, 'note.md', 'text/markdown')
+        self.assertEqual(self.scrie_ion('Fisiere', atasamente=[c['id'], a['id'], b['id']]).status_code, 201)
+        asteptat = [{'id': c['id'], 'nume': 'note.md', 'tip': 'text/markdown; charset=utf-8', 'marime': len(MD)},
+                    {'id': a['id'], 'nume': 'Montaj.xlsx', 'tip': TIP_XLSX, 'marime': len(XLSX)},
+                    {'id': b['id'], 'nume': 'poza.jpg', 'tip': 'image/jpeg', 'marime': len(JPEG)}]
+        m = self.vedere()['fir'][0]
+        self.assertEqual(m['fisiere'], asteptat)
+        self.assertEqual(m['atasamente'], [c['id'], a['id'], b['id']], '`atasamente` ramane lista de id-uri, ca in v1.7')
+        self.assertEqual(self.noi()[0]['fisiere'], asteptat)
+        self.assertEqual(self.vedere(FULL)['fir'][0]['fisiere'], asteptat)
+        # `?dupa=`: acelasi mesaj, aceeasi forma
+        rev = self.vedere()['fir_rev']
+        self.assertEqual(self.scrie_ion('Altul').status_code, 201)
+        r = self.client.get('/api/asistent', headers=self.h(DEVICE), query_string={'dupa': rev})
+        self.assertEqual([x['fisiere'] for x in r.get_json()['fir']], [[]])
+
+    def test_fisiere_la_mesajul_asistentului(self):
+        a = self.urca_ok(PPTX, 'Prezentare.pptx', TIP_PPTX)
+        self.assertEqual(self.scrie_asistent(tip='raspuns', atasamente=[a['id']]).status_code, 201)
+        m = self.vedere()['fir'][0]
+        self.assertEqual(m['fisiere'], [{'id': a['id'], 'nume': 'Prezentare.pptx', 'tip': TIP_PPTX, 'marime': len(PPTX)}])
+
+    def test_fisiere_sare_peste_id_urile_fara_fisier_pe_disc(self):
+        bun = self.urca_ok(XLSX, 'a.xlsx', TIP_XLSX)['id']
+        self.scrie_randuri('fir.jsonl', [{'id': 'm_000001', 'ts': '2026-11-22T08:00:00Z', 'cine': 'ion', 'tip': 'mesaj', 'text': 'x', 'stare': 'nou',
+                                          'atasamente': ['a_ffffffffffff', bun, 'a_000000000000', 5, None, '../fir']}])
+        self.assertEqual([f['id'] for f in self.vedere()['fir'][0]['fisiere']], [bun])
+        self.scrie_randuri('fir.jsonl', [{'id': 'm_000001', 'ts': '2026-11-22T08:00:00Z', 'cine': 'ion', 'tip': 'mesaj', 'text': 'x', 'stare': 'nou',
+                                          'atasamente': 'nu-e-lista'}])
+        m = self.vedere()['fir'][0]
+        self.assertEqual((m['atasamente'], m['fisiere']), ([], []))
+
+    def test_fisiere_la_mesajul_cu_atasament_vechi_fara_json(self):
+        vechi = self.scrie_vechi()
+        nou = self.urca_ok(XLSX, 'Montaj.xlsx', TIP_XLSX)['id']
+        self.scrie_randuri('fir.jsonl', [{'id': 'm_000001', 'ts': '2026-11-22T08:00:00Z', 'cine': 'ion', 'tip': 'mesaj', 'text': 'x', 'stare': 'nou',
+                                          'atasamente': [vechi, nou]}])
+        self.assertEqual(self.vedere()['fir'][0]['fisiere'],
+                         [{'id': vechi, 'nume': vechi + '.pdf', 'tip': 'application/pdf', 'marime': len(PDF)},
+                          {'id': nou, 'nume': 'Montaj.xlsx', 'tip': TIP_XLSX, 'marime': len(XLSX)}])
+
+    def test_fisierele_unui_mesaj_scos_din_fisier_dispar_din_fisiere_dar_nu_strica_get(self):
+        id_ = self.urca_ok(XLSX, 'a.xlsx', TIP_XLSX)['id']
+        self.scrie_ion('x', atasamente=[id_])
+        os.remove(os.path.join(self.dir_at(), id_ + '.xlsx'))
+        m = self.vedere()['fir'][0]
+        self.assertEqual((m['atasamente'], m['fisiere']), ([id_], []))
+
+    def test_cadrul_inghetat_ramane_atasament_fara_json(self):
+        # `_ataseaza_cadru_inghetat` scrie `a_<id>.jpg` direct, ca in v1.12: fisierul se gaseste si se serveste, cu numele implicit
+        id_ = 'a_' + 'c' * 12
+        self.scrie_vechi(id_, JPEG, 'jpg')
+        r = self.descarca(id_)
+        self.assertEqual((r.status_code, r.content_type, r.get_data()), (200, 'image/jpeg', JPEG))
+        self.assertEqual(self.info(id_).get_json()['nume'], id_ + '.jpg')
+
+    # ----- capabilitatea
+
+    def test_capabilitatea_fisiere(self):
+        for token in (DEVICE, FULL):
+            caps = self.vedere(token)['capabilitati']
+            self.assertIn('fisiere', caps)
+            self.assertIn('atasamente', caps)
+        self.assertEqual(asistent.CAPABILITATI[-1], 'fisiere')
+
+
 class CapabilitatiV17(Baza):
 
     def test_get_anunta_capabilitatile_si_pastreaza_ref_tipuri(self):
         for token in (DEVICE, FULL):
             v = self.vedere(token)
-            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator'])
+            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere'])
             self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'])
 
     def test_un_client_vechi_scrie_ca_inainte(self):
@@ -4427,7 +4923,7 @@ class VoceV18(Baza):
                              'text': 'Cat e ora?', 'sursa': 'voce', 'item_id': None, 'task_id': None, 'link': None,
                              'butoane': [], 'raspuns_la': None, 'stare': 'gata', 'stare_detaliu': None, 'via': 'dispozitiv',
                              'ref': None, 'tinta': 'auto', 'alegere': None, 'optiuni': [], 'sugestii': [], 'actualizat': None,
-                             'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': [], 'conversatie': 'ab-12_Z',
+                             'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': [], 'fisiere': [], 'conversatie': 'ab-12_Z',
                              'n': 3, 'masina': None, 'raspuns': None, 'carduri': [], 'card': None, 'are_detalii': False, 'rev': REV0 + 1})
 
     def test_randul_torq_e_raspuns_al_asistentului_cu_sursa_voce(self):
