@@ -10,9 +10,9 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `36:esteCacheVechi`, `40:esteTorqa`, `59:retrage`
 
-## app.py (660 linii)
+## app.py (662 linii)
 
-`100:_retele_de_incredere`, `114:_ip_valid`, `125:_proxy_de_incredere`, `137:_adresa_socket`, `143:_client_ip`, `164:get_or_create_secret_key`, `182:file_hash`, `209:inject_version`, `233:make_session_permanent`, `243:setup_logging`, `287:_identitate_cerere`, `296:_limita_identitate`, `302:check_rate_limit`, `343:check_login_rate_limit`, `354:before_request_func`, `391:_default_csp`, `419:after_request_func`, `443:get_hashed_pin`, `452:_git_commit`, `466:healthz`, `472:login_page`, `482:login`, `496:logout`, `505:index`, `518:service_worker`, `523:add_sw_header`, `544:get_deploy_secret`, `552:webhook_deploy`, `643:page_not_found`, `650:internal_error`
+`102:_retele_de_incredere`, `116:_ip_valid`, `127:_proxy_de_incredere`, `139:_adresa_socket`, `145:_client_ip`, `166:get_or_create_secret_key`, `184:file_hash`, `211:inject_version`, `235:make_session_permanent`, `245:setup_logging`, `289:_identitate_cerere`, `298:_limita_identitate`, `304:check_rate_limit`, `345:check_login_rate_limit`, `356:before_request_func`, `393:_default_csp`, `421:after_request_func`, `445:get_hashed_pin`, `454:_git_commit`, `468:healthz`, `474:login_page`, `484:login`, `498:logout`, `507:index`, `520:service_worker`, `525:add_sw_header`, `546:get_deploy_secret`, `554:webhook_deploy`, `645:page_not_found`, `652:internal_error`
 
 ## database.py (2390 linii)
 
@@ -29,6 +29,10 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 ## labels.py (58 linii)
 
 `46:status_proiect_canonic`, `53:status_task_canonic`
+
+## blueprints/actualizari.py (297 linii)
+
+`59:_acum`, `63:_iso`, `67:_din_iso`, `74:_cale`, `79:_blocat`, `99:_goala`, `103:_citeste`, `124:_scrie`, `146:_inchide`, `153:_expira`, `175:_vedere`, `179:_doar_masina`, `185:_gaseste`, `197:get_actualizari`, `214:post_cerere`, `236:post_preluat`, `265:post_gata`
 
 ## blueprints/admin.py (680 linii)
 

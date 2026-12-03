@@ -41,6 +41,7 @@ from blueprints.outlook import outlook_bp
 from blueprints.echipa import echipa_bp
 from blueprints.materiale import materiale_bp
 from blueprints.mail_lot import mail_lot_bp
+from blueprints.actualizari import actualizari_bp
 from blueprints.sistem import sistem_bp
 from blueprints.asistent import asistent_bp, importa_fir_vechi
 from blueprints.calculator import calculator_bp
@@ -58,6 +59,7 @@ app.register_blueprint(outlook_bp)
 app.register_blueprint(echipa_bp)
 app.register_blueprint(materiale_bp)
 app.register_blueprint(mail_lot_bp)
+app.register_blueprint(actualizari_bp)
 app.register_blueprint(sistem_bp)
 app.register_blueprint(asistent_bp)
 app.register_blueprint(calculator_bp)
