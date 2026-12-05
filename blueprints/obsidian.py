@@ -249,6 +249,7 @@ def _filtru_exclus(vault):
             if forma == r or forma.startswith(r + '/'):
                 return True
         return False
+    exclus.reguli = reguli                  # cheia pentru cache-urile care tin o lista deja filtrata (None = totul exclus)
     return exclus
 
 

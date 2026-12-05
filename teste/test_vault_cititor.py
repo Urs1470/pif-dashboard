@@ -16,6 +16,7 @@ import io
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -419,10 +420,15 @@ class Arbore(CuOglinda):
     def test_etag_tine_cont_si_de_files(self):
         r = self.get('/api/vault/tree', token=FULL)
         etag = r.headers['ETag']
-        scrie(self.vault, 'wiki/job/nou.png', b'\x89PNG\r\n\x1a\n')
-        git(self.vault, 'add', '--', 'wiki/job/nou.png')
-        git(self.vault, 'commit', '-q', '-m', 'png')
-        self.assertEqual(self.get('/api/vault/tree', token=FULL, headers={'If-None-Match': etag}).status_code, 200)
+        commit, note, fisiere = vault._arbore(self.vault)
+        extra = {'path': 'wiki/job/nou.png', 'name': 'nou.png', 'ext': 'png', 'size': 8, 'mtime': 1.0}
+        # acelasi commit, alta lista de fisiere: amprenta trebuie sa se schimbe (altfel clientul ar primi 304 si ar pastra lista veche)
+        with mock.patch.object(vault, '_arbore', return_value=(commit, note, fisiere + [extra])):
+            r2 = self.get('/api/vault/tree', token=FULL, headers={'If-None-Match': etag})
+        self.assertEqual(r2.status_code, 200)
+        self.assertNotEqual(r2.headers['ETag'], etag)
+        self.assertIn('wiki/job/nou.png', {f['path'] for f in r2.get_json()['files']})
+        self.assertEqual(self.get('/api/vault/tree', token=FULL, headers={'If-None-Match': etag}).status_code, 304)
 
     def test_doar_md_urmarite_de_git(self):
         scrie(self.vault, 'wiki/job/neurmarita.md', '# N\n')                       # pe disc, dar nu in git
@@ -544,6 +550,54 @@ class Raw(CuOglinda):
         os.remove(os.path.join(self.vault, 'references', 'data', 'raw-manifest.jsonl'))
         r = self.raw()
         self.assertEqual((r.status_code, r.get_json()['code']), (503, 'manifest_lipsa'))
+
+    def test_manifest_disparut_o_clipa_se_serveste_din_ultimul_bun(self):
+        # `git reset --hard` in fundal poate scoate fisierul pentru cateva milisecunde
+        cale = os.path.join(self.vault, 'references', 'data', 'raw-manifest.jsonl')
+        bun = self.raw(dir='fam').get_json()
+        copie = cale + '.bak'
+        os.rename(cale, copie)
+        self.assertEqual(self.raw(dir='fam').get_json(), bun)
+        vault._manifest_cache['visto'] -= vault.MANIFEST_GRATIE_S + 1
+        r = self.raw(dir='fam')
+        self.assertEqual((r.status_code, r.get_json()['code']), (503, 'manifest_lipsa'), 'dupa gratie: 503')
+        os.rename(copie, cale)
+        self.assertEqual(self.raw(dir='fam').get_json(), bun)
+
+    def test_manifest_ilizibil_o_clipa_se_serveste_din_ultimul_bun(self):
+        cale = os.path.join(self.vault, 'references', 'data', 'raw-manifest.jsonl')
+        bun = self.raw(dir='fam').get_json()
+        scrie(self.vault, 'references/data/raw-manifest.jsonl', MANIFEST + '\n')      # alta marime: se vrea recitit
+        with mock.patch.object(vault, '_citeste_manifest', side_effect=OSError('busy')):
+            self.assertEqual(self.raw(dir='fam').get_json(), bun)
+            vault._manifest_cache['visto'] -= vault.MANIFEST_GRATIE_S + 1
+            self.assertEqual(self.raw(dir='fam').status_code, 503)
+        self.assertEqual(os.path.isfile(cale), True)
+
+    def test_aceeasi_cale_scrisa_diferit_se_listeaza_o_data(self):
+        scrie(self.vault, 'references/data/raw-manifest.jsonl',
+              MANIFEST + json.dumps(rand_manifest('fam//a.pdf', pages=99)) + '\n' + json.dumps(rand_manifest('fam\\b.pdf')) + '\n')
+        j = self.raw(dir='fam').get_json()
+        self.assertEqual(j['count'], 3)
+        self.assertEqual([(f['path'], f['pages']) for f in j['files']], [('raw/fam/a.pdf', 10), ('raw/fam/b.pdf', 20)], 'primul rand ramane')
+        self.assertEqual(self.raw().get_json()['count'], 9)
+
+    def test_lista_filtrata_pentru_dispozitiv_se_tine_in_cache(self):
+        with mock.patch.object(vault, '_exclus_real', wraps=vault._exclus_real) as real:
+            prima = self.raw(token=DEVICE).get_json()
+            apeluri = real.call_count
+            self.assertGreater(apeluri, 5)
+            self.assertEqual(self.raw(token=DEVICE).get_json(), prima)
+            self.assertEqual(real.call_count, apeluri, 'a doua cerere nu mai ruleaza realpath pe fiecare rand')
+            self.assertEqual(self.raw(token=DEVICE, dir='fam').status_code, 200)
+            self.assertEqual(real.call_count, apeluri + 1, 'dir= nu e in cheie: doar verificarea folderului cerut')
+            vault._manifest_cache['verificat'] -= vault.VERIFICARE_DISC_S + 1
+            self.raw(token=DEVICE)
+            self.assertGreater(real.call_count, apeluri, 'dupa reverificarea existentei se filtreaza din nou')
+        # alte reguli de excludere -> alta cheie, deci alt rezultat (nu cel din cache)
+        scrie(self.vault, 'references/vault-exclude.txt', 'raw/clienti/\nraw/fam/\n')
+        j = self.raw(token=DEVICE).get_json()
+        self.assertEqual([f['name'] for f in j['folders']], ['sub'])
 
     def test_trei_mii_de_intrari_pentru_dispozitiv(self):
         linii = [MANIFEST]
@@ -867,9 +921,13 @@ class Pdfjs(CuAplicatia):
         self.assertIn("frame-ancestors 'self' capacitor://localhost https://localhost", csp)
         self.assertIn("script-src 'self' 'wasm-unsafe-eval'", csp)
         self.assertNotIn("'unsafe-inline'", csp)
-        self.assertEqual(r.headers['X-Frame-Options'], 'SAMEORIGIN')
+        self.assertNotIn('X-Frame-Options', r.headers, 'ar bloca iframe-ul cross-origin din Android; frame-ancestors hotaraste')
         self.assertNotIn('Set-Cookie', r.headers)
         self.assertEqual(r.headers['Cache-Control'], 'public, max-age=86400')
+
+    def test_x_frame_options_ramane_pe_celelalte_rute(self):
+        for cale in ('/pdfjs-nu/web/viewer.html', '/api/vault/tree', '/vault-file/nu-exista.pdf', '/login'):
+            self.assertEqual(self.get(cale).headers.get('X-Frame-Options'), 'DENY', cale)
 
     def test_tipurile_modulelor_si_wasm(self):
         for cale, tip in (('build/pdf.mjs', 'text/javascript'), ('build/pdf.worker.mjs', 'text/javascript'),
@@ -923,6 +981,43 @@ class Pdfjs(CuAplicatia):
         csp = self.get('/pdfjs/web/viewer.html').headers['Content-Security-Policy']
         ancestors = re.search(r"frame-ancestors ([^;]+)", csp).group(1).split()
         self.assertEqual(set(ancestors) - {"'self'"}, set(ORIGINI))
+
+    @unittest.skipUnless(shutil.which('node'), 'node lipseste')
+    def test_origine_parinte_executata_pe_valori_acceptate_si_respinse(self):
+        # Ruleaza functia adevarata din torqa-bridge.js, cu un `window` de proba: un grep al listei n-ar prinde ca
+        # `new URL('capacitor://localhost').origin` e "null".
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const [, , fisier, viewer, cazuri] = process.argv;
+const window = { location: { search: '', origin: viewer }, parent: {} };
+const ctx = vm.createContext({ window, URLSearchParams, document: { documentElement: {} } });
+vm.runInContext(fs.readFileSync(fisier, 'utf8'), ctx);
+const out = {};
+for (const [po, bridge] of JSON.parse(cazuri)) {
+  window.location.search = '?bridge=' + bridge + '&po=' + encodeURIComponent(po);
+  out[po + '|' + bridge] = vm.runInContext('origineParinte()', ctx);
+}
+window.location.search = '?bridge=1'; out['fara po'] = vm.runInContext('origineParinte()', ctx);
+window.location.search = '?po=https%3A%2F%2Flocalhost'; out['fara bridge'] = vm.runInContext('origineParinte()', ctx);
+window.location.search = '?bridge=1&po=https%3A%2F%2Flocalhost'; window.parent = window;
+out['fara parinte'] = vm.runInContext('origineParinte()', ctx);
+console.log(JSON.stringify(out));
+"""
+        acceptate = ['https://localhost', 'capacitor://localhost', 'https://pif.iupif.org']
+        respinse = ['https://localhost/', 'https://localhost.evil.com', 'null', '', 'https://evil.com@localhost', 'http://localhost:4200',
+                    'http://localhost', 'https://evil.com', 'HTTPS://localhost', 'https://localhost:443', ' https://localhost',
+                    'https://pif.iupif.org/', 'capacitor://localhost/', 'https://localhost#x']
+        cazuri = [[po, '1'] for po in acceptate + respinse] + [['https://localhost', '0']]
+        r = subprocess.run(['node', '-e', script, 'x', os.path.join(vault.DIR_PDFJS, 'web', 'torqa-bridge.js'),
+                            'https://pif.iupif.org', json.dumps(cazuri)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        for po in acceptate:
+            self.assertEqual(out[po + '|1'], po, po)
+        for po in respinse:
+            self.assertIsNone(out[po + '|1'], po)
+        self.assertIsNone(out['https://localhost|0'])
+        self.assertEqual((out['fara po'], out['fara bridge'], out['fara parinte']), (None, None, None))
 
     def test_puntea_verifica_sursa_si_originea_si_nu_posteaza_cu_stea(self):
         js = self.get('/pdfjs/web/torqa-bridge.js').get_data(as_text=True)

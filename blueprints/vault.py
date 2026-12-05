@@ -439,60 +439,94 @@ def vault_tree():
 MANIFEST_RAW = 'references/data/raw-manifest.jsonl'     # un rand pe fisier din raw/: path (relativ la raw/), size, kind, pages, doc, rev
 VERIFICARE_DISC_S = 60                                 # cat tine lista „exista pe disc" inainte sa fie verificata din nou
 _manifest_lock = threading.Lock()
-_manifest_cache = {'vault': None, 'sig': None, 'randuri': None, 'existente': None, 'verificat': 0.0}
+_manifest_cache = {'vault': None, 'sig': None, 'randuri': None, 'existente': None, 'verificat': 0.0, 'visto': 0.0}
+_filtrat_cache = {'cheie': None, 'lista': None}        # lista filtrata pentru dispozitiv: (vault, sig, verificat, reguli) -> randuri
+MANIFEST_GRATIE_S = 60      # cat se serveste ultimul manifest bun daca fisierul dispare (un `git reset --hard` in fundal il scoate o clipa)
 
 
 def _manifest_raw(vault):
     """Fisierele din `raw/` din manifest, doar extensiile din EXT_PERMISE si doar cele care exista pe disc, ca
-    [{path: 'raw/<cale>', name, ext, size, pages, doc, rev}]. Manifestul se reciteste cand i se schimba (mtime, marime); existenta pe
-    disc se reverifica cel mult o data pe minut (4760 de randuri, ~2900 permise: cateva zeci de ms)."""
+    [{path: 'raw/<cale>', name, ext, size, pages, doc, rev}]; intoarce (sig, existente, verificat). Manifestul se reciteste cand i se
+    schimba (mtime, marime); existenta pe disc se reverifica cel mult o data pe minut (4760 de randuri, ~2900 permise: cateva zeci de ms).
+    Daca manifestul dispare sau nu se poate citi, ultimul bun se serveste `MANIFEST_GRATIE_S` secunde; dupa aceea 503."""
     cale = os.path.join(vault, *MANIFEST_RAW.split('/'))
+    acum = time.monotonic()
     try:
         st = os.stat(cale)
         real = os.path.realpath(cale)
         radacina = os.path.realpath(vault)
         if not real.startswith(radacina + os.sep):
             raise OSError('in afara oglinzii')
+        sig = (st.st_mtime_ns, st.st_size)
     except OSError:
-        raise Refuz(503, 'manifest_lipsa', 'Manifestul raw/ lipseste din oglinda vault-ului') from None
-    sig = (st.st_mtime_ns, st.st_size)
-    acum = time.monotonic()
+        real = sig = None
     with _manifest_lock:
         c = _manifest_cache
-        if c['vault'] != vault or c['sig'] != sig:
-            randuri = []
+        proaspat = c['randuri'] is not None and c['vault'] == vault
+        gratie = proaspat and acum - c['visto'] < MANIFEST_GRATIE_S
+        if sig is None:
+            if not gratie:
+                raise Refuz(503, 'manifest_lipsa', 'Manifestul raw/ lipseste din oglinda vault-ului')
+        elif c['vault'] != vault or c['sig'] != sig:
             try:
-                with open(real, 'r', encoding='utf-8', errors='replace') as fh:
-                    for linie in fh:
-                        try:
-                            r = json.loads(linie)
-                        except ValueError:
-                            continue
-                        p = r.get('path') if isinstance(r, dict) else None
-                        if not isinstance(p, str):
-                            continue
-                        p = p.replace('\\', '/')
-                        parti = [x for x in p.split('/') if x]
-                        ext = _extensie(p)
-                        if (not parti or p.startswith('/') or any(x.startswith('.') for x in parti)
-                                or any(ord(ch) < 32 for ch in p) or ext not in EXT_PERMISE):
-                            continue
-                        pagini = r.get('pages')
-                        marime = r.get('size')
-                        randuri.append({
-                            'path': 'raw/' + '/'.join(parti), 'name': parti[-1], 'ext': ext,
-                            'size': marime if isinstance(marime, int) else None,
-                            'pages': pagini if isinstance(pagini, int) else None,
-                            'doc': r.get('doc') if isinstance(r.get('doc'), str) else None,
-                            'rev': r.get('rev') if isinstance(r.get('rev'), str) else None})
+                randuri = _citeste_manifest(real)
             except OSError:
-                raise Refuz(503, 'manifest_lipsa', 'Manifestul raw/ nu se poate citi') from None
-            c.update({'vault': vault, 'sig': sig, 'randuri': randuri, 'existente': None, 'verificat': 0.0})
+                if not gratie:
+                    raise Refuz(503, 'manifest_lipsa', 'Manifestul raw/ nu se poate citi') from None
+            else:
+                c.update({'vault': vault, 'sig': sig, 'randuri': randuri, 'existente': None, 'verificat': 0.0, 'visto': acum})
+        else:
+            c['visto'] = acum
         if c['existente'] is None or acum - c['verificat'] > VERIFICARE_DISC_S:
             raw = os.path.realpath(os.path.join(vault, 'raw'))
             c['existente'] = [e for e in c['randuri'] if os.path.isfile(os.path.join(raw, *e['path'][4:].split('/')))]
             c['verificat'] = acum
-        return c['sig'], c['existente']
+        return c['sig'], c['existente'], c['verificat']
+
+
+def _citeste_manifest(real):
+    randuri, vazute = [], set()
+    with open(real, 'r', encoding='utf-8', errors='replace') as fh:
+        for linie in fh:
+            try:
+                r = json.loads(linie)
+            except ValueError:
+                continue
+            p = r.get('path') if isinstance(r, dict) else None
+            if not isinstance(p, str):
+                continue
+            p = p.replace('\\', '/')
+            parti = [x for x in p.split('/') if x]
+            ext = _extensie(p)
+            if (not parti or p.startswith('/') or any(x.startswith('.') for x in parti)
+                    or any(ord(ch) < 32 for ch in p) or ext not in EXT_PERMISE):
+                continue
+            norm = 'raw/' + '/'.join(parti)
+            if norm in vazute:                      # `fam//a.pdf` si `fam/a.pdf` sunt acelasi fisier: o singura data
+                continue
+            vazute.add(norm)
+            pagini = r.get('pages')
+            marime = r.get('size')
+            randuri.append({
+                'path': norm, 'name': parti[-1], 'ext': ext,
+                'size': marime if isinstance(marime, int) else None,
+                'pages': pagini if isinstance(pagini, int) else None,
+                'doc': r.get('doc') if isinstance(r.get('doc'), str) else None,
+                'rev': r.get('rev') if isinstance(r.get('rev'), str) else None})
+    return randuri
+
+
+def _manifest_pentru_dispozitiv(vault, exclus, sig, verificat, existente):
+    """`existente` fara ce e exclus pe calea reala. Un realpath pe rand e ~64 ms la 3.000 de randuri, deci rezultatul se tine pana
+    se schimba manifestul, regulile de excludere sau trece reverificarea existentei (aceeasi cadenta ca `existente`)."""
+    cheie = (vault, sig, verificat, exclus.reguli)
+    with _manifest_lock:
+        if _filtrat_cache['cheie'] == cheie:
+            return _filtrat_cache['lista']
+    lista = [e for e in existente if not _exclus_real(vault, exclus, e['path'])]
+    with _manifest_lock:
+        _filtrat_cache.update({'cheie': cheie, 'lista': lista})
+    return lista
 
 
 @vault_bp.route('/api/vault/raw', methods=['GET'])
@@ -517,13 +551,13 @@ def vault_raw():
         exclus = _filtru_exclus(vault) if dispozitiv else None
         if exclus and parti and _exclus_real(vault, exclus, 'raw/' + d):
             raise Refuz(403, 'exclus', 'folderul nu se da tokenului de dispozitiv')
-        sig, existente = _manifest_raw(vault)
+        sig, existente, verificat = _manifest_raw(vault)
     except Refuz as e:
         return _refuz(e)
     prefix = 'raw/' + d + '/' if d else 'raw/'
-    intrari = [e for e in existente if e['path'].startswith(prefix)]
     if exclus:
-        intrari = [e for e in intrari if not _exclus_real(vault, exclus, e['path'])]
+        existente = _manifest_pentru_dispozitiv(vault, exclus, sig, verificat, existente)
+    intrari = [e for e in existente if e['path'].startswith(prefix)]
     if d and not intrari:
         return _eroare(404, 'nu_exista', 'folder necunoscut sau gol')
     foldere, fisiere = {}, []
@@ -1059,7 +1093,8 @@ TIPURI_PDFJS = {'.ftl': 'text/plain', '.bcmap': 'application/octet-stream', '.ic
 @vault_bp.route('/pdfjs/<path:rel>', methods=['GET'])
 def pdfjs(rel):
     """Viewerul pdf.js vendorizat (`vendor/pdfjs/`, vezi README-ul de acolo): cod static fara date, deci public. Politica lui e
-    in `CSP_PDFJS`; `X-Frame-Options: SAMEORIGIN` pentru browserele care nu citesc `frame-ancestors`."""
+    in `CSP_PDFJS`. Fara `X-Frame-Options`: ar bloca iframe-ul cross-origin din aplicatia Android, iar `frame-ancestors` fixeaza deja parintii
+    (app.py nu pune `DENY` pe `/pdfjs/`)."""
     cale = safe_join(DIR_PDFJS, rel)
     if cale is None or not os.path.isfile(cale):
         return jsonify({'error': 'Not found', 'code': 'nu_exista'}), 404
@@ -1072,5 +1107,4 @@ def pdfjs(rel):
     r.headers['Cache-Control'] = CACHE_PDFJS
     r.headers['X-Content-Type-Options'] = 'nosniff'
     r.headers['Content-Security-Policy'] = CSP_PDFJS
-    r.headers['X-Frame-Options'] = 'SAMEORIGIN'
     return r

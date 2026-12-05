@@ -31,18 +31,13 @@ function origineParinte() {
   if (params.get('bridge') !== '1' || window.parent === window) {
     return null;
   }
+  // `po` se potriveste exact, ca text, cu o origine din lista sau cu originea viewerului; nu se normalizeaza prin URL
+  // (`new URL('capacitor://localhost').origin` e "null", iar `https://localhost/` sau `https://evil.com@localhost` ar trece drept ceva apropiat)
   const po = params.get('po') || '';
-  let origine = null;
-  try {
-    origine = new URL(po).origin;
-  } catch {
+  if (po === '' || po === 'null') {
     return null;
   }
-  // `po` e o origine pura (fara cale, query sau hash), nu orice URL care are o origine permisa
-  if (origine !== po) {
-    return null;
-  }
-  return ORIGINI_PERMISE.includes(origine) || origine === window.location.origin ? origine : null;
+  return ORIGINI_PERMISE.includes(po) || po === window.location.origin ? po : null;
 }
 
 async function porneste(po) {

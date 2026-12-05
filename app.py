@@ -429,7 +429,10 @@ def after_request_func(response):
     if response.content_type and response.content_type.startswith('text/html'):
         response.headers.setdefault('Cache-Control', 'no-cache, must-revalidate')
     response.headers.setdefault('X-Content-Type-Options', 'nosniff')
-    response.headers.setdefault('X-Frame-Options', 'DENY')
+    # /pdfjs/ (viewerul din cititorul de vault) e incadrat de Torqa, inclusiv de pe alta origine (Android): acolo
+    # `frame-ancestors` din CSP-ul rutei hotaraste cine il poate incadra, iar X-Frame-Options ar bloca aplicatia.
+    if not request.path.startswith('/pdfjs/'):
+        response.headers.setdefault('X-Frame-Options', 'DENY')
     response.headers.setdefault('Referrer-Policy', 'same-origin')
     response.headers.setdefault('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
     # Torqa web (build Angular) are politica lui, pe calea lui: cere `unsafe-eval` (runtime-ul
