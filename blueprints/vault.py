@@ -6,7 +6,9 @@
 # de acolo iese din radacina oglinzii, deci o cale e buna daca realpath-ul ei sta in radacina SAU in `realpath(oglinda/raw)`.
 #
 # Rute (toate GET; scope-ul fiecareia in `docs/decizii/2026-12-05-cititor-vault.md` si in SCHEMA_REFERENCE.md):
-#   /api/vault/tree               fisierele .md urmarite de git, {path, title, size, mtime}; cache pe commit-ul HEAD
+#   /api/vault/tree               fisierele .md urmarite de git, {path, title, size, mtime} (`notes`), plus `files` (pdf, imagini,
+#                                 Office urmarite de git); cache pe commit-ul HEAD
+#   /api/vault/raw?dir=           raw/ dupa manifest: foldere cu numar de fisiere si fisiere cu pagini, doc, rev
 #   /api/vault/note?path=         o nota (ca /api/obsidian/note, plus `mtime`)
 #   /api/vault/search?q&kind&n    `tools/vaultq.py` din oglinda, parsat
 #   /api/vault/term?q&family&n    `tools/kb.py find --json` din oglinda: claims, noduri de cuprins, pagini din manuale
@@ -328,7 +330,7 @@ def vault_term():
 # --------------------------------------------------------------------------- arbore si nota
 
 _tree_lock = threading.Lock()
-_tree_cache = {'vault': None, 'commit': None, 'notes': None}
+_tree_cache = {'vault': None, 'commit': None, 'notes': None, 'files': None}
 _RE_TITLU = re.compile(r'^#{1,6}\s+(.+?)\s*#*\s*$')
 
 
@@ -364,16 +366,18 @@ def _titlu(cale, implicit):
 
 
 def _arbore(vault):
-    """(commit HEAD, [ {path, title, size, mtime} ]) pentru toate .md urmarite de git, fara legaturi simbolice. Cache pe commit;
+    """(commit HEAD, note, fisiere) pentru ce urmareste git, fara legaturi simbolice. `note`: [{path, title, size, mtime}] pentru
+    `.md`; `fisiere`: [{path, name, ext, size, mtime}] pentru extensiile din EXT_PERMISE (pdf, imagini, Office). Cache pe commit;
     titlurile se pastreaza si peste commit-uri cat fisierul are aceeasi data si marime."""
     commit = _git_octeti(vault, ['rev-parse', 'HEAD']).decode('ascii', 'replace').strip()
     with _tree_lock:
         c = _tree_cache
         if c['vault'] == vault and c['commit'] == commit and c['notes'] is not None:
-            return commit, c['notes']
+            return commit, c['notes'], c['files']
         brut = _git_octeti(vault, ['-c', 'core.quotepath=off', 'ls-files', '-z'])
         vechi = {n['path']: n for n in (c['notes'] or [])} if c['vault'] == vault else {}
         note = []
+        fisiere = []
         for bucata in brut.split(b'\0'):
             if not bucata:
                 continue
@@ -381,7 +385,8 @@ def _arbore(vault):
                 rel = bucata.decode('utf-8')
             except UnicodeDecodeError:
                 continue
-            if not rel.lower().endswith('.md'):
+            ext = _extensie(rel)
+            if not (ext == 'md' or ext in EXT_PERMISE):
                 continue
             cale = os.path.join(vault, *rel.split('/'))
             try:
@@ -389,6 +394,9 @@ def _arbore(vault):
             except OSError:
                 continue
             if not stat.S_ISREG(st.st_mode):
+                continue
+            if ext != 'md':
+                fisiere.append({'path': rel, 'name': posixpath.basename(rel), 'ext': ext, 'size': st.st_size, 'mtime': st.st_mtime})
                 continue
             titlu = None
             v = vechi.get(rel)
@@ -398,8 +406,9 @@ def _arbore(vault):
                 titlu = _titlu(cale, os.path.basename(rel)[:-3])
             note.append({'path': rel, 'title': titlu, 'size': st.st_size, 'mtime': st.st_mtime})
         note.sort(key=lambda n: n['path'].lower())
-        c.update({'vault': vault, 'commit': commit, 'notes': note})
-        return commit, note
+        fisiere.sort(key=lambda n: n['path'].lower())
+        c.update({'vault': vault, 'commit': commit, 'notes': note, 'files': fisiere})
+        return commit, note, fisiere
 
 
 @vault_bp.route('/api/vault/tree', methods=['GET'])
@@ -408,16 +417,128 @@ def vault_tree():
     try:
         vault = _vault_sau_eroare()
         _maybe_refresh_vault(vault)
-        commit, note = _arbore(vault)
+        commit, note, fisiere = _arbore(vault)
     except Refuz as e:
         return _refuz(e)
     dispozitiv = _este_dispozitiv()
     if dispozitiv:
         exclus = _filtru_exclus(vault)
         note = [n for n in note if not exclus(n['path'])]
-    raspuns = jsonify({'commit': commit, 'count': len(note), 'notes': note})
-    # ETag = commit + cine cere + lista de excluderi de acum: 304 daca nu s-a schimbat nimic.
-    amprenta = hashlib.sha256(('%s|%s|' % (commit, dispozitiv) + '\0'.join(n['path'] for n in note)).encode('utf-8')).hexdigest()[:24]
+        fisiere = [n for n in fisiere if not exclus(n['path'])]
+    raspuns = jsonify({'commit': commit, 'count': len(note), 'notes': note, 'file_count': len(fisiere), 'files': fisiere})
+    # ETag = commit + cine cere + lista de excluderi de acum (caile ramase): 304 daca nu s-a schimbat nimic.
+    amprenta = hashlib.sha256(('%s|%s|' % (commit, dispozitiv) + '\0'.join(n['path'] for n in note)
+                               + '\1' + '\0'.join(n['path'] for n in fisiere)).encode('utf-8')).hexdigest()[:24]
+    raspuns.set_etag(amprenta)
+    raspuns.headers['Cache-Control'] = 'private, no-cache'
+    return raspuns.make_conditional(request)
+
+
+# --------------------------------------------------------------------------- raw/ (manuale) dupa manifest
+
+MANIFEST_RAW = 'references/data/raw-manifest.jsonl'     # un rand pe fisier din raw/: path (relativ la raw/), size, kind, pages, doc, rev
+VERIFICARE_DISC_S = 60                                 # cat tine lista „exista pe disc" inainte sa fie verificata din nou
+_manifest_lock = threading.Lock()
+_manifest_cache = {'vault': None, 'sig': None, 'randuri': None, 'existente': None, 'verificat': 0.0}
+
+
+def _manifest_raw(vault):
+    """Fisierele din `raw/` din manifest, doar extensiile din EXT_PERMISE si doar cele care exista pe disc, ca
+    [{path: 'raw/<cale>', name, ext, size, pages, doc, rev}]. Manifestul se reciteste cand i se schimba (mtime, marime); existenta pe
+    disc se reverifica cel mult o data pe minut (4760 de randuri, ~2900 permise: cateva zeci de ms)."""
+    cale = os.path.join(vault, *MANIFEST_RAW.split('/'))
+    try:
+        st = os.stat(cale)
+        real = os.path.realpath(cale)
+        radacina = os.path.realpath(vault)
+        if not real.startswith(radacina + os.sep):
+            raise OSError('in afara oglinzii')
+    except OSError:
+        raise Refuz(503, 'manifest_lipsa', 'Manifestul raw/ lipseste din oglinda vault-ului') from None
+    sig = (st.st_mtime_ns, st.st_size)
+    acum = time.monotonic()
+    with _manifest_lock:
+        c = _manifest_cache
+        if c['vault'] != vault or c['sig'] != sig:
+            randuri = []
+            try:
+                with open(real, 'r', encoding='utf-8', errors='replace') as fh:
+                    for linie in fh:
+                        try:
+                            r = json.loads(linie)
+                        except ValueError:
+                            continue
+                        p = r.get('path') if isinstance(r, dict) else None
+                        if not isinstance(p, str):
+                            continue
+                        p = p.replace('\\', '/')
+                        parti = [x for x in p.split('/') if x]
+                        ext = _extensie(p)
+                        if (not parti or p.startswith('/') or any(x.startswith('.') for x in parti)
+                                or any(ord(ch) < 32 for ch in p) or ext not in EXT_PERMISE):
+                            continue
+                        pagini = r.get('pages')
+                        marime = r.get('size')
+                        randuri.append({
+                            'path': 'raw/' + '/'.join(parti), 'name': parti[-1], 'ext': ext,
+                            'size': marime if isinstance(marime, int) else None,
+                            'pages': pagini if isinstance(pagini, int) else None,
+                            'doc': r.get('doc') if isinstance(r.get('doc'), str) else None,
+                            'rev': r.get('rev') if isinstance(r.get('rev'), str) else None})
+            except OSError:
+                raise Refuz(503, 'manifest_lipsa', 'Manifestul raw/ nu se poate citi') from None
+            c.update({'vault': vault, 'sig': sig, 'randuri': randuri, 'existente': None, 'verificat': 0.0})
+        if c['existente'] is None or acum - c['verificat'] > VERIFICARE_DISC_S:
+            raw = os.path.realpath(os.path.join(vault, 'raw'))
+            c['existente'] = [e for e in c['randuri'] if os.path.isfile(os.path.join(raw, *e['path'][4:].split('/')))]
+            c['verificat'] = acum
+        return c['sig'], c['existente']
+
+
+@vault_bp.route('/api/vault/raw', methods=['GET'])
+@login_required
+def vault_raw():
+    """Continutul lui `raw/` dupa manifest: `{dir, count, folders:[{name,count}], files:[{path,name,ext,size,pages,doc,rev}]}`.
+    `dir` = subfolder relativ la raw/ (gol = radacina). `files` = fisierele DIRECT din `dir`; `folders` = subfolderele lui imediate, cu
+    numarul de fisiere de sub ele (recursiv); `count` = toate fisierele de sub `dir` (recursiv). Dispozitivul nu vede ce e pe lista
+    de excluderi, pe calea reala; un `dir` exclus da 403 (inainte de 404)."""
+    try:
+        vault = _vault_sau_eroare()
+        d = (request.args.get('dir') or '').replace('\\', '/').strip()
+        if len(d) > MAX_CALE or any(ord(c) < 32 for c in d):
+            raise Refuz(400, 'cale_invalida', 'dir invalid')
+        parti = [p for p in d.split('/') if p]
+        if parti[:1] == ['raw']:
+            parti = parti[1:]
+        if any(p.startswith('.') for p in parti):
+            raise Refuz(403, 'cale_refuzata', 'cale refuzata')
+        d = '/'.join(parti)
+        dispozitiv = _este_dispozitiv()
+        exclus = _filtru_exclus(vault) if dispozitiv else None
+        if exclus and parti and _exclus_real(vault, exclus, 'raw/' + d):
+            raise Refuz(403, 'exclus', 'folderul nu se da tokenului de dispozitiv')
+        sig, existente = _manifest_raw(vault)
+    except Refuz as e:
+        return _refuz(e)
+    prefix = 'raw/' + d + '/' if d else 'raw/'
+    intrari = [e for e in existente if e['path'].startswith(prefix)]
+    if exclus:
+        intrari = [e for e in intrari if not _exclus_real(vault, exclus, e['path'])]
+    if d and not intrari:
+        return _eroare(404, 'nu_exista', 'folder necunoscut sau gol')
+    foldere, fisiere = {}, []
+    for e in intrari:
+        rest = e['path'][len(prefix):]
+        if '/' in rest:
+            nume = rest.split('/', 1)[0]
+            foldere[nume] = foldere.get(nume, 0) + 1
+        else:
+            fisiere.append(e)
+    fisiere.sort(key=lambda e: e['name'].lower())
+    raspuns = jsonify({'dir': d, 'count': len(intrari),
+                       'folders': [{'name': n, 'count': foldere[n]} for n in sorted(foldere, key=str.lower)],
+                       'files': fisiere})
+    amprenta = hashlib.sha256(('%s|%s|%s|' % (sig, dispozitiv, d) + '\0'.join(e['path'] for e in intrari)).encode('utf-8')).hexdigest()[:24]
     raspuns.set_etag(amprenta)
     raspuns.headers['Cache-Control'] = 'private, no-cache'
     return raspuns.make_conditional(request)

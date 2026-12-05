@@ -13,6 +13,7 @@ Subprocesele (vaultq, kb.py, soffice) sunt simulate; `git` e real (un depozit de
 """
 
 import io
+import json
 import os
 import stat
 import subprocess
@@ -37,7 +38,25 @@ LISTA = ('# lista de proba\n'
          '\n'
          'Sectiune-fara-slash\n')
 
+def rand_manifest(path, **camp):
+    return {'path': path, 'size': camp.pop('size', 100), 'kind': path.rsplit('.', 1)[-1], 'pages': camp.pop('pages', None),
+            'doc': camp.pop('doc', None), 'rev': camp.pop('rev', None), **camp}
+
+
+MANIFEST = '\n'.join(json.dumps(r) for r in (
+    rand_manifest('manual.pdf', size=len(PDF), pages=14, doc='3AUA0000231852', rev='F'),
+    rand_manifest('sub/doc.pdf', pages=3), rand_manifest('sub/foto.jpg'),
+    rand_manifest('fam/a.pdf', pages=10, doc='D-A', rev='B'), rand_manifest('fam/b.pdf', pages=20),
+    rand_manifest('fam/sub/c.pdf', pages=5),
+    rand_manifest('clienti/secret.pdf', pages=2), rand_manifest('clienti/plan.docx'),
+    rand_manifest('legatura.pdf', pages=2),                          # legatura simbolica spre clienti/secret.pdf (adaugata la setup)
+    rand_manifest('.ascuns/x.pdf'), rand_manifest('lipsa.pdf', pages=1), rand_manifest('desen.dwg'),
+)) + '\n'
+
 NOTE = {
+    'references/data/raw-manifest.jsonl': MANIFEST,
+    'wiki/personal/foto.png': b'\x89PNG\r\n\x1a\n' + b'1' * 50,
+    'tools/diagrama.png': b'\x89PNG\r\n\x1a\n' + b'2' * 50,
     'wiki/job/a.md': '# Titlu A\ncorp a\n',
     'wiki/job/front.md': '---\ntitle: ignorat\n---\n\nintro\n## Al doilea titlu ##\nrest\n',
     'wiki/job/fara-titlu.md': 'doar text, fara heading\n',
@@ -53,7 +72,8 @@ NOTE = {
     'wiki/job/note.txt': 'nu e permis',
 }
 RAW = {                                     # folderul „Insync”, in afara oglinzii: `raw/` e o legatura spre el
-    'manual.pdf': PDF,
+    'manual.pdf': PDF, 'sub/foto.jpg': b'\xff\xd8\xff' + b'0' * 20, 'fam/a.pdf': PDF, 'fam/b.pdf': PDF, 'fam/sub/c.pdf': PDF,
+    'desen.dwg': b'AC1015',
     'sub/doc.pdf': PDF,
     'clienti/secret.pdf': PDF,
     'clienti/plan.docx': DOCX,
@@ -88,6 +108,7 @@ def vault_de_proba(radacina):
     afara = scrie(radacina, 'afara/scapa.pdf', PDF)
     try:
         os.symlink(insync, os.path.join(oglinda, 'raw'))
+        os.symlink(os.path.join(insync, 'clienti', 'secret.pdf'), os.path.join(insync, 'legatura.pdf'))
         os.symlink(afara, os.path.join(oglinda, 'wiki', 'job', 'scapa.pdf'))                       # iese din oglinda si din raw
         os.symlink(os.path.join(oglinda, 'wiki', 'personal', 'secret.md'), os.path.join(oglinda, 'wiki', 'job', 'leg.md'))
         os.symlink(os.path.join(insync, 'clienti', 'secret.pdf'), os.path.join(oglinda, 'wiki', 'job', 'spre-raw.pdf'))
@@ -316,8 +337,6 @@ class Excluderi(CuOglinda):
         self.assertEqual([r['path'] for r in f['results']], ['wiki/job/leg.md', 'wiki/job/a.md', 'wiki/job/scapa.pdf'])
 
     def test_termenul_aplica_excluderile_si_pe_calea_reala_a_unei_legaturi(self):
-        os.symlink(os.path.join(self.insync, 'clienti', 'secret.pdf'), os.path.join(self.insync, 'legatura.pdf'))
-        import json
         date = {'nodes': [{'path': 'legatura.pdf', 'page': 1, 'title': 'T', 'trail': [], 'summary': 's'},
                           {'path': 'manual.pdf', 'page': 2, 'title': 'T', 'trail': [], 'summary': 's'}], 'claims': [], 'pages': []}
         with mock.patch.object(vault, '_ruleaza_script', return_value=(0, json.dumps(date), '')):
@@ -376,6 +395,34 @@ class Arbore(CuOglinda):
         self.assertGreater(note['wiki/job/a.md']['mtime'], 0)
         self.assertEqual(set(note['wiki/job/a.md']), {'path', 'title', 'size', 'mtime'})
 
+    def test_files_listeaza_pdf_imagini_si_office_urmarite_de_git(self):
+        j = self.get('/api/vault/tree', token=FULL).get_json()
+        fisiere = {f['path']: f for f in j['files']}
+        self.assertEqual(j['file_count'], len(j['files']))
+        self.assertEqual(set(fisiere), {'wiki/job/poza.png', 'wiki/job/desen.svg', 'wiki/job/raport.docx',
+                                         'wiki/personal/foto.png', 'tools/diagrama.png'})
+        self.assertEqual(set(fisiere['wiki/job/poza.png']), {'path', 'name', 'ext', 'size', 'mtime'})
+        self.assertEqual((fisiere['wiki/job/raport.docx']['name'], fisiere['wiki/job/raport.docx']['ext'],
+                          fisiere['wiki/job/raport.docx']['size']), ('raport.docx', 'docx', len(DOCX)))
+        self.assertGreater(fisiere['wiki/job/poza.png']['mtime'], 0)
+        self.assertNotIn('wiki/job/note.txt', fisiere, 'extensie nepermisa')
+        self.assertNotIn('wiki/job/scapa.pdf', fisiere, 'legatura simbolica neurmarita nu apare')
+        # `notes` ramane ce era: doar .md
+        self.assertTrue(all(n['path'].endswith('.md') for n in j['notes']))
+        self.assertEqual(set(j), {'commit', 'count', 'notes', 'file_count', 'files'})
+
+    def test_files_pentru_dispozitiv_fara_ce_e_exclus(self):
+        cai = {f['path'] for f in self.get('/api/vault/tree').get_json()['files']}
+        self.assertEqual(cai, {'wiki/job/poza.png', 'wiki/job/desen.svg', 'wiki/job/raport.docx'})
+
+    def test_etag_tine_cont_si_de_files(self):
+        r = self.get('/api/vault/tree', token=FULL)
+        etag = r.headers['ETag']
+        scrie(self.vault, 'wiki/job/nou.png', b'\x89PNG\r\n\x1a\n')
+        git(self.vault, 'add', '--', 'wiki/job/nou.png')
+        git(self.vault, 'commit', '-q', '-m', 'png')
+        self.assertEqual(self.get('/api/vault/tree', token=FULL, headers={'If-None-Match': etag}).status_code, 200)
+
     def test_doar_md_urmarite_de_git(self):
         scrie(self.vault, 'wiki/job/neurmarita.md', '# N\n')                       # pe disc, dar nu in git
         cai = {n['path'] for n in self.get('/api/vault/tree', token=FULL).get_json()['notes']}
@@ -416,6 +463,100 @@ class Arbore(CuOglinda):
     def test_fara_autentificare_401(self):
         self.assertEqual(self.get('/api/vault/tree', token=None).status_code, 401)
         self.assertEqual(self.get('/api/vault/tree', token='gresit').status_code, 401)
+
+
+class Raw(CuOglinda):
+
+    def raw(self, token=FULL, **q):
+        return self.get('/api/vault/raw', token=token, query_string=q)
+
+    def test_radacina_are_foldere_cu_numar_si_fisiere_directe(self):
+        j = self.raw().get_json()
+        self.assertEqual(j['dir'], '')
+        self.assertEqual(j['folders'], [{'name': 'clienti', 'count': 2}, {'name': 'fam', 'count': 3}, {'name': 'sub', 'count': 2}])
+        self.assertEqual([f['path'] for f in j['files']], ['raw/legatura.pdf', 'raw/manual.pdf'])
+        self.assertEqual(j['count'], 9, 'toate cele permise, existente, vizibile: 2 + 3 + 2 + 2')
+        man = j['files'][1]
+        self.assertEqual(man, {'path': 'raw/manual.pdf', 'name': 'manual.pdf', 'ext': 'pdf', 'size': len(PDF), 'pages': 14,
+                               'doc': '3AUA0000231852', 'rev': 'F'})
+
+    def test_nu_apar_ascunse_inexistente_si_extensii_nepermise(self):
+        cai = set()
+
+        def aduna(dir_=''):
+            j = self.raw(dir=dir_).get_json()
+            cai.update(f['path'] for f in j['files'])
+            for fo in j['folders']:
+                aduna((dir_ + '/' if dir_ else '') + fo['name'])
+        aduna()
+        self.assertEqual(len(cai), 9)
+        for lipsa in ('raw/.ascuns/x.pdf', 'raw/lipsa.pdf', 'raw/desen.dwg'):
+            self.assertNotIn(lipsa, cai)
+
+    def test_un_subfolder(self):
+        j = self.raw(dir='fam').get_json()
+        self.assertEqual((j['dir'], j['count']), ('fam', 3))
+        self.assertEqual([(f['name'], f['pages']) for f in j['files']], [('a.pdf', 10), ('b.pdf', 20)])
+        self.assertEqual(j['folders'], [{'name': 'sub', 'count': 1}])
+        self.assertEqual(self.raw(dir='raw/fam/').get_json(), j, 'prefixul raw/ si slash-ul final se accepta')
+        self.assertEqual(self.raw(dir='fam/sub').get_json()['files'][0]['pages'], 5)
+
+    def test_dispozitivul_nu_vede_excluderile_nici_pe_cale_reala(self):
+        j = self.raw(token=DEVICE).get_json()
+        self.assertEqual([f['name'] for f in j['folders']], ['fam', 'sub'])
+        self.assertEqual([f['path'] for f in j['files']], ['raw/manual.pdf'], 'legatura.pdf duce in raw/clienti/: exclusa')
+        self.assertEqual(j['count'], 6)
+        self.assertEqual(self.raw(token=DEVICE, dir='clienti').status_code, 403)
+        self.assertEqual(self.raw(token=DEVICE, dir='clienti/nu-exista').status_code, 403, '403 inainte de 404')
+        self.assertEqual(self.raw(dir='clienti').status_code, 200)
+
+    def test_cai_gresite(self):
+        self.assertEqual(self.raw(dir='nu-exista').status_code, 404)
+        self.assertEqual(self.raw(dir='fam/nu-exista').status_code, 404)
+        self.assertEqual(self.raw(dir='.ascuns').status_code, 403)
+        self.assertEqual(self.raw(dir='fam/../clienti').status_code, 403)
+        self.assertEqual(self.raw(dir='fam\x00').status_code, 400)
+        self.assertEqual(self.get('/api/vault/raw', token=None).status_code, 401)
+
+    def test_etag_si_304(self):
+        r = self.raw()
+        etag = r.headers['ETag']
+        self.assertEqual(self.get('/api/vault/raw', headers={'If-None-Match': etag}, token=FULL).status_code, 304)
+        self.assertNotEqual(self.raw(token=DEVICE).headers['ETag'], etag)
+        self.assertNotEqual(self.raw(dir='fam').headers['ETag'], etag)
+
+    def test_cache_pe_mtime_si_marime_si_reverificarea_existentei(self):
+        self.raw()
+        randuri = vault._manifest_cache['randuri']
+        self.raw()
+        self.assertIs(vault._manifest_cache['randuri'], randuri, 'manifest neschimbat: din cache')
+        os.remove(os.path.join(self.insync, 'fam', 'b.pdf'))
+        self.assertEqual(self.raw(dir='fam').get_json()['count'], 3, 'existenta se reverifica doar dupa un minut')
+        vault._manifest_cache['verificat'] -= vault.VERIFICARE_DISC_S + 1
+        self.assertEqual(self.raw(dir='fam').get_json()['count'], 2)
+        scrie(self.vault, 'references/data/raw-manifest.jsonl', MANIFEST + json.dumps(rand_manifest('fam/d.pdf')) + '\n')
+        scrie(self.insync, 'fam/d.pdf', PDF)
+        self.assertEqual(self.raw(dir='fam').get_json()['count'], 3, 'manifest schimbat: recitit')
+        self.assertIsNot(vault._manifest_cache['randuri'], randuri)
+
+    def test_manifest_lipsa_da_503(self):
+        os.remove(os.path.join(self.vault, 'references', 'data', 'raw-manifest.jsonl'))
+        r = self.raw()
+        self.assertEqual((r.status_code, r.get_json()['code']), (503, 'manifest_lipsa'))
+
+    def test_trei_mii_de_intrari_pentru_dispozitiv(self):
+        linii = [MANIFEST]
+        for i in range(30):
+            for j in range(100):
+                cale = 'mare/f%02d/m%03d.pdf' % (i, j)
+                scrie(self.insync, cale, b'%PDF-1.4')
+                linii.append(json.dumps(rand_manifest(cale, pages=j)) + '\n')
+        scrie(self.vault, 'references/data/raw-manifest.jsonl', ''.join(linii))
+        t0 = time.time()
+        j = self.raw(token=DEVICE).get_json()
+        durata = time.time() - t0
+        self.assertEqual(dict((f['name'], f['count']) for f in j['folders'])['mare'], 3000)
+        self.assertLess(durata, 5, 'durata: %.2f s' % durata)
 
 
 class Nota(CuOglinda):

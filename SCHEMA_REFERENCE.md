@@ -163,7 +163,8 @@ caile din lista de excluderi, pe nicio ruta, iar scrierile (alt verb decat GET/H
 
 | ruta | auth | raspuns |
 |---|---|---|
-| `GET /api/vault/tree` | sesiune, masina, dispozitiv | `{commit, count, notes:[{path,title,size,mtime}]}`; doar `.md` urmarite de git; `ETag` (304) |
+| `GET /api/vault/tree` | sesiune, masina, dispozitiv | `{commit, count, notes:[{path,title,size,mtime}], file_count, files:[{path,name,ext,size,mtime}]}`; `notes` = `.md` urmarite de git, `files` = pdf, imagini si Office urmarite de git (aceleasi excluderi); `ETag` (304) |
+| `GET /api/vault/raw?dir=` | idem | `{dir, count, folders:[{name,count}], files:[{path,name,ext,size,pages,doc,rev}]}`; din `references/data/raw-manifest.jsonl` (doar extensiile permise, doar ce exista pe disc, cache pe mtime+marime); `dir` relativ la `raw/`, gol = radacina; `files` = direct din `dir`, `folders` = subfoldere cu numarul recursiv, `count` = recursiv; `path` = `raw/...`; `ETag` (304); 503 `manifest_lipsa` |
 | `GET /api/vault/note?path=` | idem | `{path,title,content,mtime}`; `/api/obsidian/note` da acelasi lucru |
 | `GET /api/vault/search?q&kind&n` | idem | `{query,count,results:[{path,line,title,snippet,zone}]}`; `kind`: job, personal, notes, references, inbox; n 1-25 (8) |
 | `GET /api/vault/term?q&family&n` | idem | `{query,family,count,results:[{kind,pdf,page,snippet,verified,...}]}`; `family` obligatorie (cere `kb.py find`), `pdf` = `raw/...` |

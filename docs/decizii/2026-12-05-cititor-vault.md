@@ -29,6 +29,12 @@ MAI PUTIN lista de excluderi; pana azi citea doar notele din dosarele de proiect
    `/pdfjs/` cu CSP propriu si `frame-ancestors 'self' https://localhost capacitor://localhost` (aplicatia Android ruleaza pe `https://localhost`).
 6. **`/api/vault/term` cere `family`:** `kb.py find` iese cu 2 fara `--family`/`--pdf`.
 
+7. **Ecranele de folder (adaos, acelasi zi).** `GET /api/vault/tree` primeste `files` (pdf, imagini, Office urmarite de git; `notes` neschimbat) si
+   `GET /api/vault/raw?dir=` listeaza `raw/` din `references/data/raw-manifest.jsonl` (nu din `os.walk` peste 18 GB): doar extensiile permise si doar
+   fisierele care exista pe disc (reverificate cel mult o data pe minut), cache pe (mtime, marime) al manifestului; dispozitivul nu vede ce e
+   exclus pe calea reala (o legatura din `raw/` spre `raw/clienti/` dispare), iar un `dir` exclus da 403 inainte de 404. Masurat pe 3.000 de
+   intrari, token de dispozitiv, prima cerere: 78 ms (SSD, test). Ambele raspunsuri au ETag/304.
+
 ## Dupa deploy (neverificat pe serverul real)
 
 - `references/vault-exclude.txt` trebuie adaugat in vault inainte ca telefonul sa citeasca ceva in plus; pana atunci dispozitivul vede tot minus minimul.
