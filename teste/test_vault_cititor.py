@@ -30,7 +30,8 @@ from blueprints import asistent, obsidian, vault
 PDF = b'%PDF-1.4\n' + bytes(range(256)) * 40 + b'\n%%EOF\n'          # 10 KB
 DOCX = zip_cu(('[Content_Types].xml', '<Types/>'), ('word/document.xml', '<w:document/>'))
 LISTA = ('# lista de proba\n'
-         'wiki/personal/            # folder\n'
+         '# folder\n'
+         'wiki/personal/\n'
          'references/privat.md\n'
          'raw/clienti/\n'
          '\n'
@@ -116,8 +117,37 @@ class ListaDeExcluderi(Test):
         scrie(self.radacina, 'references/vault-exclude.txt', text)
 
     def test_parsarea_ignora_comentarii_goluri_si_cai_periculoase(self):
-        reguli = obsidian._parseaza_reguli('# c\n\n  wiki/a/  \n./b.md\nc\\d\\\n../x\na/./b\nf.md # dupa spatiu\n')
-        self.assertEqual(reguli, ('wiki/a', 'b.md', 'c/d', 'f.md'))
+        reguli = obsidian._parseaza_reguli('# c\n\n  wiki/a/  \n./b.md\nc\\d\\\n../x\na/./b\n   # comentariu cu indentare\n')
+        self.assertEqual(reguli, ('wiki/a', 'b.md', 'c/d'))
+
+    def test_diez_in_mijlocul_unei_reguli_face_parte_din_nume(self):
+        # `raw/clienti/Plan #3/` taiat la `#` ar fi dat `raw/clienti/plan`: o excludere care nu exclude ce voia Ion.
+        self.assertEqual(obsidian._parseaza_reguli('raw/clienti/Plan #3/\nf.md # nu e comentariu\n'),
+                         ('raw/clienti/plan #3', 'f.md # nu e comentariu'))
+        self.lista('raw/clienti/Plan #3/\n')
+        e = obsidian._filtru_exclus(self.radacina)
+        self.assertTrue(e('raw/clienti/Plan #3/x.pdf'))
+        self.assertFalse(e('raw/clienti/plan/x.pdf'))
+
+    def test_bom_la_inceputul_fisierului_nu_strica_prima_regula(self):
+        cale = os.path.join(self.radacina, 'references', 'vault-exclude.txt')
+        os.makedirs(os.path.dirname(cale))
+        with open(cale, 'wb') as fh:
+            fh.write(b'\xef\xbb\xbfwiki/personal/\nraw/clienti/\n')
+        e = obsidian._filtru_exclus(self.radacina)
+        self.assertTrue(e('wiki/personal/secret.md'), 'prima regula, cu BOM in fata')
+        self.assertTrue(e('raw/clienti/x.pdf'))
+
+    def test_regulile_cu_glob_exclud_folderul_literal_si_avertizeaza(self):
+        with self.assertLogs('pif_dashboard', 'WARNING') as jurnal:
+            reguli = obsidian._parseaza_reguli('raw/clienti/*\nwiki/*/privat.md\n*.pdf\nfisier?.md\nA[1]/x.md\nnormal/\n')
+        self.assertEqual(reguli, ('raw/clienti', 'wiki', 'normal'),
+                         '`*.pdf`, `fisier?.md` si `A[1]/x.md` n-au folder literal: ignorate, cu avertisment')
+        mesaje = '\n'.join(jurnal.output)
+        for regula in ('raw/clienti/*', '*.pdf', 'fisier?.md', 'A[1]/x.md'):
+            self.assertIn(regula, mesaje)
+        self.assertIn('se ignora', mesaje)
+        self.assertIn("se exclude 'raw/clienti'", mesaje)
 
     def test_fara_fisier_se_aplica_doar_minimul(self):
         e = obsidian._filtru_exclus(self.radacina)
@@ -275,6 +305,27 @@ class Excluderi(CuOglinda):
         self.assertEqual([r['path'] for r in d['results']], ['wiki/job/a.md'])
         self.assertEqual([r['path'] for r in f['results']], ['wiki/personal/secret.md', 'wiki/job/a.md'])
 
+    def test_cautarea_aplica_excluderile_si_pe_calea_reala_a_unei_legaturi(self):
+        # `wiki/job/leg.md` e o legatura simbolica spre `wiki/personal/secret.md` (exclus); vaultq indexeaza legaturile prin os.walk.
+        iesire = (' [job] Leg\n    wiki/job/leg.md:1\n    # >>Secret<<\n\n [job] Titlu A\n    wiki/job/a.md:1\n    # >>Titlu<< A\n'
+                  ' [job] Scapa\n    wiki/job/scapa.pdf:1\n    x\n')
+        with mock.patch.object(vault, '_ruleaza_script', return_value=(0, iesire, '')):
+            d = self.get('/api/vault/search', query_string={'q': 'secret'}).get_json()
+            f = self.get('/api/vault/search', token=FULL, query_string={'q': 'secret'}).get_json()
+        self.assertEqual([r['path'] for r in d['results']], ['wiki/job/a.md'], 'legatura spre exclus si cea care iese din oglinda dispar')
+        self.assertEqual([r['path'] for r in f['results']], ['wiki/job/leg.md', 'wiki/job/a.md', 'wiki/job/scapa.pdf'])
+
+    def test_termenul_aplica_excluderile_si_pe_calea_reala_a_unei_legaturi(self):
+        os.symlink(os.path.join(self.insync, 'clienti', 'secret.pdf'), os.path.join(self.insync, 'legatura.pdf'))
+        import json
+        date = {'nodes': [{'path': 'legatura.pdf', 'page': 1, 'title': 'T', 'trail': [], 'summary': 's'},
+                          {'path': 'manual.pdf', 'page': 2, 'title': 'T', 'trail': [], 'summary': 's'}], 'claims': [], 'pages': []}
+        with mock.patch.object(vault, '_ruleaza_script', return_value=(0, json.dumps(date), '')):
+            d = self.get('/api/vault/term', query_string={'q': 'x', 'family': 'abb-acs880'}).get_json()
+            f = self.get('/api/vault/term', token=FULL, query_string={'q': 'x', 'family': 'abb-acs880'}).get_json()
+        self.assertEqual([r['pdf'] for r in d['results']], ['raw/manual.pdf'])
+        self.assertEqual([r['pdf'] for r in f['results']], ['raw/legatura.pdf', 'raw/manual.pdf'])
+
     def test_dispozitivul_nu_vede_in_termen_ce_e_exclus(self):
         date = {'claims': [{'path': 'clienti/secret.pdf', 'page': 3, 'key': 'p1', 'fields': {}, 'usable': True}],
                 'nodes': [{'path': 'clienti/secret.pdf', 'page': 2, 'title': 'T', 'trail': [], 'summary': 's'},
@@ -380,6 +431,15 @@ class Nota(CuOglinda):
     def test_cerere_gresita(self):
         self.assertEqual(self.get('/api/vault/note').status_code, 400)
         self.assertEqual(self.get('/api/vault/note', query_string={'path': 'wiki/job/note.txt'}).status_code, 404, 'nu e .md')
+
+    def test_caractere_de_control_in_cale_dau_400_nu_500(self):
+        for ruta in ('/api/vault/note', '/api/obsidian/note'):
+            for token in (DEVICE, FULL):
+                for rau in ('wiki/job/a.md\x00.png', 'wiki/job/a.md\x00', 'wiki/job/\x01a.md', 'wiki/job/a.md\n'):
+                    with self.subTest(ruta=ruta, rau=rau, token=token):
+                        r = self.get(ruta, token=token, query_string={'path': rau})
+                        self.assertEqual((r.status_code, r.get_json()['code']), (400, 'cale_invalida'))
+        self.assertEqual(self.get('/api/vault/note', query_string={'path': 'wiki/job/a.md'}).status_code, 200)
 
     def test_vault_neconfigurat(self):
         from utils import set_app_setting
@@ -569,6 +629,18 @@ class LinkSiFisier(CuOglinda):
                           else self.app_module.app.secret_key.encode(), mesaj, hashlib.sha256).hexdigest()
         r = self.get('/vault-file/raw/manual.pdf', token=None, query_string={'e': 9999999999, 's': direct})
         self.assertEqual(r.status_code, 403, 'HMAC cu cheia bruta nu e semnatura unui link')
+
+    def test_cu_sesiune_raspunsul_de_fisier_nu_pune_cookie_nou(self):
+        self.assertEqual(self.login().status_code, 200)
+        for cale in ('/vault-file/raw/manual.pdf', '/pdfjs/web/viewer.html'):
+            r = self.client.get(cale, headers={'Range': 'bytes=0-9'} if 'pdf' in cale else {})
+            r.get_data()
+            r.close()
+            self.assertIn(r.status_code, (200, 206))
+            self.assertNotIn('Set-Cookie', r.headers, cale)
+            self.assertNotIn('Vary', r.headers, cale)
+        r = self.client.get('/api/stats')
+        self.assertIn('csrf_token', r.headers.get('Set-Cookie', ''), 'restul API-ului pastreaza cookie-ul CSRF')
 
     def test_autentificari(self):
         cale = '/vault-file/raw/manual.pdf'
@@ -841,8 +913,10 @@ class Office(CuOglinda):
     def test_conversie_esuata_timeout_si_pdf_gol(self):
         for kw, status, cod in (({'cod': 1}, 502, 'conversie_esuata'), ({'scrie_pdf': False}, 502, 'conversie_esuata'),
                                 ({'urma': subprocess.TimeoutExpired('soffice', 60)}, 504, 'conversie_timeout'),
-                                ({'urma': OSError('nu porneste')}, 502, 'conversie_esuata')):
+                                ({'urma': OSError('nu porneste')}, 502, 'conversie_nu_porneste')):
             with self.subTest(kw=kw):
+                if os.path.isdir(self.cache):                                # alt esec pentru acelasi continut: fara marcajul celui dinainte
+                    [os.remove(os.path.join(self.cache, n)) for n in os.listdir(self.cache) if n.endswith('.fail')]
                 fals, _ = soffice_fals(**kw)
                 self.conversie(fals)
                 r = self.get(self.url_pdf()['url'], token=None)
@@ -853,6 +927,76 @@ class Office(CuOglinda):
         fals, stare = soffice_fals()
         self.conversie(fals)
         self.assertEqual(self.get(self.url_pdf()['url'], token=None).status_code, 200)
+
+    def test_esecul_se_tine_minte_5_minute_si_nu_relanseaza_soffice(self):
+        fals, stare = soffice_fals(cod=1)
+        self.conversie(fals)
+        url = self.url_pdf()['url']
+        r = self.get(url, token=None)
+        self.assertEqual((r.status_code, r.get_json()['code']), (502, 'conversie_esuata'))
+        self.assertEqual(len(stare['apeluri']), 1)
+        marcaje = [n for n in os.listdir(self.cache) if n.endswith('.fail')]
+        self.assertEqual(len(marcaje), 1)
+        for _ in range(3):
+            r = self.get(url, token=None)
+            self.assertEqual((r.status_code, r.get_json()['code']), (502, 'conversie_esuata'))
+        self.assertEqual(len(stare['apeluri']), 1, 'marcajul proaspat: nici soffice, nici lock')
+        # alt continut: alt hash, alt rezultat
+        scrie(self.insync, 'clienti/bun.docx', DOCX + b'bun')
+        ok, stare2 = soffice_fals()
+        self.conversie(ok)
+        self.assertEqual(self.get(self.url_pdf('raw/clienti/bun.docx')['url'], token=None).status_code, 200)
+        self.assertEqual(len(stare2['apeluri']), 1)
+        # dupa TTL se incearca din nou
+        cale = os.path.join(self.cache, marcaje[0])
+        vechi = time.time() - vault.TTL_ESEC_S - 5
+        os.utime(cale, (vechi, vechi))
+        self.conversie(ok)
+        self.assertEqual(self.get(url, token=None).status_code, 200)
+        self.assertEqual(len(stare2['apeluri']), 2)
+
+    def test_ocupat_501_si_soffice_care_nu_porneste_nu_lasa_marcaj(self):
+        fals, _ = soffice_fals(urma=OSError('nu porneste'))
+        self.conversie(fals)
+        self.assertEqual(self.get(self.url_pdf()['url'], token=None).status_code, 502)
+        self.assertEqual([n for n in os.listdir(self.cache) if n.endswith('.fail')], [])
+        self.patch(vault, '_gaseste_soffice', lambda: None)
+        self.assertEqual(self.get(self.url_pdf()['url'], token=None).status_code, 501)
+        self.assertEqual([n for n in os.listdir(self.cache) if n.endswith('.fail')], [])
+
+    def test_marcajele_expirate_se_curata(self):
+        os.makedirs(self.cache)
+        vechi, nou = os.path.join(self.cache, 'a-docx.fail'), os.path.join(self.cache, 'b-docx.fail')
+        for c in (vechi, nou):
+            open(c, 'w').close()
+        t = time.time() - vault.TTL_ESEC_S - 5
+        os.utime(vechi, (t, t))
+        vault._taie_cache()
+        self.assertEqual((os.path.exists(vechi), os.path.exists(nou)), (False, True))
+
+    def test_fisier_rescris_intre_hash_si_copiere_nu_otraveste_cache_ul(self):
+        import hashlib
+        fals, stare = soffice_fals()
+        self.conversie(fals)
+        vechi_cont, nou_cont = DOCX, DOCX + b'rescris'
+        cale = os.path.join(self.insync, 'clienti', 'plan.docx')
+        copiaza_real = vault.shutil.copyfile
+
+        def rescrie_apoi_copiaza(sursa, dest, *a, **k):
+            if sursa == os.path.realpath(cale):
+                with open(cale, 'wb') as fh:                         # git reset --hard intre sha256 si copiere
+                    fh.write(nou_cont)
+            return copiaza_real(sursa, dest, *a, **k)
+        self.patch(vault.shutil, 'copyfile', rescrie_apoi_copiaza)
+        j = self.url_pdf()
+        self.assertEqual(self.get(j['url'], token=None).status_code, 200)
+        sha_vechi, sha_nou = (hashlib.sha256(c).hexdigest() for c in (vechi_cont, nou_cont))
+        pdfuri = sorted(n for n in os.listdir(self.cache) if n.endswith('.pdf'))
+        self.assertEqual(pdfuri, ['%s-docx.pdf' % sha_nou], 'doar sub hash-ul continutului convertit, nu al celui vechi')
+        self.assertNotIn(sha_vechi, ' '.join(os.listdir(self.cache)))
+        with open(os.path.join(self.cache, pdfuri[0]), 'rb') as fh:
+            self.assertTrue(fh.read().startswith(b'%PDF-'))
+        self.assertTrue(stare['apeluri'][0]['cmd'][-1].endswith('in.docx'))
 
     def test_sursa_prea_mare_si_varianta_pe_non_office(self):
         fals, stare = soffice_fals()

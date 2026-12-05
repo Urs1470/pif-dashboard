@@ -149,9 +149,9 @@ def _obsidian_config_dict():
 #
 # Lista sta in vault, la `references/vault-exclude.txt` (o scrie Ion; serverul o ia odata cu oglinda), ca
 # depozitul public sa nu publice numele cailor sensibile. Format: o cale relativa la radacina vault-ului pe rand;
-# `/` la final = folder; `#` = comentariu (rand intreg sau dupa un spatiu); randurile goale se ignora. O cale fara `/`
+# `/` la final = folder; `#` = comentariu doar la inceputul randului; randurile goale se ignora; BOM-ul se ignora. O cale fara `/`
 # la final exclude fisierul cu numele ala SI tot ce e sub el (daca e folder, uitarea slash-ului nu deschide nimic).
-# Fara globuri. Comparatia ignora majusculele si forma Unicode.
+# Fara globuri (`*`, `?`, `[`: se exclude folderul literal de dinaintea lor, cu avertisment in log). Comparatia ignora majusculele si forma Unicode.
 #
 # Minimul din cod se aplica MEREU, si cu lista prezenta: `tools/`, `.claude/`, `.git/`, lista insasi si orice fisier sau
 # folder ascuns (nume care incepe cu `.`). Lista doar adauga; un fisier gol sau trunchiat nu deschide nimic in plus.
@@ -171,15 +171,33 @@ def _forma(text):
 
 
 def _parseaza_reguli(text):
-    """Regulile din textul fisierului, normalizate (fara `/` la capete, fara `./`, forma comparatiei)."""
+    """Regulile din textul fisierului, normalizate (fara `/` la capete, fara `./`, forma comparatiei).
+
+    `#` e comentariu DOAR la inceputul randului (dupa strip): un `#` in mijloc face parte din nume (`raw/clienti/Plan #3/`); taiat la `#`
+    ar fi dat regula `raw/clienti/plan`, adica o excludere care nu exclude ce voia Ion. O regula cu `*`, `?` sau `[` nu e glob (nu exista
+    globuri): ca sa nu esueze deschis, se exclude folderul literal de dinaintea primului caracter special (`raw/clienti/*` ->
+    `raw/clienti`; una fara folder literal, `*.pdf`, se ignora) si se scrie un avertisment."""
     reguli = []
     for linie in text.splitlines():
-        linie = re.split(r'(?:^|\s)#', linie, maxsplit=1)[0].strip().replace('\\', '/')
+        linie = linie.strip().replace('\\', '/')
+        if not linie or linie.startswith('#'):
+            continue
         while linie.startswith('./'):
             linie = linie[2:]
         parti = [p for p in linie.split('/') if p]
         if not parti or any(p in ('.', '..') for p in parti):
             continue
+        if any(c in linie for c in '*?['):
+            literale = []
+            for p in parti:
+                if any(c in p for c in '*?['):
+                    break
+                literale.append(p)
+            logger.warning('vault: %s: regula %r are caractere de glob (nu se suporta); %s', EXCLUDE_FILE, linie,
+                           'se exclude %r' % '/'.join(literale) if literale else 'se ignora')
+            parti = literale
+            if not parti:
+                continue
         reguli.append(_forma('/'.join(parti)))
     return tuple(reguli)
 
@@ -202,7 +220,7 @@ def _reguli_excludere(vault):
                 return c['reguli']
             if st.st_size > _EXCLUDE_MAX_BYTES:
                 raise OSError('prea mare')
-            with open(real, 'r', encoding='utf-8', errors='replace') as fh:
+            with open(real, 'r', encoding='utf-8-sig', errors='replace') as fh:
                 reguli = _parseaza_reguli(fh.read())
             c.update({'vault': vault, 'sig': sig, 'reguli': reguli, 'vazut': acum})
             return reguli
@@ -268,6 +286,8 @@ def _nota_raspuns(vault, rel):
 
     Dispozitivul citeste doar ce nu e exclus. Verificarea vine INAINTE de `isfile`, ca 403 vs 404 sa nu arate dispozitivului ce
     fisiere exista; se cearca atat calea ceruta (normalizata), cat si calea reala (o legatura simbolica nu scoate o nota din lista)."""
+    if any(ord(c) < 32 for c in str(rel)):                      # un NUL ar da ValueError in realpath (500 cu traceback)
+        return jsonify({'error': 'Cale invalida', 'code': 'cale_invalida'}), 400
     abspath = _obsidian_safe_path(vault, rel)
     if not abspath:
         return jsonify({'error': 'Nota nu a fost găsită', 'code': 'nu_exista'}), 404

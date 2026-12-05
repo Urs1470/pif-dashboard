@@ -11,7 +11,10 @@ MAI PUTIN lista de excluderi; pana azi citea doar notele din dosarele de proiect
    MEREU, si cu lista prezenta: `tools/`, `.claude/`, `.git/`, lista insasi, orice componenta ascunsa. Lista doar adauga (un fisier gol sau
    trunchiat nu deschide nimic); lipsa ei = doar minimul; un fisier care exista dar nu se citeste = totul exclus; la un `git reset --hard`
    (lipsa de o clipa) se tine lista veche 60 s. Se aplica pe calea REALA (legaturi simbolice, `..`) si inainte de `isfile`, ca 403 si 404 sa nu
-   arate ce exista, pe TOATE rutele cititorului si pe `/api/obsidian/note`. Sesiunea si tokenul de masina nu se filtreaza.
+   arate ce exista (si pe cautare/termen, pe calea reala a fiecarui rezultat), pe TOATE rutele cititorului si pe `/api/obsidian/note`. Sesiunea si tokenul de masina nu se filtreaza.
+   Format: `#` e comentariu doar la inceputul randului (`raw/clienti/Plan #3/` ramane intreg), BOM-ul se ignora, fara globuri: o regula cu
+   `*`, `?` sau `[` exclude folderul literal de dinaintea lor (`raw/clienti/*` -> `raw/clienti`; `wiki/*/x.md` -> tot `wiki`) si scrie un
+   avertisment in log; fara folder literal (`*.pdf`) se ignora, tot cu avertisment.
 2. **Fisiere binare prin URL semnat.** `/api/vault/link` da `/vault-file/<cale>?e=&s=`, 2 ore; HMAC pe o cheie derivata din `SECRET_KEY` cu
    eticheta proprie; semnatura acopera scope-ul emitentului (un link emis unui dispozitiv poarta excluderile), sursa, varianta si calea.
    `/vault-file/` e in afara `/api/` (pdf.js face multe cereri Range; limita de 60/min ar fi taiat o carte). Realpath-ul trebuie sa fie in oglinda
@@ -20,7 +23,8 @@ MAI PUTIN lista de excluderi; pana azi citea doar notele din dosarele de proiect
    Atasamentele au accesul de azi (sesiune sau orice Bearer valid, deci si dispozitivul); nu se largeste nimic.
 4. **Office -> PDF** cu LibreOffice headless la prima cerere (`?f=pdf`), cache pe sha256 in `uploads/vault-cache/`, un singur `soffice` odata
    (lock pe fir si `flock` intre workeri), profil separat, `systemd-run --user --scope -p MemoryMax=600M -p MemorySwapMax=0 timeout 60 soffice ...`
-   cu `XDG_RUNTIME_DIR` pus in mediul procesului; fara `systemd-run` ruleaza direct sub `timeout`. Fara `soffice`: 501, originalul ramane.
+   cu `XDG_RUNTIME_DIR` pus in mediul procesului; un continut care esueaza (sha256 + extensie) primeste un marcaj `.fail` de 5 minute si
+   raspunde 502 pe loc, fara soffice si fara lock; sha256 al destinatiei se calculeaza pe COPIA din directorul de lucru; fara `systemd-run` ruleaza direct sub `timeout`. Fara `soffice`: 501, originalul ramane.
 5. **Viewerul pdf.js 6.5.438 vendorizat** in `vendor/pdfjs/` (nu in `static/`: `/static/pdfjs/` ramane 404, cum cere `test_retragere`), servit la
    `/pdfjs/` cu CSP propriu si `frame-ancestors 'self' https://localhost capacitor://localhost` (aplicatia Android ruleaza pe `https://localhost`).
 6. **`/api/vault/term` cere `family`:** `kb.py find` iese cu 2 fara `--family`/`--pdf`.

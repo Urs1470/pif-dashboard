@@ -234,13 +234,24 @@ def vault_search():
     rezultate = []
     for h in _parseaza_vaultq(out):
         cale = _cale_din_rezultat(h['path'])
-        if cale is None or (exclus and exclus(cale)):
+        if cale is None or (exclus and _exclus_real(vault, exclus, cale)):
             continue
         rezultate.append({'path': cale, 'line': h['line'], 'title': h['title'], 'snippet': h.get('snippet', ''),
                           'zone': h['zone']})
         if len(rezultate) >= n:
             break
     return jsonify({'query': q, 'count': len(rezultate), 'results': rezultate})
+
+
+def _exclus_real(vault, exclus, cale):
+    """True daca o cale din rezultate (relativa la oglinda) e exclusa ca TEXT sau ca CALE REALA: vaultq indexeaza si legaturile
+    simbolice (os.walk), iar o legatura dintr-un folder permis spre unul exclus ar scoate continutul in fragment. O cale a carei
+    realpath iese din oglinda (si din `raw/`) nu se arata. Ca `_nota_raspuns`: se incearca ambele forme."""
+    if exclus(cale):
+        return True
+    real = os.path.realpath(os.path.join(os.path.realpath(vault), *cale.split('/')))
+    rel_real = _rel_oglinda(vault, real)
+    return rel_real is None or exclus(rel_real)
 
 
 def _scurt(text, k):
@@ -284,7 +295,7 @@ def vault_term():
         if cale is None or not cale.lower().endswith('.pdf'):
             return None
         cale = cale if cale.startswith('raw/') else 'raw/' + cale
-        return None if exclus and exclus(cale) else cale
+        return None if exclus and _exclus_real(vault, exclus, cale) else cale
 
     rezultate = []
     for c in date.get('claims') or []:
@@ -667,12 +678,52 @@ class _BlocareConversie:
             _lock_conversie.release()
 
 
-def _taie_cache():
-    """Tine cache-ul sub MAX_CACHE: sterge cele mai vechi PDF-uri convertite (cele reconvertibile)."""
+TTL_ESEC_S = 300                         # cat tine un document care n-a putut fi convertit: 502 pe loc, fara soffice si fara lock
+
+
+def _marcaj_esec(sha, ext):
+    return os.path.join(DIR_CACHE, '%s-%s.fail' % (sha, ext))
+
+
+def _esec_proaspat(sha, ext):
+    """True daca aceeasi continut (sha256 + extensie) a esuat in ultimele TTL_ESEC_S secunde. Fara el, un .docx stricat ar relansa soffice
+    la fiecare cerere, iar fiecare esec ar tine lock-ul pana la 60 s, pe o ruta fara limita de cereri."""
     try:
-        fisiere = [(os.stat(p.path), p.path) for p in os.scandir(DIR_CACHE) if p.is_file() and p.name.endswith('.pdf')]
+        return time.time() - os.path.getmtime(_marcaj_esec(sha, ext)) < TTL_ESEC_S
+    except OSError:
+        return False
+
+
+def _noteaza_esec(sha, ext):
+    try:
+        os.makedirs(DIR_CACHE, exist_ok=True)
+        with open(_marcaj_esec(sha, ext), 'w') as fh:
+            fh.write(str(int(time.time())))
+    except OSError:
+        logger.warning('vault: marcajul de esec nu s-a putut scrie')
+
+
+def _taie_cache():
+    """Tine cache-ul sub MAX_CACHE (sterge cele mai vechi PDF-uri convertite, reconvertibile) si scoate marcajele de esec expirate."""
+    try:
+        intrari = [p for p in os.scandir(DIR_CACHE) if p.is_file()]
     except OSError:
         return
+    acum = time.time()
+    fisiere = []
+    for p in intrari:
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        if p.name.endswith('.fail'):
+            if acum - st.st_mtime >= TTL_ESEC_S:
+                try:
+                    os.remove(p.path)
+                except OSError:
+                    pass
+        elif p.name.endswith('.pdf'):
+            fisiere.append((st, p.path))
     total = sum(st.st_size for st, _p in fisiere)
     for st, cale in sorted(fisiere, key=lambda x: x[0].st_mtime):
         if total <= MAX_CACHE:
@@ -682,6 +733,14 @@ def _taie_cache():
             total -= st.st_size
         except OSError:
             pass
+
+
+def _sha256_fisier(cale):
+    h = hashlib.sha256()
+    with open(cale, 'rb') as fh:
+        for bucata in iter(lambda: fh.read(1024 * 1024), b''):
+            h.update(bucata)
+    return h.hexdigest()
 
 
 def _ruleaza_conversie(soffice, profil_uri, lucru, intrare, env, systemd_run, timeout_bin):
@@ -695,7 +754,7 @@ def _ruleaza_conversie(soffice, profil_uri, lucru, intrare, env, systemd_run, ti
             raise Refuz(504, 'conversie_timeout', 'conversia a depasit %d s' % TIMEOUT_CONVERSIE) from None
         except OSError:
             logger.exception('vault: soffice nu a pornit')
-            raise Refuz(502, 'conversie_esuata', 'conversia nu a putut porni') from None
+            raise Refuz(502, 'conversie_nu_porneste', 'conversia nu a putut porni') from None
         if cod == 124:                                       # `timeout` a oprit-o
             raise Refuz(504, 'conversie_timeout', 'conversia a depasit %d s' % TIMEOUT_CONVERSIE)
         if sd and cod != 0 and ('Failed to connect' in err or 'Failed to start' in err):
@@ -707,7 +766,11 @@ def _ruleaza_conversie(soffice, profil_uri, lucru, intrare, env, systemd_run, ti
 
 def _pdf_convertit(fisier):
     """Calea PDF-ului convertit din `fisier` (cache pe sha256). Refuz: 501 fara soffice, 413 sursa prea mare, 504 timeout,
-    502 conversie esuata, 503 ocupat."""
+    502 conversie esuata (si 502 pe loc, 5 minute, pentru acelasi continut care tocmai a esuat), 503 ocupat.
+
+    Ordinea conteaza: sha256 pe sursa doar pentru calea rapida (cache, marcaj de esec); la conversie se copiaza SURSA in directorul de
+    lucru, se calculeaza sha256 pe COPIE si pe el se alege destinatia: un fisier rescris intre hash si copiere (git reset --hard)
+    nu mai ajunge in cache sub hash-ul continutului vechi."""
     soffice = _gaseste_soffice()
     if not soffice:
         raise Refuz(501, 'conversie_indisponibila', 'conversia Office nu e instalata pe server (originalul se poate descarca)')
@@ -717,17 +780,28 @@ def _pdf_convertit(fisier):
         sha = _sha256(fisier.cale)
     except OSError:
         raise Refuz(404, 'nu_exista', 'fisier necunoscut') from None
+    refuz_esec = Refuz(502, 'conversie_esuata', 'documentul nu s-a putut converti (incercat acum cateva minute); originalul se poate descarca')
     destinatie = os.path.join(DIR_CACHE, '%s-%s.pdf' % (sha, fisier.ext))
     if os.path.isfile(destinatie):
         return destinatie
+    if _esec_proaspat(sha, fisier.ext):
+        raise refuz_esec
     with _BlocareConversie():
-        if os.path.isfile(destinatie):                      # a facut-o cererea dinaintea noastra
-            return destinatie
         os.makedirs(DIR_CACHE, exist_ok=True)
         lucru = tempfile.mkdtemp(prefix='.conv-', dir=DIR_CACHE)
+        sha_conv = sha
         try:
             intrare = os.path.join(lucru, 'in.' + fisier.ext)           # nume fix: fara caractere ciudate din numele original
-            shutil.copyfile(fisier.cale, intrare)
+            try:
+                shutil.copyfile(fisier.cale, intrare)
+                sha_conv = _sha256_fisier(intrare)
+            except OSError:
+                raise Refuz(404, 'nu_exista', 'fisier necunoscut') from None
+            destinatie = os.path.join(DIR_CACHE, '%s-%s.pdf' % (sha_conv, fisier.ext))
+            if os.path.isfile(destinatie):                              # a facut-o cererea dinaintea noastra (sau continutul s-a schimbat)
+                return destinatie
+            if _esec_proaspat(sha_conv, fisier.ext):
+                raise refuz_esec
             profil = os.path.join(DIR_CACHE, 'lo-profil')
             casa = os.path.join(DIR_CACHE, 'lo-acasa')
             os.makedirs(profil, exist_ok=True)
@@ -739,15 +813,20 @@ def _pdf_convertit(fisier):
             if runtime:
                 env['XDG_RUNTIME_DIR'] = runtime
             sd, timeout_bin = _ambalaj_disponibil()
-            cod, err = _ruleaza_conversie(soffice, profil_uri, lucru, intrare, env, sd, timeout_bin)
-            iesire = os.path.join(lucru, 'in.pdf')
-            ok = False
-            if cod == 0 and os.path.isfile(iesire) and os.path.getsize(iesire) > 0:
-                with open(iesire, 'rb') as fh:
-                    ok = fh.read(5) == b'%PDF-'
-            if not ok:
-                logger.warning('vault: conversia a esuat (cod %s): %s', cod, err.strip()[-200:])
-                raise Refuz(502, 'conversie_esuata', 'conversia documentului a esuat')
+            try:
+                cod, err = _ruleaza_conversie(soffice, profil_uri, lucru, intrare, env, sd, timeout_bin)
+                iesire = os.path.join(lucru, 'in.pdf')
+                ok = False
+                if cod == 0 and os.path.isfile(iesire) and os.path.getsize(iesire) > 0:
+                    with open(iesire, 'rb') as fh:
+                        ok = fh.read(5) == b'%PDF-'
+                if not ok:
+                    logger.warning('vault: conversia a esuat (cod %s): %s', cod, err.strip()[-200:])
+                    raise Refuz(502, 'conversie_esuata', 'conversia documentului a esuat')
+            except Refuz as e:
+                if e.status in (502, 504) and e.code != 'conversie_nu_porneste':   # esec al documentului; nu 503 (ocupat), 501 sau un soffice care nu porneste
+                    _noteaza_esec(sha_conv, fisier.ext)
+                raise
             os.replace(iesire, destinatie)                   # atomic: cache-ul nu are niciodata un PDF pe jumatate
         finally:
             shutil.rmtree(lucru, ignore_errors=True)

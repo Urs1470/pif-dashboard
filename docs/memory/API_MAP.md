@@ -119,10 +119,10 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| GET | `/api/obsidian/note` | `obsidian_note_get` | 297 |
-| POST | `/api/obsidian/vault-key` | `obsidian_vault_key` | 399 |
-| POST | `/api/obsidian/vault-sync` | `obsidian_vault_sync` | 436 |
-| GET | `/api/proiecte/<project_id>/wiki` | `project_wiki_notes` | 518 |
+| GET | `/api/obsidian/note` | `obsidian_note_get` | 317 |
+| POST | `/api/obsidian/vault-key` | `obsidian_vault_key` | 419 |
+| POST | `/api/obsidian/vault-sync` | `obsidian_vault_sync` | 456 |
+| GET | `/api/proiecte/<project_id>/wiki` | `project_wiki_notes` | 538 |
 
 ## blueprints/outlook.py (1 rute)
 
@@ -211,12 +211,12 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
 | GET | `/api/vault/search` | `vault_search` | 215 |
-| GET | `/api/vault/term` | `vault_term` | 251 |
-| GET | `/api/vault/tree` | `vault_tree` | 394 |
-| GET | `/api/vault/note` | `vault_note` | 415 |
-| GET | `/api/vault/link` | `vault_link` | 764 |
-| GET | `/vault-file/<path:rel>` | `vault_file` | 818 |
-| GET | `/pdfjs/<path:rel>` | `pdfjs` | 859 |
+| GET | `/api/vault/term` | `vault_term` | 262 |
+| GET | `/api/vault/tree` | `vault_tree` | 405 |
+| GET | `/api/vault/note` | `vault_note` | 426 |
+| GET | `/api/vault/link` | `vault_link` | 843 |
+| GET | `/vault-file/<path:rel>` | `vault_file` | 897 |
+| GET | `/pdfjs/<path:rel>` | `pdfjs` | 938 |
 
 ## app.py (7 rute)
 

@@ -21,6 +21,9 @@ from flask import request, session, abort, g
 # worker; push-ul a plecat si exceptia odata cu el.)
 _EXEMPT_PREFIXES = ('/webhook/',)
 _SAFE_METHODS = frozenset(('GET', 'HEAD', 'OPTIONS'))
+# Raspunsurile de fisier ale cititorului de vault (`blueprints/vault.py`) nu poarta cookie nou: un `Set-Cookie` pe fiecare raspuns
+# 206 de PDF ar fi zgomot pe cererile Range ale pdf.js (sesiunea nu se rescrie pe ele, vezi `SesiuneFaraStatice`).
+_FARA_COOKIE_CSRF = ('/vault-file/', '/pdfjs/')
 
 
 def _generate_token():
@@ -45,7 +48,7 @@ def init_csrf(app):
 
     @app.after_request
     def _set_csrf_cookie(response):
-        if 'authenticated' in session:
+        if 'authenticated' in session and not request.path.startswith(_FARA_COOKIE_CSRF):
             token = _get_or_refresh_token()
             response.set_cookie(
                 'csrf_token',
