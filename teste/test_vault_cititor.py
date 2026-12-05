@@ -1019,6 +1019,29 @@ console.log(JSON.stringify(out));
         self.assertIsNone(out['https://localhost|0'])
         self.assertEqual((out['fara po'], out['fara bridge'], out['fara parinte']), (None, None, None))
 
+    @unittest.skipUnless(shutil.which('node'), 'node lipseste')
+    def test_status_http_din_eroarea_pdfjs_doar_cifrele(self):
+        # Torqa alege mesajul dupa cod (503 reincearca, 502/504/413 descarca originalul, 403 link nou); textul erorii are URL-ul semnat
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const [, , fisier, cazuri] = process.argv;
+const window = { location: { search: '', origin: 'https://pif.iupif.org' }, parent: {} };
+const ctx = vm.createContext({ window, URLSearchParams, document: { documentElement: {} } });
+vm.runInContext(fs.readFileSync(fisier, 'utf8'), ctx);
+ctx.__c = JSON.parse(cazuri);
+console.log(JSON.stringify(vm.runInContext('__c.map(statusHttp)', ctx)));
+"""
+        cazuri = ['Unexpected server response (503) while retrieving PDF "https://x/vault-file/a.docx?f=pdf&sig=s".',
+                  'Unexpected server response (502) while retrieving PDF "u".', 'Unexpected server response (403) while retrieving PDF "u".',
+                  'Unexpected server response (404) while retrieving PDF "u".', 'Invalid PDF structure.', '', None,
+                  'Unexpected server response (200) while retrieving PDF "u".', 'server response (9999)']
+        r = subprocess.run(['node', '-e', script, 'x', os.path.join(vault.DIR_PDFJS, 'web', 'torqa-bridge.js'), json.dumps(cazuri)],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout), [503, 502, 403, 404, None, None, None, None, None])
+        js = self.get('/pdfjs/web/torqa-bridge.js').get_data(as_text=True)
+        self.assertIn("statusHttp(motiv)", js)                      # eroarea trimisa poarta codul, nu textul
+
     def test_puntea_verifica_sursa_si_originea_si_nu_posteaza_cu_stea(self):
         js = self.get('/pdfjs/web/torqa-bridge.js').get_data(as_text=True)
         self.assertIn('event.source !== window.parent || event.origin !== po', js)

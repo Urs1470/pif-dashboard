@@ -26,6 +26,15 @@ const MESAJE_EROARE = {
 // FindState din pdf.js 6.5.438 (viewer.mjs, pdf_find_controller): 0 gasit, 1 negasit, 2 trecut prin capat, 3 in curs.
 const STARI_CAUTARE = ['found', 'not-found', 'wrapped', 'pending'];
 
+// Codul HTTP dintr-o eroare de incarcare pdf.js ("Unexpected server response (503) while retrieving PDF ..."): doar cifrele ies,
+// niciodata textul (contine URL-ul semnat). Torqa decide dupa el: 503 conversie ocupata (reincearca), 502/504/413 conversie
+// esuata (originalul se descarca), 403 link expirat (cere altul).
+function statusHttp(motiv) {
+  const m = /server response \((\d{3})\)/i.exec(String(motiv ?? ''));
+  const cod = m ? Number(m[1]) : 0;
+  return cod >= 400 && cod <= 599 ? cod : null;
+}
+
 function origineParinte() {
   const params = new URLSearchParams(window.location.search);
   if (params.get('bridge') !== '1' || window.parent === window) {
@@ -86,12 +95,13 @@ async function porneste(po) {
   }
 
   // ---- erori ----
-  const eroare = code => trimite({ type: 'error', code, message: MESAJE_EROARE[code] });
+  const eroare = (code, status = null) =>
+    trimite(status ? { type: 'error', code, status, message: MESAJE_EROARE[code] } : { type: 'error', code, message: MESAJE_EROARE[code] });
   bus.on('documenterror', evt => {
     // dupa `reason` (textul exceptiei), nu dupa `message`: acela e localizat; textul trimis e fix, ca un URL semnat sa nu iasa
     const motiv = String(evt?.reason ?? '');
     // pdf.js: InvalidPDFException "Invalid PDF structure."; 404 la fisier = "Unexpected server response (404) ..."
-    eroare(/^Invalid PDF/i.test(motiv) ? 'invalid' : /^Missing PDF|server response \(404\)/i.test(motiv) ? 'missing' : 'load');
+    eroare(/^Invalid PDF/i.test(motiv) ? 'invalid' : /^Missing PDF|server response \(404\)/i.test(motiv) ? 'missing' : 'load', statusHttp(motiv));
   });
   const parola = app.passwordPrompt;
   if (parola && typeof parola.open === 'function') {
