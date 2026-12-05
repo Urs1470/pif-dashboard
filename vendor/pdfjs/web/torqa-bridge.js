@@ -19,9 +19,18 @@ function pliaza(t) {
   return t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 }
 
+// O interogare „cod” se cauta ca intreg cuvant: fara spatii, cel mult 16 caractere, si fie cu o cifra (F07801, p0640, SS1),
+// fie numai cu majuscule (STO, PROFINET). Altfel STO gaseste si „customer”, iar F0780 gaseste F07801. Cuvintele obisnuite
+// (overcurrent, rampa) raman cautare in interiorul cuvintelor, ca pana acum.
+function pareCod(q) {
+  const t = String(q ?? '').trim();
+  return t.length > 0 && t.length <= 16 && !/\s/.test(t) && (/\d/.test(t) || (/\p{Lu}/u.test(t) && !/\p{Ll}/u.test(t)));
+}
+
 // Fragmentul din jurul primei potriviri a lui `q` in `text` (textul paginii, din pdf.js): {snippet, start, length}, cu
 // `start`/`length` in fragment, ca aplicatia sa ingroase termenul; null daca termenul nu se gaseste in forma pliata.
-function fragment(text, q) {
+// Cu `intreg`, potrivirea trebuie sa fie cuvant intreg (nicio litera sau cifra lipita la capete), ca la cautarea pdf.js.
+function fragment(text, q, intreg = false) {
   const curat = String(text ?? '').replace(/\s+/g, ' ').trim();
   const cautat = pliaza(String(q ?? '').replace(/\s+/g, ' ').trim());
   if (!curat || !cautat) {
@@ -29,7 +38,11 @@ function fragment(text, q) {
   }
   // pozitiile se cauta in textul pliat caracter cu caracter (fiecare caracter pliat separat), ca indexul sa ramana al textului
   const pliat = Array.from(curat, c => pliaza(c).charAt(0) || c).join('');
-  const i = pliat.indexOf(cautat);
+  const literaLaPozitia = k => k >= 0 && k < pliat.length && /[\p{L}\p{N}]/u.test(pliat[k]);
+  let i = pliat.indexOf(cautat);
+  while (intreg && i >= 0 && (literaLaPozitia(i - 1) || literaLaPozitia(i + cautat.length))) {
+    i = pliat.indexOf(cautat, i + 1);
+  }
   if (i < 0) {
     return null;
   }
@@ -198,6 +211,12 @@ async function porneste(po) {
       total: numar.total,
       state: terminata() ? STARI_CAUTARE[stare] ?? 'found' : 'pending',
     };
+    // pagina potrivirii selectate (1..n): pdf.js raporteaza in `page-changed` pagina cea mai vizibila, iar pe telefon doua
+    // pagini scurte impart ecranul, deci pagina potrivirii poate fi alta decat cea raportata
+    const selectata = controler()?.selected;
+    if (numar.total > 0 && selectata && selectata.pageIdx >= 0) {
+      mesaj.page = selectata.pageIdx + 1;
+    }
     if (idCautare !== undefined) {
       mesaj.id = idCautare;
     }
@@ -226,7 +245,7 @@ async function porneste(po) {
       if (potriviri[i]?.length) {
         const rand = { page: i + 1, count: potriviri[i].length };
         if (lista.length < PAGINI_CU_FRAGMENT) {
-          const f = fragment(continut[i], interogare);
+          const f = fragment(continut[i], interogare, fc.state?.entireWord === true);
           if (f) {
             Object.assign(rand, f);
           }
@@ -260,6 +279,25 @@ async function porneste(po) {
     if (activ && evt?.matchesCount) {
       numar = { current: evt.matchesCount.current | 0, total: evt.matchesCount.total | 0 };
       programeazaRezultat();
+    }
+  });
+  // `#search=` din URL (Torqa deschide un rezultat la pagina lui cu termenul marcat): pdf.js porneste cautarea cu
+  // entireWord:false (onFindFromUrlHash); pentru un cod o repetam ca intreg cuvant, dupa a lui, cu aceleasi optiuni.
+  bus.on('findfromurlhash', evt => {
+    const q = Array.isArray(evt?.query) ? evt.query.join(' ') : String(evt?.query ?? '');
+    if (pareCod(q)) {
+      setTimeout(() => {
+        bus.dispatch('find', {
+          source: window,
+          type: '',
+          query: evt.query,
+          caseSensitive: false,
+          entireWord: true,
+          highlightAll: true,
+          findPrevious: false,
+          matchDiacritics: true,
+        });
+      }, 0);
     }
   });
   bus.on('updatefindcontrolstate', evt => {
@@ -309,7 +347,7 @@ async function porneste(po) {
       type: repeta ? 'again' : '',
       query,
       caseSensitive: msg.caseSensitive === true,
-      entireWord: false,
+      entireWord: typeof msg.entireWord === 'boolean' ? msg.entireWord : pareCod(query),
       highlightAll: msg.highlightAll !== false,
       findPrevious: repeta && directie === 'prev',
       matchDiacritics: true,

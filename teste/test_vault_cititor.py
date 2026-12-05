@@ -1069,6 +1069,46 @@ console.log(JSON.stringify(vm.runInContext('__c.map(([t, q]) => fragment(t, q))'
         self.assertTrue(out[1]['snippet'].startswith('…') and out[1]['snippet'].endswith('…'))
         self.assertEqual(out[4:], [None, None, None])
 
+    def test_cod_se_cauta_ca_intreg_cuvant(self):
+        # STO nu trebuie sa gaseasca „customer”, nici F0780 pe F07801; cuvintele obisnuite raman cautare in cuvant
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const [, , fisier, cazuri] = process.argv;
+const window = { location: { search: '', origin: 'https://pif.iupif.org' }, parent: {} };
+const ctx = vm.createContext({ window, URLSearchParams, document: { documentElement: {} } });
+vm.runInContext(fs.readFileSync(fisier, 'utf8'), ctx);
+ctx.__c = JSON.parse(cazuri);
+console.log(JSON.stringify(vm.runInContext(`({
+  coduri: __c.coduri.map(q => pareCod(q)),
+  fragmente: __c.fragmente.map(([t, q, i]) => fragment(t, q, i)),
+})`, ctx)));
+"""
+        cazuri = {
+            'coduri': ['STO', 'F07801', 'p0640', 'SS1', 'PROFINET', 'r0002[1]', 'overcurrent', 'flying restart', 'Sto', '', 'A' * 17],
+            'fragmente': [['Dear customer, the STO function (STO) stops', 'STO', True],
+                          ['Dear customer, the STO function', 'STO', False],
+                          ['only customers here', 'STO', True],
+                          ['F078011 then F07801.', 'F07801', True]],
+        }
+        r = subprocess.run(['node', '-e', script, 'x', os.path.join(vault.DIR_PDFJS, 'web', 'torqa-bridge.js'), json.dumps(cazuri)],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out['coduri'], [True, True, True, True, True, True, False, False, False, False, False])
+        intreg, in_cuvant, lipsa, dupa = out['fragmente']
+        self.assertEqual(intreg['snippet'][intreg['start']:intreg['start'] + 3], 'STO')
+        self.assertEqual(intreg['start'], 19)                      # nu „cu-sto-mer” de la pozitia 7
+        self.assertEqual(in_cuvant['start'], 7)                    # fara `intreg`, ca inainte
+        self.assertIsNone(lipsa)
+        self.assertEqual(dupa['snippet'][dupa['start']:dupa['start'] + 6], 'F07801')
+        self.assertEqual(dupa['start'], 13)
+
+    def test_puntea_trimite_pagina_potrivirii_si_repeta_cautarea_din_url_pentru_coduri(self):
+        js = self.get('/pdfjs/web/torqa-bridge.js').get_data(as_text=True)
+        self.assertIn('mesaj.page = selectata.pageIdx + 1', js)
+        self.assertIn("bus.on('findfromurlhash'", js)
+        self.assertIn("entireWord: typeof msg.entireWord === 'boolean' ? msg.entireWord : pareCod(query)", js)
+
     def test_puntea_verifica_sursa_si_originea_si_nu_posteaza_cu_stea(self):
         js = self.get('/pdfjs/web/torqa-bridge.js').get_data(as_text=True)
         self.assertIn('event.source !== window.parent || event.origin !== po', js)
