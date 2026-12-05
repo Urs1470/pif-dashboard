@@ -129,6 +129,7 @@ import time
 import urllib.parse
 import zipfile
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 try:
     import fcntl
@@ -384,6 +385,33 @@ def _cale(nume):
 
 def _acum():
     return datetime.now(timezone.utc)
+
+
+LINISTE_IMPLICITA = '22:00-07:30'                              # orele de liniste ale lui Ion, ora Romaniei
+FUS_ION = ZoneInfo('Europe/Bucharest')
+
+
+def _interval_liniste():
+    """`ASISTENT_LINISTE` (`HH:MM-HH:MM`, implicit 22:00-07:30) -> (minutul de inceput, minutul de sfarsit); gol sau gresit -> None."""
+    v = os.environ.get('ASISTENT_LINISTE', LINISTE_IMPLICITA).strip()
+    m = re.fullmatch(r'(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})', v)
+    if not m:
+        return None
+    a, b = int(m[1]) * 60 + int(m[2]), int(m[3]) * 60 + int(m[4])
+    return (a, b) if a != b and max(a, b) < 24 * 60 else None
+
+
+def prioritate_cu_liniste(prioritate, acum=None):
+    """Orele de liniste (decizia Knowledge `references/decizii/2026-12-05-torq-definitiv.md`, principiul 8): in intervalul
+    `ASISTENT_LINISTE`, ora lui Ion, o notificare `normal` pleaca `silent` (vine fara sunet, pe canalul brieful-ui);
+    `urgent` si `silent` raman cum sunt. `ASISTENT_LINISTE=''` opreste regula."""
+    interval = _interval_liniste() if prioritate == 'normal' else None
+    if not interval:
+        return prioritate
+    ora = (acum or _acum()).astimezone(FUS_ION)
+    m, (a, b) = ora.hour * 60 + ora.minute, interval
+    in_liniste = (m >= a or m < b) if a > b else (a <= m < b)
+    return 'silent' if in_liniste else prioritate
 
 
 def _z(moment):
@@ -2783,7 +2811,7 @@ def _fir_asistent(corp):
     if prioritate is None:                                     # fara `push`: nu se trimite nimic
         push = {'incercat': False, 'trimise': 0, 'erori': [], 'motiv': None}
     else:
-        push = _pune_push_in_coada(rand, prioritate)           # fara retea in cerere: trimite firul de fundal (v1.9)
+        push = _pune_push_in_coada(rand, prioritate_cu_liniste(prioritate))   # fara retea in cerere: trimite firul de fundal (v1.9)
     return jsonify({'id': rand['id'], 'push': push}), 201
 
 

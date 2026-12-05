@@ -71,6 +71,8 @@ sunt obligatorii; `termen`, `prima_data`, `amanat_pana`, `link` pot lipsi sau fi
    → 201 `{"id": "m_<hex>", "push": {"incercat": true, "trimise": 1, "erori": [], "motiv": null}}`. Fără `push` în cerere nu se
    trimite nimic (`incercat: false`, `motiv: null`). `push: {}` înseamnă prioritate `normal`. `motiv`: `fcm_neconfigurat`
    (lipsește cheia de service account) sau `fara_tokenuri`. Când `trimise == 0`, asistentul cade pe Telegram (rezerva rămâne).
+   Orele de liniște (2026-12-05, `ASISTENT_LINISTE`, implicit `22:00-07:30`, ora României): în interval, o notificare `normal`
+   pleacă `silent` (fără sunet); `urgent` și `silent` rămân. Mesajul din fir nu se schimbă, doar notificarea (`prioritate_cu_liniste`).
 5. `GET /api/asistent/fir/noi` → lista mesajelor lui Ion cu `stare: "nou"`, cele mai vechi întâi.
 6. `POST /api/asistent/fir/<id>/stare` `{"stare": "preluat|gata|eroare", "task_id": "≤80 opțional", "mesaj": "≤300 opțional"}` →
    200 `{"ok", "id", "stare"}`; 404 necunoscut; tranziții permise: nou→preluat, preluat→gata|eroare, nou→gata|eroare; aceeași stare

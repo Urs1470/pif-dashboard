@@ -128,6 +128,7 @@ class Baza(CuAplicatia):
         self.env.start()
         self.addCleanup(self.env.stop)
         os.environ.pop('FCM_SERVICE_ACCOUNT_FILE', None)
+        os.environ['ASISTENT_LINISTE'] = ''                          # orele de liniste au testul lor; aici ora nu conteaza
         self.patch(self.app_module, 'RATE_LIMIT', 100000)           # limita de 60/min per IP nu e subiectul acestor teste
         fcm._CONT.update(cale=None, mtime=None, val=None)
 
@@ -906,6 +907,16 @@ class Push(Baza):
             self.push_gata()
         self.assertEqual([d[2] for d in self.date], ['NORMAL', 'NORMAL'])
         self.assertEqual([d[1]['prioritate'] for d in self.date], ['normal', 'silent'])
+
+    def test_noaptea_normal_pleaca_silent_urgent_ramane(self):
+        os.environ['ASISTENT_LINISTE'] = '22:00-07:30'
+        self.acum = datetime(2026, 12, 5, 21, 30, tzinfo=timezone.utc)      # 23:30 la Bucuresti
+        self.token_push()
+        for prioritate in ('normal', 'urgent'):
+            self.cu_push(prioritate)
+            self.push_gata()
+        self.assertEqual([d[1]['prioritate'] for d in self.date], ['silent', 'urgent'])
+        self.assertEqual([d[2] for d in self.date], ['NORMAL', 'HIGH'])
 
     def test_push_gol_inseamna_prioritate_normal(self):
         self.token_push()
@@ -6001,3 +6012,35 @@ class CarduriV110(Baza):
         m = self.mesaj(mid)
         self.assertEqual((m['tip'], m['titlu'], m['butoane'], m['text']), ('brief', 'Azi', ['deschide'], '1. Doua taskuri azi'))
 
+
+
+class TestOreDeLiniste(unittest.TestCase):
+    """Principiul 8 din decizia 2026-12-05-torq-definitiv: noaptea, `normal` pleaca `silent`; `urgent` ramane."""
+
+    def ora(self, h, m=0):
+        return datetime(2026, 12, 5, h, m, tzinfo=asistent.FUS_ION)
+
+    def test_noaptea_normal_devine_silent(self):
+        with mock.patch.dict(os.environ, {'ASISTENT_LINISTE': '22:00-07:30'}):
+            for h, m in ((22, 0), (23, 59), (0, 0), (3, 15), (7, 29)):
+                self.assertEqual(asistent.prioritate_cu_liniste('normal', self.ora(h, m)), 'silent', (h, m))
+            for h, m in ((7, 30), (12, 0), (21, 59)):
+                self.assertEqual(asistent.prioritate_cu_liniste('normal', self.ora(h, m)), 'normal', (h, m))
+
+    def test_urgent_si_silent_raman(self):
+        with mock.patch.dict(os.environ, {'ASISTENT_LINISTE': '22:00-07:30'}):
+            self.assertEqual(asistent.prioritate_cu_liniste('urgent', self.ora(3)), 'urgent')
+            self.assertEqual(asistent.prioritate_cu_liniste('silent', self.ora(12)), 'silent')
+
+    def test_ora_lui_ion_nu_utc(self):
+        with mock.patch.dict(os.environ, {'ASISTENT_LINISTE': '22:00-07:30'}):
+            utc = datetime(2026, 12, 5, 20, 30, tzinfo=timezone.utc)        # 22:30 la Bucuresti (EET, UTC+2)
+            self.assertEqual(asistent.prioritate_cu_liniste('normal', utc), 'silent')
+
+    def test_interval_in_aceeasi_zi_si_dezactivat(self):
+        with mock.patch.dict(os.environ, {'ASISTENT_LINISTE': '13:00-14:00'}):
+            self.assertEqual(asistent.prioritate_cu_liniste('normal', self.ora(13, 30)), 'silent')
+            self.assertEqual(asistent.prioritate_cu_liniste('normal', self.ora(14, 0)), 'normal')
+        for v in ('', 'oricand', '25:00-07:00', '08:00-08:00'):
+            with mock.patch.dict(os.environ, {'ASISTENT_LINISTE': v}):
+                self.assertEqual(asistent.prioritate_cu_liniste('normal', self.ora(3)), 'normal', v)
