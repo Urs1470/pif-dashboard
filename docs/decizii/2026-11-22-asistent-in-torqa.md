@@ -589,7 +589,7 @@ Rollback: `git revert`; `resurse` rămâne în `prezenta.json` (câmp pe care un
 
 ## v1.12 (2026-11-30, aditiv): calculatorul lui Torq și „Take over"
 
-*(v1.15 schimbă trei lucruri de mai jos: pif-dashboard nu mai pornește și nu mai oprește unitatea releului, `409 torq_lucreaza` a dispărut, `fir/noi` nu mai e gol cât ține preluarea; vezi „v1.15”. Restul rămâne valabil.)*
+*(v1.15 schimbă trei lucruri de mai jos: pif-dashboard nu mai pornește și nu mai oprește unitatea releului, `409 torq_lucreaza` a dispărut, `fir/noi` nu mai e gol cât ține preluarea; vezi „v1.15”. v1.18 a scos „Cardul înghețat” (cheia `browser` a mesajului). Restul rămâne valabil.)*
 
 Torq lucrează într-un browser pe laptop-server (kitul `tools/browser-mcp`, Knowledge). Torqa îi arată ultimul cadru („Torq's computer"), iar când Torq cere logarea, Ion apasă
 „Take over", scrie parola în browserul lui Torq direct de pe telefon și apasă „Give back". Contractul dintre piese: `Knowledge` (sesiunea P6 „computer", 2026-11-30); aici e doar partea
@@ -618,7 +618,7 @@ Pe disc, sub `CALC_DIR` = `PIF_CALCULATOR_DIR` (implicit `~/.local/state/asisten
   apare **o singură dată** un mesaj `intrebare` al lui Torq, „You left my browser without giving it back. Shall I go on?”, cu opțiunile `go_on` („Go on”) și `not_now` („Not now”). Mesajul se scrie înaintea
   trecerii pe `oprit`, cu un marcaj intern pe preluare: o scriere picată la mijloc nu dublează întrebarea.
 - **`GET /api/asistent/fir/noi`** întoarce `[]` cât preluarea e `pornire|activ`: conducătorul nu primește mesaje cât Ion tastează în browserul lui Torq; mesajele rămân în fir și ajung după predare sau expirare.
-- **Cardul înghețat** (`POST /fir/<id>/stare` cu `gata|eroare`, doar la tranziția reală; o reîncercare nu rescrie): dacă `cadru.jpg` e mai nou decât `preluat_la` al mesajului (momentul în care conducătorul
+- **Cardul înghețat** *(scos în v1.18: serverul nu mai copiază cadrul și nu mai pune `browser` pe niciun mesaj; vezi „v1.18”)* (`POST /fir/<id>/stare` cu `gata|eroare`, doar la tranziția reală; o reîncercare nu rescrie): dacă `cadru.jpg` e mai nou decât `preluat_la` al mesajului (momentul în care conducătorul
   l-a preluat; fără el, `ts`), cadrul se copiază ca atașament (`a_<12 hex>.jpg`, ca la urcare, nu se șterge) și ultimul mesaj al lui Torq din tură (`ts` ≥ preluare, nu cel `lucreaza`) primește
   `browser: {cadru, url, titlu, urma: [cel mult 6]}`; fără un asemenea mesaj intră un mesaj `info` („My browser, as I left it.”, `raspuns_la` = mesajul lui Ion) care poartă doar `browser`. Cheile `browser` și
   `eveniment` apar în mesaj doar când există (celelalte mesaje își păstrează forma). `preluat_la` stă pe rândul mesajului lui Ion și nu iese în `GET`.
@@ -628,7 +628,7 @@ Pe disc, sub `CALC_DIR` = `PIF_CALCULATOR_DIR` (implicit `~/.local/state/asisten
 - **Unitatea**: `calculator._unitate('start'|'stop')` rulează `systemctl --user <start|stop> --no-block browser-preluare.service`, fără shell, cu plafon de 10 s, cu mediul redus la `PATH`, `XDG_RUNTIME_DIR=/run/user/<uid>` și
   `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/<uid>/bus` (procesul gunicorn nu are sesiune de login). Testele o înlocuiesc; nicio probă nu cheamă systemctl.
 
-**Compatibilitate.** Pur aditiv: rute noi, `calculator` în `capabilitati` (Torqa arată „Torq's computer" doar dacă îl găsește acolo), `browser`/`eveniment` doar pe mesajele care le au. Un Torqa fără v1.12
+**Compatibilitate.** Pur aditiv: rute noi, `calculator` în `capabilitati` (Torqa arată „Torq's computer" doar dacă îl găsește acolo), `browser`/`eveniment` doar pe mesajele care le au (`browser` a plecat în v1.18). Un Torqa fără v1.12
 ignoră cheile noi și arată mesajele obișnuite (cardul înghețat fără `browser` e un mesaj `info` cu text; predarea e un mesaj al lui Ion cu text). Singura schimbare de comportament pentru conducător: `fir/noi` e gol cât
 Ion are browserul, și doar atunci.
 **Rollback.** `git revert` al commiturilor v1.12 (sau scos `calculator_bp` din `app.py`). `CALC_DIR` se poate șterge; `preluat_la`, `browser`, `eveniment` și `calculator_preluare` rămân pe rândurile din fir (câmpuri pe care
@@ -704,7 +704,7 @@ cunoaște extensiile noi), iar un mesaj cu `atasamente` pe rândul asistentului 
   extensie din lista refuzată (`html`, `htm`, `xhtml`, `shtml`, `svg`, `svgz`, `exe`, `dll`, `msi`, `com`, `scr`, `bat`, `cmd`, `ps1`, `vbs`, `jar`, `apk`) dă 415, deși ar fi UTF-8 valid. Alte scripturi (`.sh`, `.js`, `.py`)
   intră ca text simplu și se servesc `text/plain`, cu `nosniff`.
 - Antetul `Content-Disposition` nu are rezerva `filename="<nume ASCII>"` (contractul o lasă opțională): toate browserele și clientul Android citesc `filename*`.
-- Cadrul înghețat din v1.12 (`_ataseaza_cadru_inghetat`) se scrie ca până acum, `a_<id>.jpg` fără `.json`; se găsește, se servește cu numele `<id>.jpg` și intră în numărătoarea pe oră ca până acum.
+- Cadrul înghețat din v1.12 (`_ataseaza_cadru_inghetat`, scos în v1.18) se scria ca până acum, `a_<id>.jpg` fără `.json`; cele deja scrise se găsesc, se servesc cu numele `<id>.jpg` și intră în numărătoarea pe oră ca până acum.
 
 Rollback: `git revert` al commitului v1.13. Fără schemă, fără migrare.
 
@@ -743,7 +743,7 @@ Codul: `blueprints/asistent_loc.py` (regulile, o singură dată), `blueprints/as
 
 **3. `loc` explicit.** Mesajul asistentului (token de mașină) poate trimite `loc` în corp: una din cele 5 valori, altfel 400 `corpul.loc: una din chat|lucru|activitate|sistem|idei`, fără nicio scriere. Câștigă în fața regulilor;
 `null` = ca și cum n-ar fi trimis. Câmpul e acceptat și de la Ion (sesiune, token de dispozitiv sau de mașină cu `cine: ion`), dar valoarea lui se ignoră, oricare ar fi: mesajul lui Ion e mereu `chat` (nu se respinge). Mesajele pe care
-le scrie serverul trec prin aceleași reguli: întrebarea de la expirarea preluării și linia „I logged in…” sunt `chat`; cardul înghețat al browserului (`info`, v1.12) se scrie cu `loc: chat` explicit. Regula se aplică în magazia firului
+le scrie serverul trec prin aceleași reguli: întrebarea de la expirarea preluării și linia „I logged in…” sunt `chat`; cardul înghețat al browserului (`info`, v1.12; scos în v1.18) se scria cu `loc: chat` explicit. Regula se aplică în magazia firului
 (`Tranzactie.adauga`), deci și importul din `fir.jsonl` și transcrierea vocală (v1.8) o primesc. `PUT /api/asistent/fir/<id>`, `.../detalii`, `.../stare`, răspunsul la întrebare și Stop nu schimbă `loc`.
 
 **4. Citirea.** Fiecare mesaj din `GET /api/asistent` (tot firul, `?dupa=`), `fir/noi` și fluxul SSE poartă `loc`. `GET /api/asistent?loc=chat,lucru` (listă separată prin virgulă; spațiile se taie, duplicatele se ignoră; o valoare
@@ -799,7 +799,7 @@ Ce se adaugă:
   `preluare_id` sau cu `cadre` nenumeric înseamnă 0. Releul vede `preluare.json` trecut pe `oprit` în cel mult o secundă și închide clientul cu 1001, deci predarea nu mai așteaptă oprirea unei unități.
 
 Neschimbat: regula tokenului (tokenul de mașină primește 403 `doar_ion` pe cele trei rute de scriere; sesiunea cu CSRF și tokenul de dispozitiv trec), biletul (43 de caractere, 60 s, doar sha256 pe disc),
-expirarea la 15 minute cu o singură întrebare a lui Torq, cardul înghețat, `PIF_CALCULATOR_PRELUARE=1` ca întrerupător (rutele dau 503 `preluare_oprita` și `capabilitati` fără `preluare` cât lipsește),
+expirarea la 15 minute cu o singură întrebare a lui Torq, `PIF_CALCULATOR_PRELUARE=1` ca întrerupător (rutele dau 503 `preluare_oprita` și `capabilitati` fără `preluare` cât lipsește),
 `PIF_CALCULATOR_RELEU_VERIFICAT` nelăsat setat, regula 1 (serverul nu primește și nu ține cadre de preluare).
 
 **Compatibilitate.** Un Torqa fără v1.15 ignoră `releu_gata`. Un dashboard v1.15 cu un kit vechi pe server (releul pornit de unitatea `browser-preluare.service`, nu mereu) răspunde 503 `releu_indisponibil` la Take over: de aceea
@@ -848,6 +848,24 @@ Exemplu, un `lucreaza` cu pași (corpul unui `POST /api/asistent/fir`):
 ```
 
 Rollback: `git revert`; rândurile scrise rămân cu câmpurile în plus, ignorate.
+
+## v1.18 (2026-12-06, scoatere): cardul înghețat al browserului a plecat
+
+Cardul înghețat din v1.12 (cheia `browser` a mesajului) era moștenire a chatului vechi. Torqa nu o mai citește: linia de lucru a lui Torq arată pașii, browserul viu și Take over (decizia Knowledge
+`references/decizii/2026-12-05-chat-unic-browser-comun.md`). Serverul scria totuși câte un JPEG pe tură și putea lăsa în chat rândul gol „My browser, as I left it.”.
+
+Ce nu mai face:
+- **`POST /fir/<id>/stare`** cu `gata|eroare` doar schimbă starea: nu mai copiază `cadru.jpg` ca atașament `a_<12 hex>.jpg`, nu mai pune `browser` pe ultimul mesaj al lui Torq și nu mai adaugă
+  mesajul `info` „My browser, as I left it.”. Dispar `asistent._ataseaza_cadru_inghetat`, `calculator.cadru_inghetat`, `calculator.TEXT_CARD_INGHETAT` și `calculator.URMA_FIR`.
+- **Cheia `browser` nu mai iese** în `GET /api/asistent`, `fir/noi` și fluxul SSE, nici pe rândurile vechi care o au pe disc; `eveniment` (predarea) rămâne.
+
+Ce rămâne neschimbat: `cadru.jpg` și `browser.json` (le scrie proxy-ul) se citesc în continuare, pentru `GET /api/asistent/calculator` (câmpul `browser` al acelui răspuns, alt câmp decât cel al mesajului) și
+`GET …/calculator/cadru`, adică pentru browserul viu din Torqa. `preluat_la` se scrie în continuare pe mesajul lui Ion (nu iese în `GET`), dar nu îl mai citește nimeni.
+
+**Compatibilitate.** Scoatere de câmp, dar fără cititor: Torqa nu citea `browser` pe mesaj. Un Torqa vechi care l-ar fi citit arată rândul „My browser, as I left it.” doar pe mesajele deja scrise (nu mai apar altele).
+Capabilitățile nu se schimbă. Fără schemă, fără migrare: rândurile vechi își păstrează `browser` pe disc (inofensiv, nu se mai servește), iar atașamentele `a_<id>.jpg` rămân și se servesc.
+
+**Rollback.** `git revert` al commitului v1.18; nimic de refăcut pe date.
 
 ## Ce nu intră
 

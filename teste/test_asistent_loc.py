@@ -2,8 +2,8 @@
 
   - regulile: fiecare din cele 9, cu cate un caz (si cazurile de margine ale regulilor 4 si 5);
   - `loc` explicit in corpul asistentului (bate regulile; valoare gresita = 400, nimic scris) si mesajul lui Ion, mereu `chat`;
-  - editarile si schimbarile de stare nu schimba `loc` (mesajele scrise de server: `test_calculator.py`, `loc` pe linia de predare, intrebarea de
-    expirare si cardul inghetat);
+  - editarile si schimbarile de stare nu schimba `loc` (mesajele scrise de server: `test_calculator.py`, `loc` pe linia de predare si intrebarea de
+    expirare);
   - completarea randurilor vechi la migrarea v49 -> v50 (in ordinea firului, idempotenta, un rand cu `loc` nu se atinge);
   - plafonul pe fiecare `loc` (chat 500, restul 300) cu protectiile lui;
   - push-ul: doar la cerere (`push` in corp), la fel pe orice `loc`;

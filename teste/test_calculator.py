@@ -11,7 +11,7 @@ Ce se pazeste, tacut daca se strica:
     (`releu.json`, acelasi `preluare_id`); fara cadre `gata` se poarta ca `renunt`; `renunt` nu pune nimic; `parola_neimpartita` doar cu
     `PIF_CALCULATOR_RELEU_VERIFICAT=1`; o retrimitere da acelasi raspuns fara mesaj nou; nicio comanda systemctl nu mai exista in modul;
   - `GET .../fir/noi` da mesajele si cat dureaza preluarea (v1.15); la 15 minute fara predare starea trece pe `oprit` si apare o singura intrebare a lui Torq;
-  - la sfarsitul turei (`stare` gata|eroare) cadrul inghetat intra in fir ca atasament si `browser` pe ultimul mesaj al lui Torq din tura (sau pe un `info`);
+  - la sfarsitul turei (`stare` gata|eroare) nu se mai copiaza nimic din browser (cardul inghetat din v1.12 a plecat in v1.18): niciun atasament, niciun `browser`, niciun `info`;
   - serverul nu are nicio ruta care primeste un cadru: nicio PUT/DELETE, trei POST-uri care nu scriu `cadru.jpg`.
 Directorul calculatorului si cel al asistentului sunt temporare, ascultarea releului e inlocuita (nicio proba nu deschide un port), ceasul e al testului.
 """
@@ -661,162 +661,45 @@ class Expirare(Calculator):
         self.assertEqual(len(self.intrebari()), 1)
 
 
-# --------------------------------------------------------------------------- cadrul inghetat la sfarsitul turei
+# --------------------------------------------------------------------------- `preluat_la` (ce a ramas din cardul inghetat, scos in v1.18)
 
-class CadruInghetat(Calculator):
-
-    def tura(self, text='Fa ceva in browser'):
-        """Un mesaj al lui Ion preluat de conducator la ACUM (ceasul ramane la ACUM)."""
-        id_ = self.scrie_ion(text=text).get_json()['id']
-        self.assertEqual(self.stare(id_, 'preluat').status_code, 200)
-        return id_
-
-    def mesaj(self, id_):
-        return [m for m in self.fir() if m['id'] == id_][0]
-
-    def atasamente(self):
-        d = os.path.join(self.dir, 'atasamente')
-        return sorted(os.listdir(d)) if os.path.isdir(d) else []
-
-    def urma(self, k):
-        return [{'la': '2026-11-22T08:00:%02d' % i, 'text': 'pas %d' % i} for i in range(k)]
+class PreluatLa(Calculator):
 
     def test_preluat_la_se_pune_cand_conducatorul_preia_mesajul(self):
-        id_ = self.tura()
+        id_ = self.scrie_ion(text='Fa ceva in browser').get_json()['id']
+        self.assertEqual(self.stare(id_, 'preluat').status_code, 200)
         rand = [r for r in self.randuri('fir.jsonl') if r['id'] == id_][0]
         self.assertEqual(rand['preluat_la'], '2026-11-22T08:00:00Z')
-        self.assertNotIn('preluat_la', self.mesaj(id_), 'campul nu iese in contract')
+        self.assertNotIn('preluat_la', [m for m in self.fir() if m['id'] == id_][0], 'campul nu iese in contract')
 
-    def test_ultimul_mesaj_al_lui_torq_din_tura_primeste_cardul(self):
-        vechi = self.scrie_asistent(text='din tura de ieri').get_json()['id']
-        self.avanseaza(minutes=1)
-        ion = self.tura()
-        self.avanseaza(seconds=10)
-        self.cadru(n=9, url='https://www.emag.ro/cos', titlu='Cosul meu', urma=self.urma(9))
-        self.avanseaza(seconds=10)
-        primul = self.scrie_asistent(text='Am deschis cosul').get_json()['id']
-        ultim = self.scrie_asistent(tip='raspuns', text='Gata, cosul e gol').get_json()['id']
-        lucreaza = self.scrie_asistent(tip='lucreaza', text='Mai lucrez').get_json()['id']
-        self.avanseaza(seconds=10)
-        self.assertEqual(self.stare(ion, 'gata').status_code, 200)
-        b = self.mesaj(ultim)['browser']
-        self.assertEqual((b['url'], b['titlu']), ('https://www.emag.ro/cos', 'Cosul meu'))
-        self.assertEqual([x['text'] for x in b['urma']], ['pas %d' % i for i in range(3, 9)], 'cel mult 6, cele noi la sfarsit')
-        self.assertRegex(b['cadru'], r'a_[0-9a-f]{12}')
-        self.assertEqual(set(b), {'cadru', 'url', 'titlu', 'urma'})
-        for id_ in (vechi, primul, lucreaza, ion):
-            self.assertNotIn('browser', self.mesaj(id_), 'doar ultimul mesaj, si nu cel `lucreaza`')
-        self.assertEqual(self.atasamente(), [b['cadru'] + '.jpg'])
-        a = self.client.get('/api/asistent/atasamente/%s' % b['cadru'], headers=self.h(DEVICE))
-        self.assertEqual((a.status_code, a.mimetype, a.data), (200, 'image/jpeg', FRAME + b'-9'))
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.dir, 'atasamente', b['cadru'] + '.jpg')).st_mode), 0o600)
-
-    def test_cadrul_e_inghetat_in_tura_nu_se_schimba_cand_proxy_scrie_altul(self):
-        ion = self.tura()
-        self.avanseaza(seconds=5)
-        self.cadru(n=1)
-        self.scrie_asistent(tip='raspuns', text='Gata')
-        self.stare(ion, 'gata')
-        browser = [m for m in self.fir() if m['cine'] == 'asistent'][0]['browser']
-        self.cadru(n=2)
-        a = self.client.get('/api/asistent/atasamente/%s' % browser['cadru'], headers=self.h(DEVICE))
-        self.assertEqual(a.data, FRAME + b'-1')
-
-    def test_eroare_ataseaza_si_ea_cadrul(self):
-        ion = self.tura()
-        self.avanseaza(seconds=5)
-        self.cadru(n=4)
-        ultim = self.scrie_asistent(tip='raspuns', text='Nu am reusit').get_json()['id']
-        self.assertEqual(self.stare(ion, 'eroare', mesaj='a picat').status_code, 200)
-        self.assertIn('browser', self.mesaj(ultim))
-
-    def test_o_reincercare_a_aceleiasi_stari_nu_ataseaza_a_doua_oara(self):
-        ion = self.tura()
-        self.avanseaza(seconds=5)
-        self.cadru(n=4)
-        self.scrie_asistent(tip='raspuns', text='Gata')
-        self.stare(ion, 'gata')
-        self.assertEqual(self.stare(ion, 'gata').status_code, 200)
-        self.assertEqual(len(self.atasamente()), 1)
-        self.assertEqual(len([m for m in self.fir() if 'browser' in m]), 1)
-
-    def test_fara_mesaj_al_lui_torq_in_tura_intra_un_mesaj_info_cu_browser(self):
-        self.scrie_asistent(text='mesaj de dinaintea turei')
-        self.avanseaza(minutes=1)
-        ion = self.tura()
-        self.avanseaza(seconds=5)
-        self.cadru(n=6, urma=self.urma(2))
-        self.avanseaza(seconds=5)
-        self.stare(ion, 'gata')
-        info = self.fir()[-1]
-        self.assertEqual((info['cine'], info['tip'], info['raspuns_la'], info['text']), ('asistent', 'info', ion, 'My browser, as I left it.'))
-        self.assertEqual(info['loc'], 'chat', 'v1.14: cardul inghetat al browserului e in chat')
-        self.assertEqual([info['browser'][k] for k in ('url', 'titlu')], ['https://www.emag.ro/cart', 'Cos'])
-        self.assertEqual(len(info['browser']['urma']), 2)
-        self.assertNotIn('browser', self.fir()[0], 'mesajul de dinaintea turei ramane neatins')
-        self.assertEqual(info['optiuni'], [])
-
-    def test_doar_un_mesaj_lucreaza_in_tura_nu_il_primeste_pe_el(self):
-        ion = self.tura()
-        self.avanseaza(seconds=5)
-        self.cadru(n=6)
-        lucreaza = self.scrie_asistent(tip='lucreaza', text='Lucrez').get_json()['id']
-        self.stare(ion, 'gata')
-        self.assertNotIn('browser', self.mesaj(lucreaza))
-        self.assertEqual(self.fir()[-1]['tip'], 'info')
-        self.assertIn('browser', self.fir()[-1])
-
-    def test_cadru_mai_vechi_decat_tura_nu_se_ataseaza(self):
-        self.cadru(n=1, vechime_s=120)                                      # de dinaintea turei
-        ion = self.tura()
-        self.scrie_asistent(tip='raspuns', text='Gata fara browser')
-        self.avanseaza(seconds=5)
-        self.stare(ion, 'gata')
-        self.assertEqual(self.atasamente(), [])
-        self.assertEqual([m for m in self.fir() if 'browser' in m], [])
-        self.assertEqual(len(self.fir()), 2, 'niciun mesaj info nou')
-
-    def test_cadru_scris_in_aceeasi_secunda_cu_preluarea_nu_e_mai_nou(self):
-        ion = self.tura()
-        self.cadru(n=1, vechime_s=0)                                        # mtime == preluat_la
-        self.stare(ion, 'gata')
-        self.assertEqual(self.atasamente(), [])
-
-    def test_fara_cadru_sau_cu_un_fisier_care_nu_e_jpeg_tura_se_incheie_normal(self):
-        for continut in (None, b'nu e o imagine'):
-            with self.subTest(continut=continut):
-                for nume in os.listdir(self.calc) if os.path.isdir(self.calc) else ():
-                    os.remove(self.cale(nume))
-                ion = self.tura()
+    def test_sfarsitul_turei_nu_ataseaza_cadrul_si_nu_pune_browser_pe_niciun_mesaj(self):
+        """v1.18: cu un cadru mai nou decat tura, `gata` si `eroare` nu mai copiaza nimic si nu mai adauga mesaje."""
+        for stare in ('gata', 'eroare'):
+            with self.subTest(stare=stare):
+                ion = self.scrie_ion(text='Fa ceva in browser').get_json()['id']
+                self.assertEqual(self.stare(ion, 'preluat').status_code, 200)
                 self.avanseaza(seconds=5)
-                if continut is not None:
-                    self.cadru(frame=continut)
-                self.avanseaza(seconds=5)
-                self.assertEqual(self.stare(ion, 'gata').status_code, 200)
-        self.assertEqual(self.atasamente(), [])
+                self.cadru(n=9, url='https://www.emag.ro/cos', titlu='Cosul meu', urma=[{'la': '2026-11-22T08:00:01', 'text': 'pas'}])
+                ultim = self.scrie_asistent(tip='raspuns', text='Gata').get_json()['id']
+                inainte = len(self.fir())
+                self.assertEqual(self.stare(ion, stare).status_code, 200)
+                self.assertEqual(len(self.fir()), inainte, 'niciun mesaj `info` nou')
+                for m in self.fir():
+                    self.assertNotIn('browser', m)
+                self.assertNotIn('My browser, as I left it.', [m['text'] for m in self.fir()])
+                d = os.path.join(self.dir, 'atasamente')
+                self.assertEqual(os.listdir(d) if os.path.isdir(d) else [], [])
+                self.assertEqual(self.client.get('/api/asistent/calculator/cadru', headers=self.h(DEVICE)).data, FRAME + b'-9', 'browserul viu isi vede cadrul')
+                self.assertTrue(ultim)
 
-    def test_mesaj_ion_fara_preluat_foloseste_ts_ca_inceput_de_tura(self):
-        self.cadru(n=1, vechime_s=60)                                       # inainte de mesaj: nu conteaza
-        ion = self.scrie_ion().get_json()['id']
-        self.assertEqual(self.stare(ion, 'gata').status_code, 200)
-        self.assertEqual(self.atasamente(), [])
-        ion = self.scrie_ion().get_json()['id']
-        self.avanseaza(seconds=5)
-        self.cadru(n=2)
-        self.assertEqual(self.stare(ion, 'gata').status_code, 200)
-        self.assertEqual(len(self.atasamente()), 1)
-
-    def test_scrierea_firului_care_pica_nu_lasa_atasament(self):
-        ion = self.tura()
-        self.avanseaza(seconds=5)
-        self.cadru(n=1)
-        with self.comit_pica():
-            r = self.stare(ion, 'gata')
-        self.assertEqual(r.status_code, 500)
-        self.assertEqual(self.atasamente(), [], 'fisierul scris inainte de COMMIT se scoate')
-        self.assertEqual(self.mesaj(ion)['stare'], 'preluat', 'tranzitia nu s-a facut: conducatorul reincearca')
-        self.assertEqual(self.stare(ion, 'gata').status_code, 200)
-        self.assertEqual(len(self.atasamente()), 1)
+    def test_un_browser_ramas_pe_un_rand_vechi_nu_mai_iese_in_get(self):
+        """Randurile scrise in v1.12-v1.17 pot avea `browser`: se citesc, dar cheia nu se mai serveste (`eveniment` ramane)."""
+        self.scrie_randuri('fir.jsonl', [{'id': 'm_000001', 'ts': '2026-11-22T08:00:00Z', 'cine': 'asistent', 'tip': 'info', 'text': 'My browser, as I left it.',
+                                          'browser': {'cadru': 'a_' + 'c' * 12, 'url': None, 'titlu': None, 'urma': []},
+                                          'eveniment': {'fel': 'predare', 'origine': ORIGINE, 'la': '2026-11-22T08:00:00Z', 'parola_neimpartita': False}}])
+        m = self.fir()[0]
+        self.assertNotIn('browser', m)
+        self.assertEqual(m['eveniment']['fel'], 'predare')
 
 
 # --------------------------------------------------------------------------- serverul nu primeste cadre

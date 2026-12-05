@@ -26,7 +26,7 @@
 #   detalii/<id>.md  detaliile (Markdown) unui mesaj al asistentului, un fisier per mesaj (v1.2), atomic
 #   atasamente/<id>.<ext>  fisierele atasate mesajelor (v1.7: poze, PDF; v1.13: + GIF, xlsx, docx, pptx, md, csv, txt), atomic; nu se sterg (inca)
 #   atasamente/<id>.json   numele pastrat, tipul, marimea, sha256 si momentul unui atasament (v1.13), atomic, scris INAINTEA fisierului de date;
-#                          lipseste la atasamentele din v1.7 si la cadrele inghetate (v1.12): atunci numele e `<id>.<ext>`
+#                          lipseste la atasamentele din v1.7 si la cadrele inghetate scrise in v1.12-v1.17: atunci numele e `<id>.<ext>`
 #   live/<id>.json   textul partial al raspunsului la un mesaj al lui Ion, cat il scrie asistentul (v1.3), atomic;
 #                    efemer: se matura la 15 minute
 #
@@ -90,9 +90,9 @@
 # v1.12 (calculatorul lui Torq si Take over; rutele sunt in `blueprints/calculator.py`): `GET /api/asistent/calculator` (ultimul cadru din browserul lui Torq si starea
 # preluarii), `.../calculator/cadru` (JPEG, ETag, 304), `POST .../calculator/preluare`, `.../preluare/bilet`, `.../predare` (Ion preia browserul de pe telefon si il da inapoi; refuza
 # tokenul de masina cu 403, 409 cat o tura ruleaza). Aici: `fir/noi` da `[]` cat preluarea e `pornire|activ` (conducatorul nu primeste mesaje cat Ion tasteaza in browser);
-# `preluat_la` pe mesajul lui Ion (cand l-a preluat conducatorul); la sfarsitul turei (`stare` gata|eroare), daca browserul s-a miscat in tura, ultimul cadru se copiaza ca atasament
-# si ultimul mesaj al lui Torq din tura primeste `browser {cadru, url, titlu, urma}` (cardul inghetat; fara mesaj in tura, un mesaj `info` care il poarta); `browser` si `eveniment`
-# (`{fel: predare, origine, la, parola_neimpartita}` pe mesajul lui Ion de la predare) apar in mesaj doar cand exista (celelalte mesaje isi pastreaza forma). `capabilitati`: `calculator`. Fara schema, fara migrare.
+# `preluat_la` pe mesajul lui Ion (cand l-a preluat conducatorul); `eveniment` (`{fel: predare, origine, la, parola_neimpartita}` pe mesajul lui Ion de la predare) apare in mesaj
+# doar cand exista (celelalte mesaje isi pastreaza forma). `capabilitati`: `calculator`. Fara schema, fara migrare. (v1.12 mai punea la sfarsitul turei un card inghetat,
+# `browser {cadru, url, titlu, urma}`, pe ultimul mesaj al lui Torq; a plecat in v1.18.)
 #
 # v1.13 (fisiere in fir, in ambele sensuri; decizia 2026-11-22-asistent-in-torqa.md, sectiunea v1.13): `POST /api/asistent/atasamente` primeste si GIF, xlsx, docx, pptx
 # (ZIP cu membrii potriviti, fara macro-uri), Markdown, CSV si text UTF-8 (tipul tot dupa octeti; numele conteaza doar la texte; HTML, SVG, executabile, ZIP necunoscut,
@@ -110,6 +110,10 @@
 # v1.16 (setarile lui Torq): `GET`/`PUT /api/asistent/setari` {reguli: fara|intreaba|lasa|niciodata, liniste: "HH:MM-HH:MM" | ""}, in `app_settings`; `prioritate_cu_liniste`
 # citeste valoarea stocata inaintea `ASISTENT_LINISTE`. `capabilitati`: `setari`. v1.17: `lucreaza` poate purta `pasi` si `pasi_total` (1-1000), pastrate la `PUT fir/<id>`;
 # `capabilitati`: `pasi-lucru`. Fara schema.
+#
+# v1.18 (scoatere): cardul inghetat al browserului de la sfarsitul turei (v1.12) a plecat: serverul nu mai copiaza `cadru.jpg` ca atasament, nu mai pune `browser` pe niciun mesaj si
+# nu mai adauga mesajul `info` „My browser, as I left it.”. Torqa nu citea campul (linia de lucru arata pasii, browserul viu si Take over). `cadru.jpg` si `browser.json` raman
+# pentru `GET calculator` si `calculator/cadru`. Fara schema, fara migrare; un `browser` ramas pe randuri vechi nu mai iese in `GET`.
 #
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
@@ -1070,8 +1074,8 @@ def _mesaj(r, cu_detalii):
             'are_detalii': r['id'] in cu_detalii,
             'rev': _rev(r),
             'loc': r['loc'] if r.get('loc') in LOCURI else 'chat',             # v1.14: unde se arata mesajul (orice rand are `loc` dupa migrarea v50)
-            # v1.12: doar cand mesajul le are (cardul inghetat al browserului, evenimentul de predare); celelalte mesaje isi pastreaza forma
-            **{c: r[c] for c in ('browser', 'eveniment') if isinstance(r.get(c), dict)},
+            # v1.12: doar cand mesajul il are (evenimentul de predare); celelalte mesaje isi pastreaza forma. v1.18: `browser` (cardul inghetat) nu se mai serveste
+            **{c: r[c] for c in ('eveniment',) if isinstance(r.get(c), dict)},
             # v1.17: doar la `lucreaza` cand lucrarea isi stie totalul; celelalte mesaje isi pastreaza forma
             **({'pasi_total': r['pasi_total']} if isinstance(r.get('pasi_total'), int) and not isinstance(r.get('pasi_total'), bool) else {})}
 
@@ -1343,50 +1347,6 @@ def _calculator():
     """Modulul `calculator`, la prima folosire: el importa `asistent` (mesajele, atasamentele), deci un import la nivel de modul aici ar fi circular."""
     from blueprints import calculator
     return calculator
-
-
-def _ataseaza_cadru_inghetat(fir, ion):
-    """Sfarsitul turei mesajului `ion` (tocmai trecut pe `gata` sau `eroare`, in tranzactia `fir`): daca browserul lui Torq s-a miscat in tura (`cadru.jpg` mai nou
-    decat `preluat_la`, sau decat `ts` cand mesajul n-a trecut prin `preluat`), cadrul se copiaza ca atasament (`a_<12 hex>.jpg`, ca la urcare) si ultimul mesaj al
-    asistentului din tura (cu `ts` de la preluare incoace, nu cel de tip `lucreaza`, care se rescrie) primeste `browser {cadru, url, titlu, urma <= 6}`. Fara un
-    asemenea mesaj se adauga unul `info` care poarta doar `browser`. Cadrul lipsa, ilizibil sau care nu e JPEG nu atinge tura. Fisierul atasamentului se scoate
-    daca scrierea firului pica dupa el. Intoarce id-ul atasamentului sau None."""
-    dupa = _moment_sau_none(ion.get('preluat_la')) or _moment_sau_none(ion.get('ts'))
-    inghetat = _calculator().cadru_inghetat(dupa) if dupa is not None else None
-    if inghetat is None:
-        return None
-    octeti, browser = inghetat
-    acum = _acum()
-    while True:
-        id_ = 'a_' + secrets.token_hex(6)
-        if _gaseste_atasament(id_) is None:
-            break
-    nume = os.path.join(D_ATASAMENTE, '%s.jpg' % id_)
-    _scrie_atomic(nume, octeti, acum)
-    try:
-        browser = {'cadru': id_, 'url': browser['url'], 'titlu': browser['titlu'], 'urma': browser['urma']}
-        tinta = None
-        for r in reversed(asistent_fir.ale_asistentului(fir.conn)):
-            ts = _moment_sau_none(r.get('ts'))
-            if ts is None or ts < dupa:
-                break
-            if r.get('tip') != 'lucreaza':
-                tinta = r
-                break
-        if tinta is not None:
-            tinta['browser'] = browser
-            fir.salveaza(tinta)
-        else:
-            fir.adauga({'id': _id_mesaj(fir), 'ts': _z(acum), 'cine': 'asistent', 'tip': 'info', 'titlu': None,
-                        'text': _calculator().TEXT_CARD_INGHETAT, 'sursa': None, 'item_id': None, 'task_id': None, 'link': None,
-                        'butoane': [], 'raspuns_la': ion['id'], 'stare': None, 'stare_detaliu': None, 'via': None,
-                        'optiuni': [], 'masina': None, 'ref': None, 'raspuns': None, 'sugestii': [], 'pasi': [],
-                        'durata_s': None, 'browser': browser, 'loc': 'chat'})   # cardul inghetat raspunde in chat: loc explicit, nu din reguli
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.remove(_cale(nume))
-        raise
-    return id_
 
 
 # --------------------------------------------------------------------------- live (v1.3)
@@ -2222,8 +2182,7 @@ def get_oprire(id_):
 def post_stare(id_):
     """Asistentul schimba starea unui mesaj al lui Ion: nou->preluat, preluat->gata|eroare,
     nou->gata|eroare. Aceeasi stare a doua oara: 200 fara rescriere (o reincercare); orice alta
-    tranzitie: 409. 404 mesaj necunoscut. Corp: {stare, task_id?, mesaj?}. Raspuns: {ok, id, stare}. v1.12: la `gata|eroare`, daca browserul lui Torq
-    s-a miscat in tura, cadrul inghetat intra in fir (`_ataseaza_cadru_inghetat`)."""
+    tranzitie: 409. 404 mesaj necunoscut. Corp: {stare, task_id?, mesaj?}. Raspuns: {ok, id, stare}."""
     corp, eroare = _corp_json(MAX_CORP)
     if eroare:
         return eroare
@@ -2236,7 +2195,6 @@ def post_stare(id_):
         return _eroare(400, str(e))
     if not _RE_MSG.fullmatch(id_):
         return _eroare(404, 'mesaj necunoscut')
-    cadru_id = None
     try:
         with _fir_scriere() as fir:
             rand = fir.rand(id_)
@@ -2256,12 +2214,7 @@ def post_stare(id_):
                 if mesaj is not None:
                     rand['stare_detaliu'] = mesaj
                 fir.salveaza(rand)
-                if stare in ('gata', 'eroare'):
-                    cadru_id = _ataseaza_cadru_inghetat(fir, rand)   # v1.12: cardul inghetat al browserului, doar la tranzitia reala (o reincercare nu rescrie)
     except _ERORI_STOCARE:
-        if cadru_id is not None:                              # COMMIT-ul a picat dupa ce atasamentul era scris: fara mesaj care sa-l poarte, fisierul se scoate
-            with contextlib.suppress(OSError):
-                os.remove(_cale(os.path.join(D_ATASAMENTE, '%s.jpg' % cadru_id)))
         logger.exception('Asistent: scrierea firului a esuat')
         return _eroare(500, 'Eroare pe disc la salvarea firului.')
     return jsonify({'ok': True, 'id': id_, 'stare': stare})

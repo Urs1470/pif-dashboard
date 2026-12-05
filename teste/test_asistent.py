@@ -4811,7 +4811,7 @@ class FisiereV113(Baza):
         self.assertEqual((m['atasamente'], m['fisiere']), ([id_], []))
 
     def test_cadrul_inghetat_ramane_atasament_fara_json(self):
-        # `_ataseaza_cadru_inghetat` scrie `a_<id>.jpg` direct, ca in v1.12: fisierul se gaseste si se serveste, cu numele implicit
+        # cadrele inghetate scrise in v1.12-v1.17 (scoase in v1.18) sunt `a_<id>.jpg` fara `.json`: fisierul se gaseste si se serveste, cu numele implicit
         id_ = 'a_' + 'c' * 12
         self.scrie_vechi(id_, JPEG, 'jpg')
         r = self.descarca(id_)

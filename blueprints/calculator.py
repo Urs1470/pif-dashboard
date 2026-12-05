@@ -71,7 +71,6 @@ BILET_S = 60                         # un bilet se foloseste in cel mult un minu
 CADRU_ACTIV_S = 30                   # `browser.activ`: cadrul are sub atatea secunde
 REPETARE_PREDARE_S = 10 * 60         # cat timp o predare repetata intoarce raspunsul primei
 URMA_MAX = 12                        # linii de urma in `GET calculator`
-URMA_FIR = 6                         # linii de urma pe cardul inghetat din fir
 MAX_CORP = 4 * 1024
 MAX_JSON_BROWSER = 64 * 1024
 MAX_URL, MAX_TITLU, MAX_LINIE_URMA = 2000, 300, 200
@@ -84,7 +83,6 @@ CAMPURI_PREDARE = frozenset(('motiv', 'origine'))
 
 TEXT_EXPIRARE = 'You left my browser without giving it back. Shall I go on?'
 OPTIUNI_EXPIRARE = [{'id': 'go_on', 'eticheta': 'Go on'}, {'id': 'not_now', 'eticheta': 'Not now'}]
-TEXT_CARD_INGHETAT = 'My browser, as I left it.'
 
 _RE_ETICHETA_HOST = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 _RE_ORIGINE = re.compile(r'https://([a-z0-9.-]{1,253})(?::([0-9]{1,5}))?')
@@ -396,20 +394,6 @@ def _citeste_browser():
     activ = stat is not None and (_acum().timestamp() - stat.st_mtime) < CADRU_ACTIV_S
     return {'n': n, 'url': url, 'titlu': _text_curat(d.get('titlu'), MAX_TITLU), 'la': la, 'activ': bool(activ),
             'urma': urma[-URMA_MAX:]}
-
-
-def cadru_inghetat(dupa):
-    """Pentru cardul inghetat de la sfarsitul turei (asistent.py, `POST /fir/<id>/stare`): `(octeti JPEG, {url, titlu, urma <= 6})` daca `cadru.jpg` e mai
-    nou decat `dupa` (datetime: preluarea mesajului lui Ion), altfel None. Un cadru ilizibil, prea mare sau care nu e JPEG da None (turei nu i se
-    adauga nimic, dar nici nu cade)."""
-    stat = _stat_cadru()
-    if stat is None or stat.st_mtime <= dupa.timestamp() or stat.st_size > asistent.MAX_ATASAMENT:
-        return None
-    octeti = _citeste_cadru_brut()
-    if octeti is None:
-        return None
-    b = _citeste_browser() or {}
-    return octeti, {'url': b.get('url'), 'titlu': b.get('titlu'), 'urma': (b.get('urma') or [])[-URMA_FIR:]}
 
 
 def _citeste_cadru_brut():
