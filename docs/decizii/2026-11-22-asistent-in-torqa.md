@@ -589,6 +589,8 @@ Rollback: `git revert`; `resurse` rămâne în `prezenta.json` (câmp pe care un
 
 ## v1.12 (2026-11-30, aditiv): calculatorul lui Torq și „Take over"
 
+*(v1.15 schimbă trei lucruri de mai jos: pif-dashboard nu mai pornește și nu mai oprește unitatea releului, `409 torq_lucreaza` a dispărut, `fir/noi` nu mai e gol cât ține preluarea; vezi „v1.15”. Restul rămâne valabil.)*
+
 Torq lucrează într-un browser pe laptop-server (kitul `tools/browser-mcp`, Knowledge). Torqa îi arată ultimul cadru („Torq's computer"), iar când Torq cere logarea, Ion apasă
 „Take over", scrie parola în browserul lui Torq direct de pe telefon și apasă „Give back". Contractul dintre piese: `Knowledge` (sesiunea P6 „computer", 2026-11-30); aici e doar partea
 pif-dashboard, în `blueprints/calculator.py` (`asistent.py` doar se leagă de ea). pif-dashboard e poșta și casierul: **imaginea preluării nu trece niciodată pe aici**: telefonul vorbește
@@ -770,6 +772,46 @@ sintetică; legăturile reale mută o parte din `info`, `lucreaza` și `rezultat
 **9. Compatibilitate și rollback.** Aditiv pentru APK-ul instalat: un Torqa vechi ignoră `loc` și vede tot firul ca înainte (`?loc=` e opțional). Singura schimbare vizibilă fără clientul nou e plafonul: un fir poate ține acum, în total, până la 1 700 de rânduri
 (500 + 4 × 300) în loc de 500, iar `GET` dă tot ultimele 100 din tot firul. Rollback: `git revert`; coloana `loc` și `loc`-ul din documente rămân neutilizate, iar codul vechi (`INSERT` fără `loc`) merge pe tabela nouă; un `db-upload` al unei baze v49 peste cod v50 își
 primește coloana și completarea la pornire.
+
+## v1.15 (2026-12-05, aditiv în forma răspunsurilor, schimbă comportamentul Take over): un singur browser, comun cu Ion
+
+Ion, 2026-12-05: browserul lui Torq se reface ca UN browser pe care îl folosesc Torq și Ion pe rând, în aceleași file, cu aceleași cookie-uri și cu Bitwarden, pornit la nevoie și oprit singur
+după 10 minute fără folosire (Knowledge, `tools/browser-mcp/README.md` § Browserul comun; decizia lui Torq/Ion, `references/decizii/2026-12-05-chat-unic-browser-comun.md`, scrisă de sesiunea
+principală). Cât lucrează Torq, browserul e pornit de proxy-ul lui; când Ion apasă „Take over”, îl pornește releul dacă lipsește. Numărul: v1.14 e `loc`; aici v1.15 (documentație, Torqa nu detectează
+serverul după număr). Codul: `blueprints/calculator.py`, `blueprints/asistent.py` (`fir/noi`), `blueprints/asistent_fir.py`.
+
+Ce se schimbă pentru pif-dashboard, adică ce nu mai face:
+- **Nu mai pornește și nu mai oprește nicio unitate.** `systemctl --user start|stop browser-preluare.service` (v1.12) a dispărut; `calculator._unitate`, `EroareUnitate`, `UNITATE` și `TIMP_SYSTEMCTL_S`
+  nu mai există, iar modulul nu mai importă `subprocess`. Releul (`browser-releu.service`) stă mereu pornit pe `127.0.0.1:27707`, iar browserul pornește și se oprește singur. Unitatea veche
+  `browser-preluare.service` rămâne pe server o vreme, ca adaptor care nu face nimic, cât timp rulează acest dashboard vechi; se scoate după deploy (§ Pe server).
+- **`409 torq_lucreaza` a dispărut.** Preluarea nu mai așteaptă sfârșitul turei: Ion preia browserul, nu conducătorul. Cât ține preluarea, uneltele browserului ale lui Torq primesc 503 „take over mode” de la proxy,
+  iar Torq așteaptă sau îl întreabă pe Ion; turele, cozile și bătaia merg ca de obicei.
+- **`GET /api/asistent/fir/noi` nu mai întoarce `[]` cât ține preluarea** (v1.12-v1.14 o făcea). Ruta aplică în continuare expirarea unei preluări uitate (`calculator.aplica_expirarea`), ca până acum.
+  `calculator.preluare_activa` și `asistent_fir.preluate_ion` au plecat odată cu poarta.
+
+Ce se adaugă:
+- **`releu_gata`** (boolean) în răspunsurile `POST …/preluare` și `POST …/preluare/bilet` (201): serverul a deschis o conexiune pe loopback la releu (`127.0.0.1:27707`, `PIF_RELEU_PORT`, 0,5 s) și el a primit-o. La
+  `preluare`, un releu care nu ascultă dă `503 releu_indisponibil` (nimic nu se scrie: nicio stare, niciun bilet), ca pe vremea unității care nu pornea; la `preluare/bilet` (reconectare) răspunsul rămâne 201 cu `releu_gata: false`,
+  ca telefonul să încerce și să primească eroarea releului. Browserul nu se verifică aici: releul îl pornește la primul bilet bun și răspunde `eroare browser` dacă nu poate. `GET calculator` nu se schimbă (nu deschide conexiuni la fiecare citire).
+- **Linia „m-am logat” doar dacă Ion a văzut browserul.** `releu.py` scrie `CALC_DIR/releu.json` (`{preluare_id, stare: conectat|incheiat, cadre, la}`, 600, atomic) lângă `bilet.json`; `cadre` e numărul de
+  cadre JPEG livrate telefonului în preluarea aceea. `POST …/predare` cu `motiv: gata` scrie mesajul lui Ion (`eveniment {fel: predare, …}`) și trezește conducătorul **doar dacă** `releu.json` are același
+  `preluare_id` și `cadre` ≥ 1; altfel `gata` se poartă ca `renunt`: preluarea se închide, `mesaj: null`, conducătorul nu e trezit (Ion n-a văzut nimic, n-are ce să fi făcut). Un fișier lipsă, ilizibil, cu alt
+  `preluare_id` sau cu `cadre` nenumeric înseamnă 0. Releul vede `preluare.json` trecut pe `oprit` în cel mult o secundă și închide clientul cu 1001, deci predarea nu mai așteaptă oprirea unei unități.
+
+Neschimbat: regula tokenului (tokenul de mașină primește 403 `doar_ion` pe cele trei rute de scriere; sesiunea cu CSRF și tokenul de dispozitiv trec), biletul (43 de caractere, 60 s, doar sha256 pe disc),
+expirarea la 15 minute cu o singură întrebare a lui Torq, cardul înghețat, `PIF_CALCULATOR_PRELUARE=1` ca întrerupător (rutele dau 503 `preluare_oprita` și `capabilitati` fără `preluare` cât lipsește),
+`PIF_CALCULATOR_RELEU_VERIFICAT` nelăsat setat, regula 1 (serverul nu primește și nu ține cadre de preluare).
+
+**Compatibilitate.** Un Torqa fără v1.15 ignoră `releu_gata`. Un dashboard v1.15 cu un kit vechi pe server (releul pornit de unitatea `browser-preluare.service`, nu mereu) răspunde 503 `releu_indisponibil` la Take over: de aceea
+întâi kitul, apoi dashboard-ul (§ Pe server). Un kit nou cu un dashboard vechi merge: dashboard-ul vechi pornește adaptorul fără efect, releul mereu pornit primește biletul, dar linia „m-am logat” se scrie fără verificarea cadrelor
+și `fir/noi` rămâne gol cât ține preluarea (comportamentul vechi).
+
+**Rollback.** `git revert` al commitului v1.15 din pif-dashboard și `sudo systemctl restart pif-dashboard`; kitul nou rămâne (adaptorul `browser-preluare.service` există încă cât nu e scos). `releu.json` se poate șterge.
+
+**Pe server (de pus de coordonator, după ce kitul browserului comun e instalat și probat).** 1. `ssh laptop-server 'systemctl --user is-active browser-releu.service browser-mcp.service browser-mcp-proxy.service'` (toate `active`) și
+`ss -ltn "sport = :27707"` (doar `127.0.0.1`). 2. Deploy pif-dashboard pe calea lui obișnuită, apoi `sudo systemctl restart pif-dashboard`. 3. `PIF_CALCULATOR_PRELUARE=1` rămâne în `/etc/pif-dashboard.env`; `PIF_RELEU_PORT` nu se pune (implicit 27707).
+4. Din Torqa: Take over pe un site de probă, cel puțin o apăsare, Give back: în fir apare linia „I logged in”; apoi un Take over închis fără ca telefonul să se lege dă `mesaj: null`. 5. Se scoate adaptorul
+(`systemctl --user disable --now browser-preluare.service`, ștergerea fișierului unității și `daemon-reload`) și, în kit, `browser-preluare.service` din `systemd/` și din `browser-mcp.sh`. Neverificat pe server.
 
 ## Ce nu intră
 

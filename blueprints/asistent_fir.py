@@ -186,11 +186,6 @@ def noi_ion(conn):
     return _randuri(conn.execute("SELECT rand, rev FROM asistent_fir WHERE cine = 'ion' AND stare = 'nou' ORDER BY pos"))
 
 
-def preluate_ion(conn):
-    """Mesajele lui Ion in stare `preluat` (o tura ruleaza pe ele), in ordinea firului. Le citeste `calculator.py` (preluarea refuza cat o tura ruleaza)."""
-    return _randuri(conn.execute("SELECT rand, rev FROM asistent_fir WHERE cine = 'ion' AND stare = 'preluat' ORDER BY pos"))
-
-
 def ale_asistentului(conn):
     """Mesajele asistentului, in ordinea firului. Pentru cautari rare dupa campuri care n-au coloana (`item_id`)."""
     return _randuri(conn.execute("SELECT rand, rev FROM asistent_fir WHERE cine = 'asistent' ORDER BY pos"))

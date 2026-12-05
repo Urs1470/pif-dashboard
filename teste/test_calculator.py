@@ -1,25 +1,26 @@
-"""Calculatorul lui Torq si „Take over" (contractul `/api/asistent` v1.12, `blueprints/calculator.py`).
+"""Calculatorul lui Torq si „Take over" (contractul `/api/asistent` v1.15, `blueprints/calculator.py`).
 
 Ce se pazeste, tacut daca se strica:
   - `GET /api/asistent/calculator`: `browser` null fara `browser.json`, `urma` cel mult 12 (cele noi la sfarsit), `activ` doar cu un cadru de sub 30 s, `url` doar
     http(s), `preluare` cu `stare` si, cat e in curs, `id`, `origine`, `inceput`, `expira`; tokenul de masina citeste, fara autentificare 401;
   - `GET .../cadru`: JPEG cu `ETag: "<n>"` si `Cache-Control: private, no-store`, 304 la `If-None-Match`, 404 fara cadru sau cu un fisier care nu e JPEG;
-  - `POST .../preluare`: refuza tokenul de MASINA cu 403 (conducatorul nu porneste preluari), 409 `torq_lucreaza` (mesaj `preluat` de sub 15 minute), 409
-    `deja_activ`, 503 `releu_indisponibil` (starea se intoarce pe `oprit`, biletul dispare); biletul are 43 de caractere, pe disc sta doar sha256 (`bilet.json`,
-    drepturi 600, niciun fisier din director nu-l contine); `preluare/bilet` da un bilet nou si il inlocuieste pe cel vechi;
-  - `POST .../predare`: `gata` pune mesajul lui Ion cu `eveniment` (care trezeste conducatorul), `renunt` nu pune nimic; `parola_neimpartita` doar cu
-    `PIF_CALCULATOR_RELEU_VERIFICAT=1`; o retrimitere da acelasi raspuns fara mesaj nou; unitatea care nu se opreste da 503 si lasa preluarea in curs;
-  - `GET .../fir/noi` da `[]` cat preluarea e `pornire|activ`; la 15 minute fara predare starea trece pe `oprit` si apare o singura intrebare a lui Torq;
+  - `POST .../preluare`: refuza tokenul de MASINA cu 403 (conducatorul nu porneste preluari), 409 `deja_activ`, 503 `releu_indisponibil` cand releul nu asculta
+    (nimic nu se scrie); raspunsul spune `releu_gata`; biletul are 43 de caractere, pe disc sta doar sha256 (`bilet.json`, drepturi 600, niciun fisier din
+    director nu-l contine); `preluare/bilet` da un bilet nou si il inlocuieste pe cel vechi; din v1.15 NU mai exista 409 `torq_lucreaza` (Take over nu opreste turele);
+  - `POST .../predare`: `gata` pune mesajul lui Ion cu `eveniment` (care trezeste conducatorul) DOAR daca releul a livrat telefonului cel putin un cadru
+    (`releu.json`, acelasi `preluare_id`); fara cadre `gata` se poarta ca `renunt`; `renunt` nu pune nimic; `parola_neimpartita` doar cu
+    `PIF_CALCULATOR_RELEU_VERIFICAT=1`; o retrimitere da acelasi raspuns fara mesaj nou; nicio comanda systemctl nu mai exista in modul;
+  - `GET .../fir/noi` da mesajele si cat dureaza preluarea (v1.15); la 15 minute fara predare starea trece pe `oprit` si apare o singura intrebare a lui Torq;
   - la sfarsitul turei (`stare` gata|eroare) cadrul inghetat intra in fir ca atasament si `browser` pe ultimul mesaj al lui Torq din tura (sau pe un `info`);
   - serverul nu are nicio ruta care primeste un cadru: nicio PUT/DELETE, trei POST-uri care nu scriu `cadru.jpg`.
-Directorul calculatorului si cel al asistentului sunt temporare, unitatea systemd e inlocuita (nicio proba nu cheama systemctl), ceasul e al testului.
+Directorul calculatorului si cel al asistentului sunt temporare, ascultarea releului e inlocuita (nicio proba nu deschide un port), ceasul e al testului.
 """
 
 import io
 import json
 import os
+import socket
 import stat
-import subprocess
 import threading
 import unittest
 from datetime import timedelta
@@ -29,7 +30,7 @@ from _aplicatia import DEVICE, FULL
 from blueprints import calculator
 from test_asistent import Baza
 
-UNITATE_REALA = calculator._unitate                  # inainte ca setUp sa o inlocuiasca
+RELEU_REAL = calculator.releu_ascultat                # inainte ca setUp sa il inlocuiasca
 URL = '/api/asistent/calculator'
 ORIGINE = 'https://www.emag.ro'
 FRAME = b'\xff\xd8\xff\xe0JFIF-cadru-torq'
@@ -45,14 +46,8 @@ class Calculator(Baza):
         # Take over e oprit implicit pe server; testele rutelor lui il pornesc, `PreluareOprita` de mai jos il tine oprit
         os.environ['PIF_CALCULATOR_PRELUARE'] = '1'
         self.addCleanup(os.environ.pop, 'PIF_CALCULATOR_PRELUARE', None)
-        self.apeluri = []
-        self.unitate_pica = None
-
-        def unitate(actiune):
-            self.apeluri.append(actiune)
-            if self.unitate_pica:
-                raise calculator.EroareUnitate(self.unitate_pica)
-        self.patch(calculator, '_unitate', unitate)
+        self.releu_asculta = True
+        self.patch(calculator, 'releu_ascultat', lambda: self.releu_asculta)
 
     # ----------------------------------------------------------------- ajutoare
 
@@ -97,6 +92,17 @@ class Calculator(Baza):
         r = self.preda(**corp)
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         return r.get_json()
+
+    def preia_cu_cadre(self, cadre=7, **corp):
+        """O preluare la care telefonul a primit `cadre` cadre: `releu.json` cum il scrie releul (`stare: conectat`)."""
+        r = self.preia_ok(**corp)
+        self.scrie_releu(r['preluare']['id'], cadre)
+        return r
+
+    def scrie_releu(self, preluare_id, cadre, stare='conectat'):
+        os.makedirs(self.calc, exist_ok=True)
+        with open(self.cale('releu.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'preluare_id': preluare_id, 'stare': stare, 'cadre': cadre, 'la': '2026-11-22T08:00:30Z'}, fh)
 
     def fir(self):
         return self.vedere()['fir']
@@ -187,9 +193,9 @@ class Citire(Calculator):
 
 class Preluare(Calculator):
 
-    def test_porneste_unitatea_si_da_un_bilet_unic(self):
+    def test_da_un_bilet_unic_si_arata_ca_releul_asculta(self):
         corp = self.preia_ok(origine=ORIGINE)
-        self.assertEqual(self.apeluri, ['start'])
+        self.assertIs(corp['releu_gata'], True)
         p = corp['preluare']
         self.assertEqual((p['stare'], p['origine']), ('pornire', ORIGINE))
         self.assertRegex(p['id'], r'p_[0-9a-f]{12}')
@@ -198,6 +204,7 @@ class Preluare(Calculator):
         self.assertEqual(len(corp['bilet']), 43)
         self.assertRegex(corp['bilet'], r'[A-Za-z0-9_-]{43}')
         self.assertEqual(self.stare_calc()['preluare'], p)
+        self.assertEqual(sorted(corp), ['bilet', 'bilet_expira', 'preluare', 'releu', 'releu_gata'])
 
     def test_pe_disc_doar_amprenta_biletului_cu_drepturi_600(self):
         import hashlib
@@ -235,7 +242,6 @@ class Preluare(Calculator):
                 r = self.client.post(URL + ruta, json=corp, headers=self.h(FULL))
                 self.assertEqual(r.status_code, 403)
                 self.assertEqual(r.get_json()['eroare'], 'doar_ion')
-        self.assertEqual(self.apeluri, [])
         self.assertFalse(os.path.exists(self.calc), 'un 403 nu scrie nimic')
 
     def test_nici_cu_o_preluare_deschisa_masina_nu_o_poate_atinge(self):
@@ -243,18 +249,15 @@ class Preluare(Calculator):
         for ruta, corp in (('/preluare', {}), ('/preluare/bilet', {}), ('/predare', {'motiv': 'gata'})):
             self.assertEqual(self.client.post(URL + ruta, json=corp, headers=self.h(FULL)).status_code, 403)
         self.assertEqual(self.stare_calc(FULL)['preluare']['stare'], 'pornire')
-        self.assertEqual(self.apeluri, ['start'])
 
     def test_sesiunea_cu_csrf_preia_fara_csrf_nu(self):
         self.login()
         self.client.get(URL)
         r = self.client.post(URL + '/preluare', json={})
         self.assertEqual(r.status_code, 403, 'sesiunea cere CSRF')
-        self.assertEqual(self.apeluri, [])
         csrf = {'X-CSRF-Token': self.client.get_cookie('csrf_token').value}
         r = self.client.post(URL + '/preluare', json={}, headers=csrf)
         self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
-        self.assertEqual(self.apeluri, ['start'])
 
     def test_a_doua_preluare_da_409_deja_activ_si_nu_schimba_biletul(self):
         self.preia_ok()
@@ -262,19 +265,22 @@ class Preluare(Calculator):
         r = self.preia()
         self.assertEqual((r.status_code, r.get_json()['eroare']), (409, 'deja_activ'))
         self.assertEqual(self.citeste_json('bilet.json'), inainte)
-        self.assertEqual(self.apeluri, ['start'])
 
-    def test_409_torq_lucreaza_cat_un_mesaj_e_preluat_de_sub_15_minute(self):
-        self.ion_preluat(vechime_min=5)
-        r = self.preia()
-        self.assertEqual((r.status_code, r.get_json()['eroare']), (409, 'torq_lucreaza'))
-        self.assertEqual(self.apeluri, [])
-        self.assertFalse(os.path.exists(self.cale('preluare.json')))
-        self.assertEqual(self.stare_calc()['preluare'], {'stare': 'oprit'})
+    def test_o_tura_in_curs_nu_mai_blocheaza_preluarea(self):
+        # v1.12-v1.14: 409 `torq_lucreaza` cat un mesaj al lui Ion era `preluat` de sub 15 minute. Ion preia browserul, nu conducatorul: turele merg, doar uneltele browserului
+        # ale lui Torq primesc 503 de la proxy.
+        for vechime_min in (0, 5, 16):
+            with self.subTest(vechime_min=vechime_min):
+                self.ion_preluat(vechime_min=vechime_min)
+                r = self.preia()
+                self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+                self.preda_ok(motiv='renunt')
 
-    def test_un_mesaj_preluat_de_peste_15_minute_nu_mai_blocheaza(self):
-        self.ion_preluat(vechime_min=16)
-        self.assertEqual(self.preia().status_code, 201)
+    def test_nu_exista_codul_torq_lucreaza(self):
+        with open(calculator.__file__, encoding='utf-8') as fh:
+            sursa = fh.read()
+        self.assertNotIn("'torq_lucreaza'", sursa)
+        self.assertFalse(hasattr(calculator, 'TORQ_LUCREAZA_S'))
 
     def test_mesajele_noi_sau_terminate_nu_blocheaza(self):
         self.scrie_ion()                                                    # nou
@@ -282,14 +288,23 @@ class Preluare(Calculator):
         self.stare(gata, 'gata')
         self.assertEqual(self.preia().status_code, 201)
 
-    def test_unitatea_care_nu_porneste_da_503_si_starea_ramane_oprita(self):
-        self.unitate_pica = 'systemctl start: cod 5'
+    def test_releul_care_nu_asculta_da_503_fara_stare_si_fara_bilet(self):
+        self.releu_asculta = False
         r = self.preia()
         self.assertEqual((r.status_code, r.get_json()['eroare']), (503, 'releu_indisponibil'))
         self.assertEqual(self.stare_calc()['preluare'], {'stare': 'oprit'})
         self.assertFalse(os.path.exists(self.cale('bilet.json')), 'biletul unei preluari picate nu ramane')
-        self.unitate_pica = None
+        self.assertFalse(os.path.exists(self.cale('preluare.json')), 'nici starea')
+        self.releu_asculta = True
         self.assertEqual(self.preia().status_code, 201, 'dupa 503 se poate reincerca')
+
+    def test_biletul_nou_spune_si_el_daca_releul_asculta(self):
+        self.preia_ok()
+        self.assertIs(self.bilet_nou().get_json()['releu_gata'], True)
+        self.releu_asculta = False
+        r = self.bilet_nou()
+        self.assertEqual(r.status_code, 201, 'reconectarea nu se refuza: telefonul incearca si primeste eroarea releului')
+        self.assertIs(r.get_json()['releu_gata'], False)
 
     def test_corp_strict(self):
         for corp in ({'x': 1}, {'origine': 5}, {'origine': 'http://www.emag.ro'}, {'origine': 'https://www.emag.ro/cos'},
@@ -300,7 +315,6 @@ class Preluare(Calculator):
                 self.assertEqual((r.status_code, r.get_json()['eroare']), (400, 'corp_invalid'), r.get_data(as_text=True))
         self.assertEqual(self.client.post(URL + '/preluare', data='[1]', headers=dict(self.h(DEVICE), **{'Content-Type': 'application/json'})).status_code, 400)
         self.assertEqual(self.client.post(URL + '/preluare', data='{', headers=dict(self.h(DEVICE), **{'Content-Type': 'application/json'})).status_code, 400)
-        self.assertEqual(self.apeluri, [])
         self.assertEqual(self.stare_calc()['preluare'], {'stare': 'oprit'})
 
     def test_originea_se_normalizeaza_si_corpul_poate_lipsi(self):
@@ -321,6 +335,7 @@ class Preluare(Calculator):
         al_doilea = r.get_json()
         self.assertNotEqual(al_doilea['bilet'], primul['bilet'])
         self.assertEqual((len(al_doilea['bilet']), al_doilea['releu'], al_doilea['bilet_expira']), (43, '/releu/calculator', '2026-11-22T08:01:40Z'))
+        self.assertIs(al_doilea['releu_gata'], True)
         self.assertEqual(al_doilea['preluare']['id'], primul['preluare']['id'])
         self.assertEqual(self.citeste_json('bilet.json')['sha256'], hashlib.sha256(al_doilea['bilet'].encode()).hexdigest())
         for nume in os.listdir(self.calc):
@@ -328,7 +343,6 @@ class Preluare(Calculator):
                 continut = fh.read()
             self.assertNotIn(primul['bilet'].encode(), continut)
             self.assertNotIn(al_doilea['bilet'].encode(), continut)
-        self.assertEqual(self.apeluri, ['start'], 'biletul nou nu porneste unitatea a doua oara')
         self.assertEqual(stat.S_IMODE(os.stat(self.cale('bilet.json')).st_mode), 0o600)
 
     def test_bilet_nou_fara_preluare_da_409(self):
@@ -363,22 +377,24 @@ class Preluare(Calculator):
 
 class FirNoi(Calculator):
 
-    def test_fir_noi_e_gol_cat_preluarea_e_in_curs(self):
+    def test_fir_noi_da_mesajele_si_cat_preluarea_e_in_curs(self):
+        # v1.12-v1.14 dadea `[]` cat dura preluarea; din v1.15 Take over nu opreste conducatorul
         ion = self.scrie_ion().get_json()['id']
         self.assertEqual([m['id'] for m in self.noi()], [ion])
-        self.preia_ok()
-        self.assertEqual(self.noi(), [])
-        self.assertEqual(self.client.get('/api/asistent/fir/noi', headers=self.h(FULL)).get_json(), [])
-        self.assertEqual([m['id'] for m in self.fir()], [ion], 'mesajul ramane in fir si Torqa il vede')
+        corp = self.preia_ok()
+        self.assertEqual([m['id'] for m in self.noi()], [ion])
+        self.assertEqual([m['id'] for m in self.client.get('/api/asistent/fir/noi', headers=self.h(FULL)).get_json()], [ion])
         b = self.citeste_json('bilet.json')
         b['folosit'] = True
         with open(self.cale('bilet.json'), 'w') as fh:
             json.dump(b, fh)
-        self.assertEqual(self.noi(), [], 'si cat e `activ`')
+        self.assertEqual(self.stare_calc()['preluare']['stare'], 'activ')
+        self.assertEqual([m['id'] for m in self.noi()], [ion], 'si cat e `activ`')
+        self.assertEqual(corp['preluare']['stare'], 'pornire')
 
     def test_dupa_predare_conducatorul_primeste_mesajele_si_pe_cel_de_predare(self):
         ion = self.scrie_ion().get_json()['id']
-        self.preia_ok(origine=ORIGINE)
+        self.preia_cu_cadre(origine=ORIGINE)
         self.scrie_ion(text='scris in timpul preluarii')
         predare = self.preda_ok(motiv='gata')['mesaj']['id']
         noi = self.noi()
@@ -393,19 +409,13 @@ class FirNoi(Calculator):
         self.preda_ok(motiv='renunt')
         self.assertEqual([m['id'] for m in self.noi()], [ion])
 
-    def test_gol_si_cat_unitatea_nu_raspunde_dar_starea_e_in_curs(self):
-        self.scrie_ion()
-        self.preia_ok()
-        self.unitate_pica = 'nu se opreste'
-        self.assertEqual(self.noi(), [])
-
 
 # --------------------------------------------------------------------------- predarea
 
 class Predare(Calculator):
 
-    def test_gata_pune_mesajul_lui_ion_cu_eveniment_si_opreste_unitatea(self):
-        self.preia_ok(origine=ORIGINE)
+    def test_gata_cu_cadre_livrate_pune_mesajul_lui_ion_cu_eveniment(self):
+        self.preia_cu_cadre(origine=ORIGINE)
         self.avanseaza(minutes=3)
         r = self.preda_ok(motiv='gata')
         self.assertEqual(r['preluare'], {'stare': 'oprit'})
@@ -415,7 +425,6 @@ class Predare(Calculator):
         self.assertEqual(m['loc'], 'chat', 'v1.14: linia lui Ion de la predare e in chat')
         self.assertEqual(m['eveniment'], {'fel': 'predare', 'origine': ORIGINE, 'la': '2026-11-22T08:03:00Z', 'parola_neimpartita': False})
         self.assertGreater(m['rev'], 0)
-        self.assertEqual(self.apeluri, ['start', 'stop'])
         self.assertEqual(self.stare_calc()['preluare'], {'stare': 'oprit'})
         self.assertFalse(os.path.exists(self.cale('bilet.json')), 'un bilet ramas nu are ce cauta dupa predare')
         in_fir = [x for x in self.fir() if x['id'] == m['id']][0]
@@ -431,13 +440,13 @@ class Predare(Calculator):
             self.assertNotIn('eveniment', m)
 
     def test_originea_din_predare_o_inlocuieste_pe_cea_de_la_preluare(self):
-        self.preia_ok(origine=ORIGINE)
+        self.preia_cu_cadre(origine=ORIGINE)
         m = self.preda_ok(motiv='gata', origine='https://www.altex.ro')['mesaj']
         self.assertEqual(m['eveniment']['origine'], 'https://www.altex.ro')
         self.assertIn('www.altex.ro', m['text'])
 
     def test_fara_nicio_origine_textul_nu_o_pomeneste(self):
-        self.preia_ok()
+        self.preia_cu_cadre()
         m = self.preda_ok(motiv='gata')['mesaj']
         self.assertEqual((m['text'], m['eveniment']['origine']), ('I logged in. Go on where you stopped.', None))
 
@@ -447,7 +456,7 @@ class Predare(Calculator):
                 os.environ.pop('PIF_CALCULATOR_RELEU_VERIFICAT', None)
                 if valoare is not None:
                     os.environ['PIF_CALCULATOR_RELEU_VERIFICAT'] = valoare
-                self.preia_ok(origine=ORIGINE)
+                self.preia_cu_cadre(origine=ORIGINE)
                 m = self.preda_ok(motiv='gata')['mesaj']
                 self.assertIs(m['eveniment']['parola_neimpartita'], asteptat)
 
@@ -455,7 +464,6 @@ class Predare(Calculator):
         self.preia_ok(origine=ORIGINE)
         r = self.preda_ok(motiv='renunt')
         self.assertEqual(r, {'preluare': {'stare': 'oprit'}, 'mesaj': None})
-        self.assertEqual(self.apeluri, ['start', 'stop'])
         self.assertEqual(self.fir(), [])
         self.assertEqual(self.noi(), [])
 
@@ -465,14 +473,13 @@ class Predare(Calculator):
         self.assertEqual(self.preda_ok(motiv='renunt')['preluare'], {'stare': 'oprit'})
 
     def test_retrimiterea_da_acelasi_raspuns_fara_mesaj_nou(self):
-        self.preia_ok(origine=ORIGINE)
+        self.preia_cu_cadre(origine=ORIGINE)
         primul = self.preda_ok(motiv='gata')
         al_doilea = self.preda_ok(motiv='gata')
         self.assertEqual(al_doilea['mesaj'], primul['mesaj'])
         self.assertIs(al_doilea['repetat'], True)
         self.assertNotIn('repetat', primul)
         self.assertEqual(len([m for m in self.fir() if m['cine'] == 'ion']), 1)
-        self.assertEqual(self.apeluri, ['start', 'stop'], 'a doua cerere nu mai opreste nimic')
         self.avanseaza(minutes=11)
         self.assertEqual(self.preda(motiv='gata').status_code, 409, 'dupa 10 minute nu mai e o retrimitere')
 
@@ -485,7 +492,7 @@ class Predare(Calculator):
     def test_fara_preluare_in_curs_409(self):
         r = self.preda(motiv='gata')
         self.assertEqual((r.status_code, r.get_json()['eroare']), (409, 'nu_e_preluare'))
-        self.assertEqual((self.apeluri, self.fir()), ([], []))
+        self.assertEqual(self.fir(), [])
 
     def test_corp_invalid(self):
         self.preia_ok()
@@ -494,22 +501,54 @@ class Predare(Calculator):
             with self.subTest(corp=corp):
                 r = self.preda(**corp)
                 self.assertEqual((r.status_code, r.get_json()['eroare']), (400, 'corp_invalid'))
-        self.assertEqual(self.apeluri, ['start'])
         self.assertEqual(self.stare_calc()['preluare']['stare'], 'pornire')
 
-    def test_unitatea_care_nu_se_opreste_da_503_si_preluarea_ramane(self):
-        self.preia_ok(origine=ORIGINE)
-        self.unitate_pica = 'systemctl stop: expirat'
-        r = self.preda(motiv='gata')
-        self.assertEqual((r.status_code, r.get_json()['eroare']), (503, 'releu_indisponibil'))
-        self.assertEqual(self.stare_calc()['preluare']['stare'], 'pornire')
-        self.assertEqual(self.fir(), [], 'niciun mesaj cat unitatea ruleaza')
+    def test_gata_fara_cadre_livrate_se_poarta_ca_renunt(self):
+        # releul n-a livrat nimic (telefonul n-a ajuns sa vada browserul): nicio linie „m-am logat", conducatorul nu e trezit; preluarea se inchide totusi
+        corp = self.preia_ok(origine=ORIGINE)
+        r = self.preda_ok(motiv='gata')
+        self.assertEqual(r, {'preluare': {'stare': 'oprit'}, 'mesaj': None})
+        self.assertEqual(self.stare_calc()['preluare'], {'stare': 'oprit'})
+        self.assertEqual(self.fir(), [])
         self.assertEqual(self.noi(), [])
-        self.unitate_pica = None
-        self.assertEqual(self.preda_ok(motiv='gata')['mesaj']['cine'], 'ion')
+        self.assertFalse(os.path.exists(self.cale('bilet.json')))
+        self.assertEqual(corp['preluare']['stare'], 'pornire')
+
+    def test_cadrele_se_numara_doar_pe_preluarea_aceasta(self):
+        for fel, scrie in (('fara fisier', None), ('cadre 0', lambda id_: self.scrie_releu(id_, 0)),
+                           ('alta preluare', lambda id_: self.scrie_releu('p_altul', 50)),
+                           ('incheiat fara cadre', lambda id_: self.scrie_releu(id_, 0, stare='incheiat')),
+                           ('cadre negative', lambda id_: self.scrie_releu(id_, -3)),
+                           ('cadre ca text', lambda id_: self.scrie_releu(id_, '5')),
+                           ('cadre bool', lambda id_: self.scrie_releu(id_, True))):
+            with self.subTest(fel):
+                for nume in os.listdir(self.calc) if os.path.isdir(self.calc) else ():
+                    if nume == 'releu.json':
+                        os.remove(self.cale(nume))
+                corp = self.preia_ok()
+                if scrie:
+                    scrie(corp['preluare']['id'])
+                self.assertIsNone(self.preda_ok(motiv='gata')['mesaj'])
+                self.assertEqual([m for m in self.fir() if m['cine'] == 'ion'], [])
+
+    def test_un_singur_cadru_livrat_ajunge_pentru_linia_din_fir(self):
+        for stare in ('conectat', 'incheiat'):                              # predarea poate veni inainte sau dupa ce telefonul s-a deconectat
+            with self.subTest(stare=stare):
+                corp = self.preia_ok()
+                self.scrie_releu(corp['preluare']['id'], 1, stare=stare)
+                m = self.preda_ok(motiv='gata')['mesaj']
+                self.assertEqual((m['cine'], m['eveniment']['fel']), ('ion', 'predare'))
+
+    def test_releul_si_comenzile_de_unitate_nu_mai_sunt_in_modul(self):
+        with open(calculator.__file__, encoding='utf-8') as fh:
+            sursa = fh.read()
+        self.assertNotIn('import subprocess', sursa)
+        self.assertNotIn('systemctl --user', sursa, 'pif-dashboard nu mai porneste si nu mai opreste nicio unitate')
+        for nume in ('_unitate', 'EroareUnitate', 'UNITATE', '_opreste_unitatea_fara_zgomot', 'preluare_activa'):
+            self.assertFalse(hasattr(calculator, nume), nume)
 
     def test_cererile_deodata_dau_un_singur_mesaj(self):
-        self.preia_ok(origine=ORIGINE)
+        self.preia_cu_cadre(origine=ORIGINE)
         rezultate = []
 
         def preda():
@@ -546,14 +585,12 @@ class Expirare(Calculator):
         self.assertEqual(q[0]['loc'], 'chat', 'v1.14: intrebarea de la expirare e in chat (Ion trebuie sa o vada)')
         self.assertEqual(len({o['id'] for o in q[0]['optiuni']}), 2)
         self.assertNotIn('calculator_preluare', q[0])
-        self.assertEqual(self.apeluri, ['start', 'stop'], 'unitatea se opreste si la expirare')
         self.assertFalse(os.path.exists(self.cale('bilet.json')))
         for _ in range(3):
             self.stare_calc()
             self.noi()
             self.avanseaza(minutes=1)
         self.assertEqual(len(self.intrebari()), 1, 'o singura data')
-        self.assertEqual(self.apeluri, ['start', 'stop'])
 
     def test_intrebarea_se_poate_raspunde_ca_orice_intrebare(self):
         self.preia_ok()
@@ -563,10 +600,10 @@ class Expirare(Calculator):
         r = self.client.post('/api/asistent/fir', json={'text': 'Go on', 'raspuns_la': q['id'], 'alegere': q['optiuni'][0]['id']}, headers=self.h(DEVICE))
         self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
 
-    def test_fir_noi_aplica_expirarea_si_da_mesajele_inapoi(self):
+    def test_fir_noi_aplica_expirarea_chiar_daca_nu_citeste_nimeni_calculatorul(self):
         ion = self.scrie_ion().get_json()['id']
         self.preia_ok()
-        self.assertEqual(self.noi(), [])
+        self.assertEqual([m['id'] for m in self.noi()], [ion], 'fir/noi da mesajul si cat preluarea e in curs (v1.15)')
         self.avanseaza(minutes=16)
         self.assertEqual([m['id'] for m in self.noi()], [ion])
         self.assertEqual(len(self.intrebari()), 1)
@@ -593,13 +630,6 @@ class Expirare(Calculator):
         self.assertEqual(self.bilet_nou().status_code, 201)
         self.avanseaza(minutes=6)
         self.assertEqual(self.stare_calc()['preluare'], {'stare': 'oprit'})
-
-    def test_cat_unitatea_nu_se_opreste_la_expirare_starea_tot_trece_pe_oprit(self):
-        self.preia_ok()
-        self.unitate_pica = 'bus nu raspunde'
-        self.avanseaza(minutes=16)
-        self.assertEqual(self.stare_calc()['preluare'], {'stare': 'oprit'}, 'conducatorul nu ramane blocat din cauza unei unitati')
-        self.assertEqual(len(self.intrebari()), 1)
 
     def test_scriere_picata_la_expirare_nu_dubleaza_intrebarea(self):
         self.preia_ok()
@@ -629,7 +659,6 @@ class Expirare(Calculator):
             f.join()
         self.assertEqual(stari, ['oprit'] * 8)
         self.assertEqual(len(self.intrebari()), 1)
-        self.assertEqual(self.apeluri.count('stop'), 1)
 
 
 # --------------------------------------------------------------------------- cadrul inghetat la sfarsitul turei
@@ -833,52 +862,36 @@ class FaraCadreDePreluare(Calculator):
             self.assertRegex(linie, r"^F_CADRU = |os\.stat\(_cale\(F_CADRU\)\)|open\(_cale\(F_CADRU\), 'rb'\)|logger\.warning\(", 'F_CADRU doar definit, citit sau logat: %s' % linie)
 
 
-# --------------------------------------------------------------------------- comanda systemctl
+# --------------------------------------------------------------------------- ascultarea releului
 
-class UnitateaSystemd(unittest.TestCase):
-    """`_unitate` adevarata, cu `subprocess.run` inlocuit: nicio proba nu cheama systemctl."""
+class AscultareaReleului(unittest.TestCase):
+    """`releu_ascultat` adevarata, pe un port efemer de loopback (releul pe 27707 nu se atinge): True doar cand cineva asculta."""
 
-    def ruleaza(self, actiune, **rezultat):
-        with mock.patch.object(calculator.subprocess, 'run', **rezultat) as run:
-            UNITATE_REALA(actiune)
-        return run
+    def setUp(self):
+        self.srv = socket.socket()
+        self.addCleanup(self.srv.close)
+        self.srv.bind(('127.0.0.1', 0))
+        self.srv.listen(1)
+        self.port = self.srv.getsockname()[1]
 
-    def test_pornire_si_oprire_cu_magistrala_utilizatorului_fara_shell(self):
-        uid = os.getuid()
-        for actiune in ('start', 'stop'):
-            with self.subTest(actiune=actiune):
-                run = self.ruleaza(actiune, return_value=subprocess.CompletedProcess([], 0, b'', b''))
-                (argv,), kw = run.call_args
-                self.assertEqual(argv, ['systemctl', '--user', actiune, '--no-block', 'browser-preluare.service'])
-                self.assertFalse(kw.get('shell'))
-                self.assertEqual(kw['timeout'], 10)
-                self.assertEqual(kw['env']['XDG_RUNTIME_DIR'], '/run/user/%d' % uid)
-                self.assertEqual(kw['env']['DBUS_SESSION_BUS_ADDRESS'], 'unix:path=/run/user/%d/bus' % uid)
-                self.assertEqual(kw['stdin'], subprocess.DEVNULL)
-                self.assertNotIn('PIF_API_TOKEN', kw['env'], 'mediul comenzii nu mosteneste secretele serverului')
+    def test_adevarat_cat_asculta_cineva_si_fals_dupa(self):
+        with mock.patch.object(calculator, 'RELEU_PORT', self.port):
+            self.assertIs(RELEU_REAL(), True)
+            self.srv.close()
+            self.assertIs(RELEU_REAL(), False)
 
-    def test_eroarea_se_ridica_ca_eroare_de_unitate(self):
-        for efect in (dict(return_value=subprocess.CompletedProcess([], 5, b'', b'Failed to connect to bus')),
-                      dict(side_effect=subprocess.TimeoutExpired('systemctl', 10)),
-                      dict(side_effect=FileNotFoundError('systemctl'))):
-            with self.subTest(efect=efect):
-                with self.assertRaises(calculator.EroareUnitate):
-                    self.ruleaza('start', **efect)
+    def test_adresa_e_doar_loopback_si_portul_implicit_e_al_releului(self):
+        self.assertEqual(calculator.RELEU_ADRESA, '127.0.0.1')
+        self.assertEqual(calculator.RELEU_PORT, 27707)
+        self.assertLessEqual(calculator.TIMP_RELEU_S, 1)
 
-    def test_alta_actiune_decat_start_si_stop_se_refuza(self):
-        with mock.patch.object(calculator.subprocess, 'run') as run:
-            for actiune in ('restart', 'disable', 'start; rm -rf /', ''):
-                with self.assertRaises(ValueError):
-                    UNITATE_REALA(actiune)
-            run.assert_not_called()
-
-
-if __name__ == '__main__':
-    unittest.main()
+    def test_o_adresa_care_nu_raspunde_nu_blocheaza(self):
+        with mock.patch.object(calculator.socket, 'create_connection', side_effect=TimeoutError('timp')):
+            self.assertIs(RELEU_REAL(), False)
 
 
 class PreluareOprita(Calculator):
-    """Fara `PIF_CALCULATOR_PRELUARE=1` (implicit): rutele de preluare dau 503 `preluare_oprita`, nu pornesc unitatea, nu scriu bilet, iar `capabilitati`
+    """Fara `PIF_CALCULATOR_PRELUARE=1` (implicit): rutele de preluare dau 503 `preluare_oprita`, nu scriu bilet, iar `capabilitati`
     nu spune `preluare`; citirea calculatorului (cardul, panoul) merge."""
 
     def setUp(self):
@@ -891,7 +904,6 @@ class PreluareOprita(Calculator):
         self.assertEqual(r.get_json()['eroare'], 'preluare_oprita')
         r = self.bilet_nou()
         self.assertEqual(r.status_code, 503)
-        self.assertEqual(self.apeluri, [], 'unitatea nu porneste')
         self.assertFalse(os.path.exists(self.cale('bilet.json')), 'niciun bilet scris')
 
     def test_capabilitati_fara_preluare_si_cu_preluare(self):
@@ -916,8 +928,11 @@ class OriginePublica(Calculator):
                     'https://nas.local', 'https://x.internal', 'https://10.0.0.1', 'https://printer.lan', 'https://a.home.arpa', 'https://foo.localhost'):
             r = self.preia(origine=rea)
             self.assertEqual(r.status_code, 400, rea)
-        self.assertEqual(self.apeluri, [])
 
     def test_primeste_un_site_public(self):
         self.preia_ok(origine='https://www.emag.ro')
         self.assertEqual(self.citeste_json('bilet.json')['origine'], 'https://www.emag.ro')
+
+
+if __name__ == '__main__':
+    unittest.main()

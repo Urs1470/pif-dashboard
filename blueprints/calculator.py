@@ -1,23 +1,28 @@
-# Calculatorul lui Torq si „Take over" din Torqa (contractul `/api/asistent` v1.12, decizia 2026-11-22-asistent-in-torqa.md, sectiunea v1.12)
-# pif-dashboard e doar POSTA si CASIERUL: arata ultimul cadru din browserul lui Torq (scris de `proxy.py` din Knowledge, doar citit aici), da
-# lui Ion biletul cu care telefonul se leaga de releu (`releu.py`) si porneste / opreste unitatea `browser-preluare.service`. Imaginea
-# preluarii (ce vede si ce scrie Ion in pagina) NU trece pe aici: telefonul vorbeste direct cu releul, iar serverul nu are nicio ruta care
-# primeste sau tine un cadru (regula 1 din contractul P6).
+# Calculatorul lui Torq si „Take over" din Torqa (contractul `/api/asistent` v1.15, decizia 2026-11-22-asistent-in-torqa.md, sectiunile v1.12 si v1.15)
+# pif-dashboard e doar POSTA si CASIERUL: arata ultimul cadru din browserul lui Torq (scris de `proxy.py` din Knowledge, doar citit aici) si da
+# lui Ion biletul cu care telefonul se leaga de releu (`releu.py`, `browser-releu.service`, mereu pornit pe 127.0.0.1:27707). Din v1.15 browserul e UNUL singur,
+# comun cu Ion, pornit la nevoie de proxy sau de releu: pif-dashboard nu mai porneste si nu mai opreste nicio unitate (nu mai cheama systemctl), doar verifica
+# ca releul asculta. Imaginea preluarii (ce vede si ce scrie Ion in pagina) NU trece pe aici: telefonul vorbeste direct cu releul, iar serverul nu are nicio ruta
+# care primeste sau tine un cadru (regula 1 din contractul P6).
 #
 # Pe disc, sub `CALC_DIR` (`PIF_CALCULATOR_DIR`, implicit `~/.local/state/asistent/calculator`, drepturi 700):
 #   cadru.jpg       ultimul cadru al lui Torq (scris de proxy; aici doar citit)
 #   browser.json    {n, url, titlu, la, urma: [{la, text}]} (scris de proxy; aici doar citit, curatat la iesire)
 #   preluare.json   starea preluarii {stare, id, origine, inceput, expira, ultima_predare}, atomic, 600, sub `calculator.lock`
 #   bilet.json      biletul unic {sha256, preluare_id, expira, folosit}, atomic, 600; DOAR amprenta, niciodata biletul; `folosit` il pune releul
-#   calculator.lock blocarea (fcntl) a scrierilor de mai sus: 2 workeri gunicorn x 16 de fire; nu se tine niciodata peste o comanda systemctl
+#   releu.json      {preluare_id, stare: conectat|incheiat, cadre, la} (scris de releu; aici doar citit): cate cadre a primit telefonul in preluarea aceea
+#   calculator.lock blocarea (fcntl) a scrierilor de mai sus: 2 workeri gunicorn x 16 de fire
 #
 # Cine are voie: toate rutele cer autentificare (sesiune sau Bearer). Rutele care pornesc, prelungesc sau opresc preluarea refuza tokenul de
 # MASINA (`full`) cu 403: conducatorul nu poate porni singur o preluare (regula 2). Tokenul de dispozitiv (Torqa) si sesiunea trec.
-# Erorile au forma depozitului, `{"error": text}`, plus `"eroare": <cod stabil>` (contractul numeste codurile: torq_lucreaza, deja_activ, ...).
+# Erorile au forma depozitului, `{"error": text}`, plus `"eroare": <cod stabil>` (contractul numeste codurile: deja_activ, releu_indisponibil, ...).
 #
 # Retrimiterea: `preluare` a doua oara = 409 deja_activ (biletul pierdut se cere cu `preluare/bilet`); `preluare/bilet` mereu bilet nou, iar cel
 # vechi nu mai e valabil; `predare` a doua oara cu acelasi motiv, la cel mult 10 minute dupa prima, da 200 cu aceeasi raspuns si `repetat: true`,
 # fara mesaj nou; altfel, fara preluare in curs, 409 nu_e_preluare.
+#
+# Linia „m-am logat" din fir: `predare` cu `gata` o scrie DOAR daca releul a livrat telefonului cel putin un cadru in preluarea aceea (`releu.json`);
+# altfel Ion n-a vazut nimic si n-are ce sa fi facut, iar `gata` se poarta ca `renunt` (nicio linie, conducatorul nu e trezit).
 
 import contextlib
 import hashlib
@@ -26,7 +31,7 @@ import logging
 import os
 import re
 import secrets
-import subprocess
+import socket
 import threading
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -52,20 +57,21 @@ F_CADRU = 'cadru.jpg'
 F_BROWSER = 'browser.json'
 F_PRELUARE = 'preluare.json'
 F_BILET = 'bilet.json'
+F_RELEU = 'releu.json'
 F_BLOCARE = 'calculator.lock'
 
-UNITATE = 'browser-preluare.service'
+RELEU_ADRESA = '127.0.0.1'
+RELEU_PORT = int(os.environ.get('PIF_RELEU_PORT', '').strip() or 27707)
+TIMP_RELEU_S = 0.5                   # releul e pe loopback: raspunde in milisecunde sau nu asculta
 CALE_RELEU = '/releu/calculator'
 PERMISIUNI = ('browser', 'files', 'shell', 'memory')
 
 EXPIRA_PRELUARE_S = 15 * 60          # o preluare uitata se inchide singura
 BILET_S = 60                         # un bilet se foloseste in cel mult un minut
-TORQ_LUCREAZA_S = 15 * 60            # un mesaj al lui Ion `preluat` de mai putin de atat inseamna ca o tura ruleaza
 CADRU_ACTIV_S = 30                   # `browser.activ`: cadrul are sub atatea secunde
 REPETARE_PREDARE_S = 10 * 60         # cat timp o predare repetata intoarce raspunsul primei
 URMA_MAX = 12                        # linii de urma in `GET calculator`
 URMA_FIR = 6                         # linii de urma pe cardul inghetat din fir
-TIMP_SYSTEMCTL_S = 10
 MAX_CORP = 4 * 1024
 MAX_JSON_BROWSER = 64 * 1024
 MAX_URL, MAX_TITLU, MAX_LINIE_URMA = 2000, 300, 200
@@ -85,19 +91,15 @@ _RE_ORIGINE = re.compile(r'https://([a-z0-9.-]{1,253})(?::([0-9]{1,5}))?')
 
 
 def preluare_permisa():
-    """Take over e pornit pe server doar cu `PIF_CALCULATOR_PRELUARE=1`. Implicit oprit: recenzia din 2026-11-30 a gasit ca un proces cu uid-ul lui Torq
-    isi poate face singur biletul, poate redeschide pipe-ul CDP prin /proc si poate schimba releul; pana cand releul, Brave-ul lui si biletul stau sub
-    alt uid, rutele de preluare raspund 503 `preluare_oprita`, iar `capabilitati` nu spune `preluare` (Torqa nu arata Take over)."""
+    """Take over e pornit pe server doar cu `PIF_CALCULATOR_PRELUARE=1`: intrerupatorul care ramane. Oprit, rutele de preluare raspund 503 `preluare_oprita`, iar
+    `capabilitati` nu spune `preluare` (Torqa nu arata Take over). Se pune odata cu kitul browserului comun (Knowledge, `tools/browser-mcp/README.md`), nu inainte:
+    pana atunci releul vechi nu stie de preluarile noi. Izolarea lui Torq de pagina (uid separat, pipe CDP) nu mai e un scop: Ion i-a lasat drepturile depline (2026-11-30)."""
     return os.environ.get('PIF_CALCULATOR_PRELUARE') == '1'
 
 
 # gazde pe care Take over nu le deschide niciodata: retele locale si nume fara domeniu (Torq alege originea; recenzia S2)
 _GAZDE_INTERZISE = re.compile(r'(?:localhost|.*\.localhost|.*\.local|.*\.internal|.*\.lan|.*\.home\.arpa)')
 _RE_MOMENT = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
-
-
-class EroareUnitate(Exception):
-    """Unitatea `browser-preluare.service` nu s-a putut porni sau opri (systemctl lipseste, a pierdut timpul sau a iesit cu cod != 0)."""
 
 
 # --------------------------------------------------------------------------- ceas, erori, acces
@@ -229,38 +231,26 @@ def _blocat():
                     msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-# --------------------------------------------------------------------------- unitatea systemd
+# --------------------------------------------------------------------------- releul
 
-def _unitate(actiune):
-    """`systemctl --user <start|stop> --no-block browser-preluare.service`, fara shell, cu plafon de 10 s si cu magistrala de sesiune a
-    utilizatorului (`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`; procesul gunicorn nu are sesiune de login). Ridica `EroareUnitate`. Aici o
-    inlocuiesc testele: nicio proba nu cheama systemctl."""
-    if actiune not in ('start', 'stop'):
-        raise ValueError('actiune de unitate necunoscuta: %r' % (actiune,))
-    if not hasattr(os, 'getuid'):
-        raise EroareUnitate('platforma nu are systemd')
-    uid = os.getuid()
-    mediu = {'PATH': os.environ.get('PATH') or '/usr/bin:/bin', 'LANG': 'C',
-             'XDG_RUNTIME_DIR': '/run/user/%d' % uid,
-             'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/%d/bus' % uid}
+def releu_ascultat():
+    """True cand releul (`browser-releu.service`) primeste conexiuni pe loopback. O conexiune goala, inchisa de indata: releul o trateaza ca pe un client
+    care n-a trimis nimic. Browserul nu se verifica aici: releul il porneste singur la primul bilet bun (unitatea `browser.service`). Aici o
+    inlocuiesc testele: nicio proba nu deschide un port."""
     try:
-        rez = subprocess.run(['systemctl', '--user', actiune, '--no-block', UNITATE], env=mediu, shell=False, check=False,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=TIMP_SYSTEMCTL_S)
-    except subprocess.TimeoutExpired:
-        raise EroareUnitate('systemctl %s a depasit %d s' % (actiune, TIMP_SYSTEMCTL_S))
-    except OSError as e:
-        raise EroareUnitate('systemctl %s nu a pornit: %s' % (actiune, e))
-    if rez.returncode != 0:
-        detaliu = (rez.stderr or b'').decode('utf-8', 'replace').strip().replace('\n', ' ')[:200]
-        raise EroareUnitate('systemctl %s: cod %d: %s' % (actiune, rez.returncode, detaliu))
+        with socket.create_connection((RELEU_ADRESA, RELEU_PORT), timeout=TIMP_RELEU_S):
+            return True
+    except OSError:
+        return False
 
 
-def _opreste_unitatea_fara_zgomot():
-    """Oprirea la expirare: starea e deja `oprit`, deci o eroare nu schimba raspunsul nimanui; se logheaza (biletul si originea nu sunt in mesaj)."""
-    try:
-        _unitate('stop')
-    except EroareUnitate as e:
-        logger.warning('Calculator: unitatea nu s-a putut opri la expirare: %s', e)
+def _cadre_livrate(preluare_id):
+    """Cate cadre a primit telefonul in preluarea `preluare_id`, dupa `releu.json` (scris de releu; 0 fara fisier, cu alt `preluare_id` sau cu un fisier stricat)."""
+    d = _citeste_json(F_RELEU)
+    if d is None or d.get('preluare_id') != preluare_id:
+        return 0
+    n = d.get('cadre')
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
 
 
 # --------------------------------------------------------------------------- starea preluarii
@@ -326,7 +316,7 @@ def _intrebarea_expirarii(fir, preluare_id, acum):
 
 def _vedere():
     """Starea curenta a preluarii, cu doua treceri aplicate la prima citire care le vede:
-    - expirarea (15 minute fara predare): UN mesaj `intrebare` al lui Torq in fir, starea `oprit`, biletul sters, apoi unitatea oprita (in afara blocarii);
+    - expirarea (15 minute fara predare): UN mesaj `intrebare` al lui Torq in fir, starea `oprit`, biletul sters (releul vede `oprit` in cel mult o secunda si inchide clientul);
     - `pornire` -> `activ`, cand releul a marcat biletul acestei preluari ca folosit (telefonul s-a legat).
     O eroare de stocare in aceste doua treceri nu strica citirea: se logheaza si se intoarce starea de dinainte (se reia la urmatoarea citire)."""
     st = _incarca()
@@ -335,7 +325,6 @@ def _vedere():
     acum = _acum()
     if not _expirata(st, acum) and not (st['stare'] == 'pornire' and _bilet_folosit(st['id'])):
         return st
-    opreste = False
     try:
         with _blocat():
             st = _incarca()
@@ -348,26 +337,23 @@ def _vedere():
                 st = _fara_preluare(st['ultima_predare'])
                 _scrie_preluare(st)
                 _sterge(F_BILET)
-                opreste = True
             elif st['stare'] == 'pornire' and _bilet_folosit(st['id']):
                 st['stare'] = 'activ'
                 _scrie_preluare(st)
     except asistent._ERORI_STOCARE:
         logger.exception('Calculator: expirarea sau trecerea pe activ a esuat; se reia la urmatoarea citire')
         return _incarca()
-    if opreste:
-        _opreste_unitatea_fara_zgomot()
     return st
 
 
-def preluare_activa():
-    """Folosit de `GET /api/asistent/fir/noi`: True cat preluarea e `pornire` sau `activ`. Nu ridica niciodata (un fir care nu se citeste nu trebuie sa
-    opreasca asistentul): o eroare se logheaza si raspunsul vine din ce se vede pe disc."""
+def aplica_expirarea():
+    """Folosit de `GET /api/asistent/fir/noi`, ca la v1.12: conducatorul bate pe ruta aceea, deci o preluare uitata (15 minute fara predare) se inchide si Torq
+    intreaba „Shall I go on?" fara sa astepte o citire a lui Torqa. NU mai opreste mesajele (din v1.15 `fir/noi` le da si cat dureaza preluarea). Nu ridica niciodata
+    (un fir care nu se citeste nu trebuie sa opreasca asistentul): o eroare se logheaza."""
     try:
-        return _activa(_vedere())
+        _vedere()
     except Exception:
         logger.exception('Calculator: starea preluarii nu se poate citi')
-        return False
 
 
 # --------------------------------------------------------------------------- browserul lui Torq (citit)
@@ -457,7 +443,7 @@ def _bilet_nou(preluare_id, acum, origine=None):
 
 
 def _raspuns_bilet(st, bilet, expira, status):
-    corp = {'preluare': _vedere_preluare(st), 'bilet': bilet, 'releu': CALE_RELEU, 'bilet_expira': expira}
+    corp = {'preluare': _vedere_preluare(st), 'bilet': bilet, 'releu': CALE_RELEU, 'bilet_expira': expira, 'releu_gata': releu_ascultat()}
     raspuns = jsonify(corp)
     raspuns.status_code = status
     raspuns.headers['Cache-Control'] = 'private, no-store'
@@ -540,8 +526,9 @@ def get_cadru():
 @login_required
 @_doar_ion
 def post_preluare():
-    """„Take over": Ion preia browserul lui Torq. Corp `{origine?}`. 201 `{preluare, bilet, releu, bilet_expira}`. 409 `torq_lucreaza` cat un mesaj al lui Ion
-    e `preluat` de sub 15 minute (o tura ruleaza), 409 `deja_activ`, 503 `releu_indisponibil` (unitatea nu porneste; starea se intoarce pe `oprit`)."""
+    """„Take over": Ion preia browserul comun. Corp `{origine?}`. 201 `{preluare, bilet, releu, bilet_expira, releu_gata}` (`releu_gata`: releul asculta, adica
+    telefonul se poate lega). 409 `deja_activ`, 503 `releu_indisponibil` (releul nu asculta: nimic nu se scrie). Cat tine preluarea, uneltele browserului
+    ale lui Torq primesc 503 de la proxy, dar conducatorul isi vede de ture: nu mai exista 409 `torq_lucreaza`."""
     if not preluare_permisa():
         return _eroare(503, 'preluare_oprita', 'Take over e oprit pe server (PIF_CALCULATOR_PRELUARE)')
     cerere, eroare = _corp(CAMPURI_PRELUARE)
@@ -554,13 +541,10 @@ def post_preluare():
             st = _incarca()
             if _activa(st):
                 return _eroare(409, 'deja_activ', 'o preluare e deja in curs')
+            if not releu_ascultat():                             # un singur raspuns de la releu, pe loopback; fara bilet si fara stare scrisa daca nu asculta
+                logger.warning('Calculator: releul nu asculta pe %s:%d', RELEU_ADRESA, RELEU_PORT)
+                return _eroare(503, 'releu_indisponibil', 'releul nu asculta')
             acum = _acum()
-            with asistent._fir_citire() as conn:
-                preluate = asistent_fir.preluate_ion(conn)
-            for r in preluate:
-                de_la = _moment(r.get('preluat_la')) or _moment(r.get('ts'))
-                if de_la is not None and acum - de_la < timedelta(seconds=TORQ_LUCREAZA_S):
-                    return _eroare(409, 'torq_lucreaza', 'Torq lucreaza: preluarea se poate face dupa ce termina tura')
             st = _fara_preluare(st['ultima_predare'])
             st.update(stare='pornire', id='p_' + secrets.token_hex(6), origine=origine, inceput=_z(acum),
                       expira=_z(acum + timedelta(seconds=EXPIRA_PRELUARE_S)))
@@ -568,17 +552,6 @@ def post_preluare():
             _scrie_preluare(st)
     except asistent._ERORI_STOCARE:
         return _eroare_stocare()
-    try:
-        _unitate('start')
-    except EroareUnitate as e:
-        logger.warning('Calculator: unitatea nu a pornit: %s', e)
-        with contextlib.suppress(asistent._ERORI_STOCARE):
-            with _blocat():
-                curent = _incarca()
-                if curent['id'] == st['id'] and _activa(curent):
-                    _scrie_preluare(_fara_preluare(curent['ultima_predare']))
-                    _sterge(F_BILET)
-        return _eroare(503, 'releu_indisponibil', 'releul nu porneste')
     return _raspuns_bilet(st, bilet, bilet_expira, 201)
 
 
@@ -624,9 +597,10 @@ def _mesaj_dupa_id(id_):
 @login_required
 @_doar_ion
 def post_predare():
-    """„Give back": Ion da browserul inapoi. Corp `{motiv: gata|renunt, origine?}`. Opreste unitatea (503 `releu_indisponibil` daca nu se poate; starea
-    ramane si se reia) si trece starea pe `oprit`. 200 `{preluare: {stare: oprit}, mesaj}`: la `gata`, mesajul lui Ion (`stare: nou`, text pentru conducator,
-    `eveniment {fel: predare, origine, la, parola_neimpartita}`) in aceeasi scriere cu starea; la `renunt`, `mesaj: null` si conducatorul nu e trezit.
+    """„Give back": Ion da browserul inapoi. Corp `{motiv: gata|renunt, origine?}`. Trece starea pe `oprit` (releul inchide clientul cand o vede; nicio unitate nu se
+    opreste: browserul se opreste singur dupa pauza). 200 `{preluare: {stare: oprit}, mesaj}`: la `gata`, mesajul lui Ion (`stare: nou`, text pentru conducator,
+    `eveniment {fel: predare, origine, la, parola_neimpartita}`) in aceeasi scriere cu starea, DOAR daca releul a livrat telefonului cel putin un cadru in
+    preluarea aceea (`releu.json`); altfel `gata` e ca `renunt`: `mesaj: null`, conducatorul nu e trezit. La `renunt`, `mesaj: null`.
     `parola_neimpartita` e adevarat doar cu `PIF_CALCULATOR_RELEU_VERIFICAT=1` (regula 4). Fara preluare in curs: 409 `nu_e_preluare`, in afara unei
     repetari (acelasi motiv, sub 10 minute dupa prima predare: 200 cu aceeasi raspuns si `repetat: true`)."""
     cerere, eroare = _corp(CAMPURI_PREDARE)
@@ -640,11 +614,6 @@ def post_predare():
         st = _vedere()
         if not _activa(st):
             return _repetare_predare(st, motiv)
-        try:
-            _unitate('stop')
-        except EroareUnitate as e:
-            logger.warning('Calculator: unitatea nu s-a oprit la predare: %s', e)
-            return _eroare(503, 'releu_indisponibil', 'releul nu se opreste; incearca din nou')
         acum = _acum()
         via = 'sesiune' if 'authenticated' in session else 'dispozitiv'
         with _blocat():
@@ -653,7 +622,9 @@ def post_predare():
                 return _repetare_predare(st, motiv)
             origine = origine_cerere or st['origine']
             mesaj_id = None
-            if motiv == 'gata':
+            if motiv == 'gata' and _cadre_livrate(st['id']) < 1:
+                logger.info('Calculator: predare `gata` fara cadre livrate de releu; nicio linie in fir')
+            elif motiv == 'gata':
                 eveniment = {'fel': 'predare', 'origine': origine, 'la': _z(acum),
                              'parola_neimpartita': os.environ.get('PIF_CALCULATOR_RELEU_VERIFICAT') == '1'}
                 text = 'I logged in on %s. Go on where you stopped.' % _host(origine) if origine else 'I logged in. Go on where you stopped.'

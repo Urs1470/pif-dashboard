@@ -2140,10 +2140,9 @@ def post_consumat(uid):
 @_doar_masina
 def get_fir_noi():
     """Mesajele lui Ion cu stare `nou`, cele mai vechi intai (lista). Asistentul le preia cu
-    `POST /api/asistent/fir/<id>/stare`. v1.12: `[]` cat Ion are browserul lui Torq (preluare `pornire|activ`): mesajele raman in fir si
-    ajung la conducator dupa predare sau expirare."""
-    if _calculator().preluare_activa():
-        return jsonify([])
+    `POST /api/asistent/fir/<id>/stare`. Din v1.15 Take over nu mai opreste mesajele: Ion preia browserul, nu conducatorul (in v1.12-v1.14 raspunsul era `[]`
+    cat dura preluarea). Ruta aplica inca expirarea unei preluari uitate (`calculator.aplica_expirarea`), ca pana acum."""
+    _calculator().aplica_expirarea()
     cu_detalii = _ids_detalii()
     try:
         with _fir_citire() as conn:
