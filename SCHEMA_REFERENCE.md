@@ -175,7 +175,8 @@ caile din lista de excluderi, pe nicio ruta, iar scrierile (alt verb decat GET/H
 
 `/vault-file/`: extensii permise pdf, png, jpg, jpeg, gif, webp, svg (cu `CSP: sandbox`) si Office (doc, docx, odt, rtf, xls, xlsx, xlsm,
 ods, csv, ppt, pptx, odp; originalul vine `attachment`). `?f=pdf` da PDF-ul convertit al unui Office (LibreOffice headless, cache pe sha256 in
-`uploads/vault-cache/`, 501 fara `soffice`). `?src=asistent` = un atasament din firul asistentului (acces ca la
+`uploads/vault-cache/`, 501 fara `soffice`; o foaie de calcul iese o pagina cat tabelul, `SinglePageSheets`, iar una mai
+inalta de 4 ori decat lata se reface pe pagini obisnuite). `?src=asistent` = un atasament din firul asistentului (acces ca la
 `GET /api/asistent/atasamente/<id>`: si dispozitivul). Semnatura (HMAC pe o cheie derivata din `SECRET_KEY`) acopera scope-ul celui care a
 cerut linkul, sursa, varianta, expirarea si calea. Decizia: `docs/decizii/2026-12-05-cititor-vault.md`.
 

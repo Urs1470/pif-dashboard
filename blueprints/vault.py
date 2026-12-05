@@ -751,6 +751,39 @@ def _sha256(cale):
     return _sha_memo[cheie]
 
 
+EXT_FOAIE = frozenset({'xls', 'xlsx', 'xlsm', 'ods', 'csv'})
+# O foaie de calcul devine o pagina cat tabelul (fara golul paginii A4 si fara foi taiate pe mai multe pagini), ca pe telefon
+# tabelul sa umple latimea. O foaie lunga (pagina mai inalta de RAPORT_FOAIE_MAX ori decat lata) se reface pe pagini obisnuite:
+# 5000 de randuri ar iesi o fasie de 90 x 12800 pt, neclara in pdf.js. Numele din cache poarta `-foaie`, ca PDF-urile vechi
+# (pe A4) sa nu mai fie servite.
+FILTRU_FOAIE = 'pdf:calc_pdf_Export:{"SinglePageSheets":{"type":"boolean","value":"true"}}'
+RAPORT_FOAIE_MAX = 4
+_RE_MEDIABOX = re.compile(rb'/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]')
+
+
+def _nume_cache(sha, ext):
+    return '%s-%s%s.pdf' % (sha, ext, '-foaie' if ext in EXT_FOAIE else '')
+
+
+def _pagina_prea_lunga(cale):
+    """True daca o pagina din PDF are inaltimea peste RAPORT_FOAIE_MAX x latimea (dupa `/MediaBox`; `/UserUnit` scaleaza ambele laturi,
+    deci raportul ramane). Un PDF fara `/MediaBox` citibil (fluxuri de obiecte comprimate) trece drept bun."""
+    try:
+        with open(cale, 'rb') as fh:
+            date = fh.read(64 * 1024 * 1024)
+    except OSError:
+        return False
+    for m in _RE_MEDIABOX.finditer(date):
+        try:
+            x0, y0, x1, y1 = (float(v) for v in m.groups())
+        except ValueError:
+            continue
+        latime, inaltime = abs(x1 - x0), abs(y1 - y0)
+        if latime > 0 and inaltime / latime > RAPORT_FOAIE_MAX:
+            return True
+    return False
+
+
 MARJA_TIMEOUT = 5                          # secunde: `timeout` din comanda opreste primul, cel din Python e plasa
 MEMORIE_MAX = '600M'                       # masurat pe server: un document mic atinge ~220 MB; cu 100M OOM-ul taia abia dupa ~90 s
 
@@ -770,12 +803,12 @@ def _ambalaj_disponibil():
     return sd, shutil.which('timeout')
 
 
-def _comanda_soffice(soffice, profil_uri, outdir, intrare, systemd_run=None, timeout_bin=None):
+def _comanda_soffice(soffice, profil_uri, outdir, intrare, systemd_run=None, timeout_bin=None, filtru='pdf'):
     """Comanda de conversie. Cu `systemd-run`: `systemd-run --user --scope --quiet -p MemoryMax=600M -p MemorySwapMax=0
     timeout 60 soffice ...` (un document care o ia razna nu mananca memoria serverului); fara el: `timeout 60 soffice ...`,
     iar fara `timeout`, soffice singur (timeout-ul Python il omoara oricum)."""
     cmd = [soffice, '-env:UserInstallation=' + profil_uri, '--headless', '--norestore', '--nolockcheck', '--nologo',
-           '--nodefault', '--convert-to', 'pdf', '--outdir', outdir, intrare]
+           '--nodefault', '--convert-to', filtru, '--outdir', outdir, intrare]
     if timeout_bin:
         cmd = [timeout_bin, str(TIMEOUT_CONVERSIE)] + cmd
     if systemd_run:
@@ -908,11 +941,11 @@ def _sha256_fisier(cale):
     return h.hexdigest()
 
 
-def _ruleaza_conversie(soffice, profil_uri, lucru, intrare, env, systemd_run, timeout_bin):
+def _ruleaza_conversie(soffice, profil_uri, lucru, intrare, env, systemd_run, timeout_bin, filtru='pdf'):
     """(cod, stderr) al conversiei; Refuz 504 la timeout, 502 daca nu porneste. Daca `systemd-run` insusi nu poate porni scope-ul
     (fara bus), reia o data direct, fara el."""
     for sd in ((systemd_run, None) if systemd_run else (None,)):
-        cmd = _comanda_soffice(soffice, profil_uri, lucru, intrare, sd, timeout_bin)
+        cmd = _comanda_soffice(soffice, profil_uri, lucru, intrare, sd, timeout_bin, filtru)
         try:
             cod, err = _executa_soffice(cmd, lucru, env, TIMEOUT_CONVERSIE + MARJA_TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -927,6 +960,14 @@ def _ruleaza_conversie(soffice, profil_uri, lucru, intrare, env, systemd_run, ti
             continue
         return cod, err
     return cod, err
+
+
+def _pdf_scris(cod, iesire):
+    """Conversia a reusit: cod 0 si un fisier nevid care incepe cu `%PDF-`."""
+    if cod != 0 or not os.path.isfile(iesire) or os.path.getsize(iesire) == 0:
+        return False
+    with open(iesire, 'rb') as fh:
+        return fh.read(5) == b'%PDF-'
 
 
 def _pdf_convertit(fisier):
@@ -946,7 +987,7 @@ def _pdf_convertit(fisier):
     except OSError:
         raise Refuz(404, 'nu_exista', 'fisier necunoscut') from None
     refuz_esec = Refuz(502, 'conversie_esuata', 'documentul nu s-a putut converti (incercat acum cateva minute); originalul se poate descarca')
-    destinatie = os.path.join(DIR_CACHE, '%s-%s.pdf' % (sha, fisier.ext))
+    destinatie = os.path.join(DIR_CACHE, _nume_cache(sha, fisier.ext))
     if os.path.isfile(destinatie):
         return destinatie
     if _esec_proaspat(sha, fisier.ext):
@@ -962,7 +1003,7 @@ def _pdf_convertit(fisier):
                 sha_conv = _sha256_fisier(intrare)
             except OSError:
                 raise Refuz(404, 'nu_exista', 'fisier necunoscut') from None
-            destinatie = os.path.join(DIR_CACHE, '%s-%s.pdf' % (sha_conv, fisier.ext))
+            destinatie = os.path.join(DIR_CACHE, _nume_cache(sha_conv, fisier.ext))
             if os.path.isfile(destinatie):                              # a facut-o cererea dinaintea noastra (sau continutul s-a schimbat)
                 return destinatie
             if _esec_proaspat(sha_conv, fisier.ext):
@@ -979,12 +1020,14 @@ def _pdf_convertit(fisier):
                 env['XDG_RUNTIME_DIR'] = runtime
             sd, timeout_bin = _ambalaj_disponibil()
             try:
-                cod, err = _ruleaza_conversie(soffice, profil_uri, lucru, intrare, env, sd, timeout_bin)
                 iesire = os.path.join(lucru, 'in.pdf')
-                ok = False
-                if cod == 0 and os.path.isfile(iesire) and os.path.getsize(iesire) > 0:
-                    with open(iesire, 'rb') as fh:
-                        ok = fh.read(5) == b'%PDF-'
+                filtru = FILTRU_FOAIE if fisier.ext in EXT_FOAIE else 'pdf'
+                cod, err = _ruleaza_conversie(soffice, profil_uri, lucru, intrare, env, sd, timeout_bin, filtru)
+                ok = _pdf_scris(cod, iesire)
+                if ok and filtru != 'pdf' and _pagina_prea_lunga(iesire):
+                    os.remove(iesire)                        # foaie lunga: pe pagini obisnuite
+                    cod, err = _ruleaza_conversie(soffice, profil_uri, lucru, intrare, env, sd, timeout_bin, 'pdf')
+                    ok = _pdf_scris(cod, iesire)
                 if not ok:
                     logger.warning('vault: conversia a esuat (cod %s): %s', cod, err.strip()[-200:])
                     raise Refuz(502, 'conversie_esuata', 'conversia documentului a esuat')

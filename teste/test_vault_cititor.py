@@ -1345,6 +1345,44 @@ class Office(CuOglinda):
         self.assertEqual([n for n in os.listdir(self.cache) if n.endswith('.pdf')][0][-8:], 'docx.pdf')
         self.assertEqual([n for n in os.listdir(self.cache) if n.startswith('.conv-')], [], 'directorul de lucru se sterge')
 
+    def test_foaia_de_calcul_iese_o_pagina_cat_tabelul(self):
+        fals, stare = soffice_fals()
+        self.conversie(fals)
+        scrie(self.insync, 'clienti/lista.xlsx', b'PK foaie')
+        self.assertEqual(self.get(self.url_pdf('raw/clienti/lista.xlsx')['url'], token=None).status_code, 200)
+        cmd = stare['apeluri'][0]['cmd']
+        self.assertEqual(cmd[cmd.index('--convert-to') + 1], vault.FILTRU_FOAIE)
+        self.assertEqual(len(stare['apeluri']), 1)
+        self.assertEqual([n for n in os.listdir(self.cache) if n.endswith('.pdf')][0][-15:], '-xlsx-foaie.pdf')
+
+    def test_foaia_lunga_se_reface_pe_pagini_obisnuite(self):
+        apeluri = []
+
+        def fals(cmd, cwd, env, timeout):
+            filtru = cmd[cmd.index('--convert-to') + 1]
+            apeluri.append(filtru)
+            cutie = b'/MediaBox[0 0 90.2 12802.5]' if filtru == vault.FILTRU_FOAIE else b'/MediaBox [0 0 595.3 841.9]'
+            with open(os.path.join(cmd[cmd.index('--outdir') + 1], 'in.pdf'), 'wb') as fh:
+                fh.write(b'%PDF-1.7\n<< /Type /Page ' + cutie + b' >>')
+            return 0, ''
+        self.conversie(fals)
+        scrie(self.insync, 'clienti/mare.csv', b'a,b\n' * 50)
+        r = self.get(self.url_pdf('raw/clienti/mare.csv')['url'], token=None)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(apeluri, [vault.FILTRU_FOAIE, 'pdf'])
+        self.assertIn(b'841.9', r.data)
+
+    def test_documentul_word_ramane_pe_pagini_si_raportul_paginii(self):
+        d = self.dir_temp()
+        for nume, cutie, lunga in (('lat.pdf', b'/MediaBox[0 0 444 255]', False), ('a4.pdf', b'/MediaBox [ 0 0 595.3 841.9 ]', False),
+                                   ('fasie.pdf', b'/MediaBox[0 0 90.2 12802.5]', True), ('fara.pdf', b'', False)):
+            cale = os.path.join(d, nume)
+            with open(cale, 'wb') as fh:
+                fh.write(b'%PDF-1.7\n' + cutie)
+            self.assertEqual(vault._pagina_prea_lunga(cale), lunga, nume)
+        self.assertEqual(vault._nume_cache('ab', 'docx'), 'ab-docx.pdf')
+        self.assertEqual(vault._nume_cache('ab', 'ods'), 'ab-ods-foaie.pdf')
+
     def test_cache_pe_sha256(self):
         fals, stare = soffice_fals()
         self.conversie(fals)
