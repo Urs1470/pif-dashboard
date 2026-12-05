@@ -13,7 +13,7 @@
 #
 # Fisiere, nu tabele (tiparul `blueprints/sistem.py`: fiecare rulare trimite starea completa, se reface
 # singura; fara schema, fara migrare), CU O SINGURA EXCEPTIE: firul. Din v49 (decizia 2026-11-29-fir-sqlite.md) mesajele firului sunt in
-# tabela `asistent_fir` din baza aplicatiei (`blueprints/asistent_fir.py`: un rand pe mesaj, scrieri scurte sub blocarea SQLite, plafon 500);
+# tabela `asistent_fir` din baza aplicatiei (`blueprints/asistent_fir.py`: un rand pe mesaj, scrieri scurte sub blocarea SQLite, plafon pe fiecare `loc`: 500 la `chat`, 300 la restul, v1.14);
 # `fir.jsonl` din vechea schema se importa la pornire, cand tabela e goala, si ramane ca `fir.jsonl.bak`. Pe disc, sub `<uploads>/asistent/`:
 #   registru.json    ultimul registru urcat de asistent, scris atomic
 #   actiuni.jsonl    actiunile lui Ion (asteapta -> consumat), atomic, max 500 de randuri
@@ -101,6 +101,12 @@
 # xlsx/docx/pptx sau cu `?descarca=1`), iar `GET .../atasamente/<id>/info` da {id, nume, tip, marime, sha256}. Mesajul asistentului (`cine: asistent`) primeste
 # `atasamente` (aceleasi reguli ca la Ion); fiecare mesaj poarta `fisiere` [{id, nume, tip, marime}], calculat la citire. `capabilitati`: `fisiere`. Fara schema.
 #
+# v1.14 (un singur chat; `blueprints/asistent_loc.py`): fiecare mesaj din fir poarta `loc` (`chat|lucru|activitate|sistem|idei`), hotarat de server la
+# fiecare scriere dupa reguli (mesajul lui Ion si `brief` -> chat, `alerta` -> sistem, un raspuns mosteneste locul mesajului la care raspunde, liniile de
+# progres -> lucru, rezultatele nerecerute si `info` -> activitate); mesajul asistentului poate trimite `loc` explicit (validat: 400), mesajul lui Ion il ignora si
+# ramane `chat`. `GET /api/asistent?loc=chat,lucru` filtreaza fereastra de 100; plafonul de randuri e pe fiecare loc; push-ul ramane doar la cerere (`push` in corp).
+# `capabilitati`: `loc`. Coloana `asistent_fir.loc` (schema v50), completata pe randurile vechi la migrare.
+#
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
 
@@ -133,7 +139,7 @@ except ImportError:                               # Windows
 from flask import Blueprint, Response, g, jsonify, request, send_file, session, stream_with_context
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from blueprints import asistent_fir, fcm
+from blueprints import asistent_fir, asistent_loc, fcm
 from blueprints.sistem import EroareCorp, _corp_json as _corp_json_brut, _lista, _obiect, _text
 from utils import login_required, UPLOAD_FOLDER
 
@@ -174,7 +180,8 @@ MAX_ITEMI = 300
 MAX_SURSE = 30
 MAX_PICATE = 100
 MAX_RANDURI_ACTIUNI = 500
-MAX_RANDURI_FIR = asistent_fir.MAX_RANDURI_FIR
+MAX_RANDURI_FIR = asistent_fir.MAX_RANDURI_FIR       # plafonul `chat`; celelalte locuri: `asistent_loc.PLAFOANE`
+LOCURI = asistent_loc.LOCURI
 MAX_TOKENURI = 20
 FIR_IN_VEDERE = asistent_fir.FIR_IN_VEDERE
 MESAJE_PE_ORA = 30
@@ -231,7 +238,7 @@ EXTENSII_DE_INLOCUIT = frozenset(EXTENSII_ATASAMENT.values()) | EXTENSII_REFUZAT
     'jpeg', 'jpe', 'jfif', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'xls', 'xlsm', 'xlsb', 'xltx', 'ods', 'doc', 'docm', 'dotx', 'odt', 'rtf', 'ppt',
     'pptm', 'ppsx', 'odp', 'markdown', 'text', 'log', 'tsv', 'json', 'xml', 'zip'))
 SEMNE_MARCAJ = (b'<!doctype html', b'<html', b'<head', b'<body', b'<script', b'<svg')   # un text care incepe asa e HTML/SVG, nu text (415)
-CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere')   # v1.7-v1.13: ce stie serverul; clientul se poarta dupa lista
+CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc')   # v1.7-v1.14: ce stie serverul; clientul se poarta dupa lista
 RANDURI_VOCE_PE_CERERE = 50                         # v1.8: transcrierea vocala
 RANDURI_VOCE_PE_ORA = 300
 MAX_TEXT_VOCE = 2000
@@ -283,8 +290,8 @@ CAMPURI_PICAT = frozenset(('nume', 'detaliu'))
 CAMPURI_ACTIUNE = frozenset(('item_id', 'actiune', 'zile', 'din'))
 CAMPURI_CONSUMAT = frozenset(('rezultat', 'mesaj'))
 CAMPURI_FIR_ASISTENT = frozenset(('cine', 'tip', 'text', 'titlu', 'item_id', 'task_id', 'link', 'butoane',
-                                  'raspuns_la', 'push', 'optiuni', 'masina', 'ref', 'detalii', 'sugestii', 'pasi', 'durata_s', 'carduri', 'atasamente'))
-CAMPURI_FIR_ION = frozenset(('cine', 'text', 'sursa', 'raspuns_la', 'ref', 'tinta', 'alegere', 'atasamente'))
+                                  'raspuns_la', 'push', 'optiuni', 'masina', 'ref', 'detalii', 'sugestii', 'pasi', 'durata_s', 'carduri', 'atasamente', 'loc'))
+CAMPURI_FIR_ION = frozenset(('cine', 'text', 'sursa', 'raspuns_la', 'ref', 'tinta', 'alegere', 'atasamente', 'loc'))   # `loc` de la Ion se ignora: mesajul lui e mereu `chat` (v1.14)
 CAMPURI_PAS = frozenset(('unealta', 'eticheta'))
 CAMPURI_CARD = frozenset(('id', 'titlu', 'text', 'propunere'))
 CAMPURI_PROPUNERE = frozenset(('actiune', 'descriere'))
@@ -880,9 +887,9 @@ def _in_asteptare(r):
 
 def _fir_scriere(taie=True):
     """O scriere pe fir (`asistent_fir.scrie`): tranzactie scurta (`BEGIN IMMEDIATE`), serializata de SQLite intre fire si procesele gunicorn,
-    fara `_blocat()`. La iesire: plafonul de 500, `rev` pe randurile atinse si maturarea fisierelor de detalii, apoi `COMMIT`; la o exceptie,
+    fara `_blocat()`. La iesire: plafonul pe fiecare `loc` (v1.14), `rev` pe randurile atinse si maturarea fisierelor de detalii, apoi `COMMIT`; la o exceptie,
     `ROLLBACK`. Un `return` din bloc inchide normal (fara nicio scriere nu se schimba nimic)."""
-    return asistent_fir.scrie(int(_acum().timestamp() * 1000), MAX_RANDURI_FIR, _matura_detalii, taie=taie)
+    return asistent_fir.scrie(int(_acum().timestamp() * 1000), None, _matura_detalii, taie=taie)
 
 
 def _fir_citire(snapshot=False):
@@ -996,6 +1003,7 @@ def _mesaj(r, cu_detalii):
             'card': r.get('card') if isinstance(r.get('card'), dict) else None,
             'are_detalii': r['id'] in cu_detalii,
             'rev': _rev(r),
+            'loc': r['loc'] if r.get('loc') in LOCURI else 'chat',             # v1.14: unde se arata mesajul (orice rand are `loc` dupa migrarea v50)
             # v1.12: doar cand mesajul le are (cardul inghetat al browserului, evenimentul de predare); celelalte mesaje isi pastreaza forma
             **{c: r[c] for c in ('browser', 'eveniment') if isinstance(r.get(c), dict)}}
 
@@ -1305,7 +1313,7 @@ def _ataseaza_cadru_inghetat(fir, ion):
                         'text': _calculator().TEXT_CARD_INGHETAT, 'sursa': None, 'item_id': None, 'task_id': None, 'link': None,
                         'butoane': [], 'raspuns_la': ion['id'], 'stare': None, 'stare_detaliu': None, 'via': None,
                         'optiuni': [], 'masina': None, 'ref': None, 'raspuns': None, 'sugestii': [], 'pasi': [],
-                        'durata_s': None, 'browser': browser})
+                        'durata_s': None, 'browser': browser, 'loc': 'chat'})   # cardul inghetat raspunde in chat: loc explicit, nu din reguli
     except BaseException:
         with contextlib.suppress(OSError):
             os.remove(_cale(nume))
@@ -2375,6 +2383,18 @@ def put_prezenta(masina):
 
 # --------------------------------------------------------------------------- rute: Torqa -> backend
 
+def _locuri_din_cerere():
+    """v1.14: `?loc=` (lista separata prin virgula din `LOCURI`) -> (tuplu fara duplicate, None); fara parametru (None, None); o valoare
+    necunoscuta sau un element gol (`loc=`, `loc=chat,`) -> (None, raspuns 400)."""
+    brut = request.args.get('loc')
+    if brut is None:
+        return None, None
+    locuri = [x.strip() for x in brut.split(',')]
+    if any(x not in LOCURI for x in locuri):
+        return None, _eroare(400, 'loc: lista separata prin virgula din %s' % '|'.join(LOCURI))
+    return tuple(dict.fromkeys(locuri)), None
+
+
 @asistent_bp.route('/api/asistent', methods=['GET'])
 @login_required
 def get_asistent():
@@ -2386,10 +2406,16 @@ def get_asistent():
     `If-None-Match` cu el da 304 fara corp (`Cache-Control: private, no-cache`: un browser reverifica singur). `?dupa=<rev>`
     (intreg >= 0, altfel 400): `fir` contine doar mesajele din cele 100 din vedere cu `rev` mai mare; `fir_rev` e cel mai mare
     `rev` din fir, de retinut pentru cererea urmatoare; `fir_delta` spune ce forma are `fir`. Fara `dupa`, cu `dupa=0` sau
-    cu un `dupa` mai mare decat `fir_rev` (client din alt timp: baza restaurata) raspunsul e complet."""
+    cu un `dupa` mai mare decat `fir_rev` (client din alt timp: baza restaurata) raspunsul e complet.
+
+    v1.14: `?loc=chat,lucru` (lista din `chat|lucru|activitate|sistem|idei`, altfel 400) pune in `fir` doar mesajele acelor locuri: ultimele 100
+    dintre ele, apoi, la delta, cele cu `rev` mai mare. `fir_rev` ramane cel al intregului fir. Fara parametru: tot firul, ca pana acum."""
     brut_dupa = request.args.get('dupa')
     if brut_dupa is not None and not _RE_REV.fullmatch(brut_dupa):
         return _eroare(400, 'dupa: intreg >= 0 (rev-ul cel mai mare vazut, din fir_rev)')
+    locuri, eroare_loc = _locuri_din_cerere()
+    if eroare_loc:
+        return eroare_loc
     acum = _acum()
     cu_detalii = _ids_detalii()
     try:
@@ -2399,7 +2425,7 @@ def get_asistent():
             fir_rev = asistent_fir.max_rev(conn)
             dupa = int(brut_dupa) if brut_dupa is not None else 0
             delta = 1 <= dupa <= fir_rev
-            fereastra = asistent_fir.fereastra(conn, FIR_IN_VEDERE, dupa if delta else None)
+            fereastra = asistent_fir.fereastra(conn, FIR_IN_VEDERE, dupa if delta else None, locuri)
     except sqlite3.Error:
         logger.exception('Asistent: firul nu se poate citi')
         return _eroare(500, 'Eroare la citirea firului.')
@@ -2720,6 +2746,7 @@ def _fir_asistent(corp):
         ref = _ref(corp['ref'], 'corpul.ref') if corp.get('ref') is not None else None
         atasamente = _atasamente(corp, 'corpul') if corp.get('atasamente') is not None else []     # v1.13: aceleasi reguli si erori ca la mesajul lui Ion
         detalii = _detalii_text(corp, 'corpul') if corp.get('detalii') is not None else None
+        loc = _enum(corp, 'loc', 'corpul', LOCURI) if corp.get('loc') is not None else None     # v1.14: explicit bate regulile
         prioritate = None
         if corp.get('push') is not None:
             push = _obiect(corp['push'], 'corpul.push', CAMPURI_PUSH)
@@ -2735,6 +2762,8 @@ def _fir_asistent(corp):
                     'butoane': butoane, 'raspuns_la': raspuns_la, 'stare': None, 'stare_detaliu': None, 'via': None,
                     'optiuni': optiuni, 'masina': masina, 'ref': ref, 'raspuns': None, 'sugestii': sugestii,
                     'pasi': pasi, 'durata_s': durata_s}
+            if loc is not None:                                    # fara `loc` in corp il hotaraste `fir.adauga`, dupa reguli
+                rand['loc'] = loc
             if carduri:
                 rand['carduri'] = carduri
             if atasamente:                                         # ca `carduri`: mesajele fara atasamente isi pastreaza randul de pe disc

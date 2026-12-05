@@ -23,10 +23,11 @@ import os
 import sqlite3
 
 import database
+from blueprints import asistent_loc
 
 logger = logging.getLogger('pif_dashboard')
 
-MAX_RANDURI_FIR = 500
+MAX_RANDURI_FIR = asistent_loc.PLAFON_CHAT              # plafonul `chat`; fiecare alt `loc` tine 300 (`asistent_loc.PLAFOANE`, v1.14)
 FIR_IN_VEDERE = 100
 RANDURI_CU_AMPRENTA = 2 * FIR_IN_VEDERE            # doar pentru `amprenta` (exportul spre fir.jsonl): cate randuri de la coada o poarta
 TIPURI_INTREBARE = ('intrebare', 'asteapta')       # mesajele asistentului cu `optiuni`: cat n-au `raspuns`, nu cad la plafon
@@ -98,11 +99,12 @@ def _intreg(v):
 
 
 def coloane(r):
-    """Coloanele derivate din documentul unui mesaj, in ordinea `(id, ts, cine, tip, stare, conversatie, n, deschisa)`."""
+    """Coloanele derivate din documentul unui mesaj, in ordinea `(id, ts, cine, tip, stare, conversatie, n, deschisa, loc)`."""
     conv = r.get('conversatie')
     return (r['id'], r.get('ts') if isinstance(r.get('ts'), str) else None, r.get('cine') if isinstance(r.get('cine'), str) else None,
             r.get('tip') if isinstance(r.get('tip'), str) else None, r.get('stare') if isinstance(r.get('stare'), str) else None,
-            conv if isinstance(conv, str) else None, _intreg(r.get('n')), 1 if deschisa(r) else 0)
+            conv if isinstance(conv, str) else None, _intreg(r.get('n')), 1 if deschisa(r) else 0,
+            r.get('loc') if r.get('loc') in asistent_loc.LOCURI else None)
 
 
 def _document(r):
@@ -144,10 +146,16 @@ def numara(conn):
     return conn.execute('SELECT COUNT(*) FROM asistent_fir').fetchone()[0]
 
 
-def fereastra(conn, n=FIR_IN_VEDERE, dupa=None):
-    """Ultimele `n` mesaje ale firului (dupa pozitie), in ordinea firului. `dupa` (intreg): doar cele cu `rev` mai mare."""
-    sql = 'SELECT rand, rev FROM (SELECT pos, rand, rev FROM asistent_fir ORDER BY pos DESC LIMIT ?)'
-    arg = [n]
+def fereastra(conn, n=FIR_IN_VEDERE, dupa=None, locuri=None):
+    """Ultimele `n` mesaje ale firului (dupa pozitie), in ordinea firului. `dupa` (intreg): doar cele cu `rev` mai mare. `locuri` (v1.14,
+    tuplu de valori `loc`): fereastra se ia doar din mesajele cu acele locuri (ultimele `n` dintre ele), nu din tot firul."""
+    if locuri:
+        sql = ('SELECT rand, rev FROM (SELECT pos, rand, rev FROM asistent_fir WHERE loc IN (%s) ORDER BY pos DESC LIMIT ?)'
+               % ','.join('?' * len(locuri)))
+        arg = list(locuri) + [n]
+    else:
+        sql = 'SELECT rand, rev FROM (SELECT pos, rand, rev FROM asistent_fir ORDER BY pos DESC LIMIT ?)'
+        arg = [n]
     if dupa is not None:
         sql += ' WHERE rev > ?'
         arg.append(dupa)
@@ -221,7 +229,8 @@ class Tranzactie:
     se declara cu `adauga()`. Nimic nu e vizibil celorlalti pana la `COMMIT`-ul de la iesirea din `with`."""
 
     def __init__(self, conn, acum_ms, maxim, matura, stampileaza, taie):
-        self.conn, self.acum_ms, self.maxim, self.matura = conn, acum_ms, maxim, matura
+        self.conn, self.acum_ms, self.matura = conn, acum_ms, matura
+        self.plafoane = dict(asistent_loc.PLAFOANE) if maxim is None else dict(maxim)       # {loc: cate mesaje tine firul pe el}
         self.stampileaza, self.taie = stampileaza, taie
         self.pastreaza = set()                      # id-uri care nu cad la plafon in scrierea asta (intrebarea la care s-a raspuns)
         self.inserate = False
@@ -247,8 +256,9 @@ class Tranzactie:
         """Adauga mesajul la sfarsitul firului. `r['rev']` (daca e un intreg > 0) se pastreaza (importul fir.jsonl); altfel randul primeste `rev` la
         inchidere. True cand s-a scris, False cand `id` exista deja si `ignora_duplicat` e adevarat."""
         rev = r.get('rev') if isinstance(r.get('rev'), int) and not isinstance(r.get('rev'), bool) and r.get('rev') > 0 else 0
+        self._pune_loc(r)
         try:
-            self.conn.execute('INSERT INTO asistent_fir (id, ts, cine, tip, stare, conversatie, n, deschisa, rev, rand) VALUES (?,?,?,?,?,?,?,?,?,?)',
+            self.conn.execute('INSERT INTO asistent_fir (id, ts, cine, tip, stare, conversatie, n, deschisa, loc, rev, rand) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                               coloane(r) + (rev, _document(r)))
         except sqlite3.IntegrityError:
             if ignora_duplicat:
@@ -259,41 +269,56 @@ class Tranzactie:
 
     def salveaza(self, r):
         """Scrie din nou un mesaj existent (cel citit cu `rand()`, modificat). Randul primeste `rev` nou la inchidere."""
+        self._pune_loc(r)                            # un rand cu `loc` il pastreaza; unul fara (nu mai exista dupa v50) il primeste acum
         cur = self.conn.execute('UPDATE asistent_fir SET ts = ?2, cine = ?3, tip = ?4, stare = ?5, conversatie = ?6, n = ?7, deschisa = ?8, '
-                                'rev = 0, rand = ?9 WHERE id = ?1', coloane(r) + (_document(r),))
+                                'loc = ?9, rev = 0, rand = ?10 WHERE id = ?1', coloane(r) + (_document(r),))
         if cur.rowcount != 1:
             raise LookupError('mesajul %s nu mai e in fir' % r['id'])
         self.rev_vechi = max(self.rev_vechi, r.get('rev') if isinstance(r.get('rev'), int) else 0)
         self.atins = True
 
+    def _pune_loc(self, r):
+        """`loc` al mesajului, in dictul lui: cel pus de ruta (explicit, deja validat) sau cel hotarat de reguli (`asistent_loc.clasifica`),
+        citind firul de pe conexiunea tranzactiei. Un `loc` care nu e din `LOCURI` (un rand vechi, un import) se hotaraste din nou."""
+        if r.get('loc') not in asistent_loc.LOCURI:
+            r['loc'] = asistent_loc.clasifica_in_baza(self.conn, r)
+
     # inchiderea
     def _taie(self):
-        """Plafonul: peste `maxim` randuri cad intai cele mai vechi mesaje TERMINATE (ale asistentului si ale lui Ion deja gata/eroare), apoi,
-        daca nu ajunge, cele mai vechi oricare ar fi (doar cu `maxim` mesaje deschise, adica un asistent mort de zeci de ore). Munca deschisa nu
-        cade intai: mesajele lui Ion `nou`/`preluat` si intrebarile fara raspuns; `pastreaza` = id-uri care nu cad in scrierea asta. Mesajul
-        abia adaugat (ultima pozitie) nu cade niciodata. Intoarce cate randuri au cazut."""
-        exces = numara(self.conn) - self.maxim
-        if exces <= 0:
-            return 0
-        ultimul = self.conn.execute('SELECT MAX(pos) FROM asistent_fir').fetchone()[0]
+        """Plafonul, PE FIECARE `loc` (`chat` 500, celelalte 300; v1.14): peste plafon cad intai cele mai vechi mesaje TERMINATE ale locului
+        (ale asistentului si ale lui Ion deja gata/eroare), apoi, daca nu ajunge, cele mai vechi ale lui oricare ar fi (doar cu plafonul plin de
+        mesaje deschise, adica un asistent mort de zeci de ore). Munca deschisa nu cade intai: mesajele lui Ion `nou`/`preluat` si intrebarile
+        fara raspuns; `pastreaza` = id-uri care nu cad in scrierea asta. Mesajul abia adaugat (ultima pozitie) nu cade niciodata. Un loc care
+        umple firul nu scoate mesaje din alt loc. Intoarce cate randuri au cazut."""
+        numarate = dict(self.conn.execute('SELECT loc, COUNT(*) FROM asistent_fir WHERE loc IS NOT NULL GROUP BY loc').fetchall())
+        ultimul = None
         de_sters = []
-        for pos, id_ in self.conn.execute("SELECT pos, id FROM asistent_fir WHERE pos < ? AND COALESCE(stare, '') NOT IN ('nou', 'preluat') "
-                                          "AND deschisa = 0 ORDER BY pos", (ultimul,)):
-            if len(de_sters) >= exces:
-                break
-            if id_ not in self.pastreaza:
-                de_sters.append(pos)
-        ramas = exces - len(de_sters)
-        if ramas > 0:
-            logger.warning('Asistent: firul are %d mesaje neprocesate; cad cele mai vechi', numara(self.conn))
-            deja = set(de_sters)
-            for (pos,) in self.conn.execute('SELECT pos FROM asistent_fir ORDER BY pos'):
-                if ramas <= 0:
+        for loc, plafon in self.plafoane.items():
+            exces = numarate.get(loc, 0) - plafon
+            if exces <= 0:
+                continue
+            if ultimul is None:
+                ultimul = self.conn.execute('SELECT MAX(pos) FROM asistent_fir').fetchone()[0]
+            ale_locului = []
+            for pos, id_ in self.conn.execute("SELECT pos, id FROM asistent_fir WHERE loc = ? AND pos < ? AND COALESCE(stare, '') NOT IN ('nou', 'preluat') "
+                                              "AND deschisa = 0 ORDER BY pos", (loc, ultimul)):
+                if len(ale_locului) >= exces:
                     break
-                if pos not in deja:
-                    de_sters.append(pos)
-                    ramas -= 1
-        self.conn.executemany('DELETE FROM asistent_fir WHERE pos = ?', [(p,) for p in de_sters])
+                if id_ not in self.pastreaza:
+                    ale_locului.append(pos)
+            ramas = exces - len(ale_locului)
+            if ramas > 0:
+                logger.warning('Asistent: locul %s are %d mesaje neprocesate peste plafonul de %d; cad cele mai vechi', loc, numarate[loc], plafon)
+                deja = set(ale_locului)
+                for (pos,) in self.conn.execute('SELECT pos FROM asistent_fir WHERE loc = ? AND pos < ? ORDER BY pos', (loc, ultimul)):
+                    if ramas <= 0:
+                        break
+                    if pos not in deja:
+                        ale_locului.append(pos)
+                        ramas -= 1
+            de_sters += ale_locului
+        if de_sters:
+            self.conn.executemany('DELETE FROM asistent_fir WHERE pos = ?', [(p,) for p in de_sters])
         return len(de_sters)
 
     def _stampileaza(self):
@@ -322,7 +347,7 @@ class Tranzactie:
 
 
 @contextlib.contextmanager
-def scrie(acum_ms, maxim=MAX_RANDURI_FIR, matura=None, stampileaza=True, taie=True):
+def scrie(acum_ms, maxim=None, matura=None, stampileaza=True, taie=True):
     """O tranzactie de scriere (`BEGIN IMMEDIATE`: o singura scriere odata, pe tot serverul). La iesire normala (si cu `return` din bloc):
     plafon, `rev`, maturarea fisierelor de detalii, `COMMIT`; la orice exceptie: `ROLLBACK` si exceptia merge mai departe. `stampileaza=False`
     si `taie=False` sunt pentru import si pentru testele care pun in fir randuri de dinaintea lui v1.9."""

@@ -242,7 +242,10 @@ class ImportFirVechi(Baza):
         self.assertEqual(self.lista_dir(), ['fir.jsonl.bak'])
         self.assertEqual(os.path.basename(rezultat['copie']), 'fir.jsonl.bak')
         importat = self.randuri('fir.jsonl')
-        self.assertEqual(importat, [{k: v for k, v in r.items() if k != '_h'} for r in vechi], 'aceleasi randuri, aceleasi rev, fara `_h`')
+        # v1.14: importul trece prin `adauga`, deci fiecare rand primeste `loc` dupa reguli (Ion -> chat, `info` al asistentului -> activitate)
+        locuri = ['activitate', 'chat', 'activitate', 'chat', 'activitate']
+        self.assertEqual(importat, [dict({k: v for k, v in r.items() if k != '_h'}, loc=loc) for r, loc in zip(vechi, locuri)],
+                         'aceleasi randuri, aceleasi rev, fara `_h`, plus `loc`')
         with open(os.path.join(self.dir, 'fir.jsonl.bak'), 'rb') as fh:
             self.assertEqual([json.loads(l) for l in fh.read().decode('utf-8').split('\n') if l], vechi, 'copia e fisierul vechi, neatins')
         self.assertEqual([m['id'] for m in self.vedere()['fir']], [r['id'] for r in vechi])

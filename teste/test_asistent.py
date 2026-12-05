@@ -378,7 +378,7 @@ class Vedere(Baza):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
                              'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'],
-                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere'],
+                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc'],
                              'fir_rev': 0, 'fir_delta': False,
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
                              'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False, 'ultimele': [], 'erori': []},
@@ -427,7 +427,7 @@ class Vedere(Baza):
         self.assertEqual(set(fir[0]), {'id', 'ts', 'cine', 'tip', 'titlu', 'text', 'sursa', 'item_id', 'task_id',
                                         'link', 'butoane', 'raspuns_la', 'stare', 'stare_detaliu', 'via',
                                         'ref', 'tinta', 'alegere', 'optiuni', 'masina', 'raspuns', 'carduri', 'card', 'are_detalii', 'sugestii', 'actualizat',
-                                    'pasi', 'durata_s', 'oprire_ceruta', 'atasamente', 'fisiere', 'conversatie', 'n', 'rev'})
+                                    'pasi', 'durata_s', 'oprire_ceruta', 'atasamente', 'fisiere', 'conversatie', 'n', 'rev', 'loc'})
         self.assertEqual(fir[0]['butoane'], [])
 
     def test_sesiunea_si_tokenul_de_masina_citesc_la_fel(self):
@@ -650,7 +650,7 @@ class Fir(Baza):
                              'via': 'dispozitiv', 'ref': None, 'tinta': 'auto', 'alegere': None, 'optiuni': [],
                              'masina': None, 'raspuns': None, 'carduri': [], 'card': None, 'are_detalii': False, 'sugestii': [],
                              'actualizat': None, 'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': [], 'fisiere': [],
-                             'conversatie': None, 'n': None, 'rev': REV0 + 1})
+                             'conversatie': None, 'n': None, 'rev': REV0 + 1, 'loc': 'chat'})
 
     def test_sursa_implicita_scris_si_cine_ion_acceptat(self):
         self.scrie_ion(cine='ion')
@@ -821,7 +821,7 @@ class Fir(Baza):
         self.scrie_randuri('fir.jsonl', [dict(id='m_%06x' % i, ts='2026-11-21T00:00:00Z', cine='ion', tip='mesaj',
                                               text='vechi %d' % i, sursa='scris', stare='nou' if i < 3 else 'gata')
                                          for i in range(500)])
-        self.assertEqual(self.scrie_asistent(text='nou').status_code, 201)
+        self.assertEqual(self.scrie_asistent(text='nou', loc='chat').status_code, 201)
         randuri = self.randuri('fir.jsonl')
         self.assertEqual(len(randuri), 500)
         self.assertEqual([r['id'] for r in randuri[:3]], ['m_000000', 'm_000001', 'm_000002'], 'cele nou nu cad')
@@ -831,7 +831,7 @@ class Fir(Baza):
     def test_plafon_500_cu_toate_neprocesate_cade_cea_mai_veche(self):
         self.scrie_randuri('fir.jsonl', [dict(id='m_%06x' % i, ts='2026-11-21T00:00:00Z', cine='ion', tip='mesaj',
                                               text='vechi %d' % i, sursa='scris', stare='nou') for i in range(500)])
-        self.assertEqual(self.scrie_asistent(text='nou').status_code, 201)
+        self.assertEqual(self.scrie_asistent(text='nou', loc='chat').status_code, 201)
         randuri = self.randuri('fir.jsonl')
         self.assertEqual((len(randuri), randuri[0]['id'], randuri[-1]['text']), (500, 'm_000001', 'nou'))
 
@@ -2151,12 +2151,12 @@ class EditareV15(Baza):
                 self.assertEqual(self.edit(id_, {'text': 'x'}).status_code, 404)
 
     def test_mesajul_scos_din_fir_la_plafon_da_404(self):
-        id_ = self.lucreaza()
+        id_ = self.lucreaza()                                      # mesajul `lucreaza` sta in `lucru` (plafon 300, v1.14)
         self.assertEqual(self.edit(id_, {'text': 'inainte'}).status_code, 200)
         randuri = self.randuri('fir.jsonl') + [{'id': 'm_%06x' % (i + 100), 'ts': '2026-11-21T07:00:00Z', 'cine': 'asistent',
-                                               'tip': 'info', 'text': 'x', 'stare': None} for i in range(499)]
+                                               'tip': 'info', 'text': 'x', 'stare': None, 'loc': 'lucru'} for i in range(299)]
         self.scrie_randuri('fir.jsonl', randuri)
-        self.assertEqual(self.scrie_asistent(tip='info', text='scoate cel mai vechi').status_code, 201)
+        self.assertEqual(self.scrie_asistent(tip='info', text='scoate cel mai vechi', loc='lucru').status_code, 201)
         self.assertNotIn(id_, [m['id'] for m in self.vedere()['fir']])
         self.assertEqual(self.edit(id_, {'text': 'dupa'}).status_code, 404)
 
@@ -2325,18 +2325,18 @@ class RaspunsLaIntrebare(Baza):
         """Fir cu `n` mesaje ale asistentului, terminate; primele sunt `deschise` (randuri deja facute)."""
         randuri = list(deschise)
         randuri += [{'id': 'm_%06x' % (i + 100), 'ts': '2026-11-21T07:00:00Z', 'cine': 'asistent', 'tip': 'info',
-                     'text': 'x', 'stare': None} for i in range(n - len(randuri))]
+                     'text': 'x', 'stare': None, 'loc': 'chat'} for i in range(n - len(randuri))]
         self.scrie_randuri('fir.jsonl', randuri)
 
     def intrebare_veche(self, id_='m_000001', **camp):
         return dict({'id': id_, 'ts': '2026-11-21T06:00:00Z', 'cine': 'asistent', 'tip': 'intrebare', 'text': 'Unde?',
-                     'optiuni': OPTIUNI, 'stare': None}, **camp)
+                     'optiuni': OPTIUNI, 'stare': None, 'loc': 'chat'}, **camp)       # `asteapta` fara legaturi ar fi `lucru` (v1.14): aici toate stau in chat, ca sa umple plafonul lui
 
     def test_la_plafon_intrebarea_fara_raspuns_nu_cade(self):
         for tip in ('intrebare', 'asteapta'):
             with self.subTest(tip=tip):
                 self.umple(500, [self.intrebare_veche(tip=tip)])
-                self.assertEqual(self.scrie_asistent(text='nou').status_code, 201)
+                self.assertEqual(self.scrie_asistent(text='nou', loc='chat').status_code, 201)
                 randuri = self.randuri('fir.jsonl')
                 self.assertEqual(len(randuri), 500)
                 self.assertEqual(randuri[0]['id'], 'm_000001', 'intrebarea deschisa a ramas prima')
@@ -2344,7 +2344,7 @@ class RaspunsLaIntrebare(Baza):
 
     def test_la_plafon_intrebarea_cu_raspuns_cade_ca_orice_mesaj_terminat(self):
         self.umple(500, [self.intrebare_veche(raspuns={'optiune': 'pc-job', 'ts': '2026-11-21T06:01:00Z'})])
-        self.assertEqual(self.scrie_asistent(text='nou').status_code, 201)
+        self.assertEqual(self.scrie_asistent(text='nou', loc='chat').status_code, 201)
         self.assertNotIn('m_000001', [r['id'] for r in self.randuri('fir.jsonl')])
 
     def test_la_plafon_raspunsul_gaseste_intrebarea_si_o_pastreaza(self):
@@ -2361,7 +2361,7 @@ class RaspunsLaIntrebare(Baza):
 
     def test_la_plafon_doar_cu_intrebari_deschise_cade_cea_mai_veche(self):
         self.umple(500, [self.intrebare_veche('m_%06x' % i) for i in range(1, 501)])
-        self.assertEqual(self.scrie_asistent(text='nou').status_code, 201)
+        self.assertEqual(self.scrie_asistent(text='nou', loc='chat').status_code, 201)
         randuri = self.randuri('fir.jsonl')
         self.assertEqual((len(randuri), randuri[0]['id'], randuri[-1]['text']), (500, 'm_000002', 'nou'))
 
@@ -2802,7 +2802,7 @@ class Detalii(Baza):
     def umple(self, n):
         """Fir cu `n` mesaje terminate ale asistentului, id-uri m_000064, m_000065, ..."""
         self.scrie_randuri('fir.jsonl', [{'id': 'm_%06x' % (i + 100), 'ts': '2026-11-21T07:00:00Z', 'cine': 'asistent',
-                                          'tip': 'info', 'text': 'x', 'stare': None} for i in range(n)])
+                                          'tip': 'info', 'text': 'x', 'stare': None, 'loc': 'chat'} for i in range(n)])
 
     # ----- la POST
 
@@ -3116,7 +3116,7 @@ class Detalii(Baza):
         self.umple(500)
         for id_ in ('m_000064', 'm_000065', 'm_000200'):
             self.assertEqual(self.pune_detalii(id_, 'detalii ' + id_).status_code, 200)
-        self.assertEqual(self.scrie_asistent(text='nou').status_code, 201)
+        self.assertEqual(self.scrie_asistent(text='nou', loc='chat').status_code, 201)
         randuri = self.randuri('fir.jsonl')
         self.assertEqual((len(randuri), randuri[0]['id']), (500, 'm_000065'))
         self.assertEqual(self.pe_disc(), ['m_000065.md', 'm_000200.md'])
@@ -3137,7 +3137,7 @@ class Detalii(Baza):
                                          for i in range(1, 501)])
         self.pune_detalii('m_000001', 'a')
         self.pune_detalii('m_000002', 'b')
-        self.assertEqual(self.scrie_asistent(text='nou').status_code, 201)
+        self.assertEqual(self.scrie_asistent(text='nou', loc='chat').status_code, 201)
         self.assertEqual(self.pe_disc(), ['m_000002.md'])
 
     def test_la_plafon_mesajele_pastrate_isi_tin_fisierul(self):
@@ -3145,10 +3145,10 @@ class Detalii(Baza):
         self.scrie_randuri('fir.jsonl', [{'id': 'm_000001', 'ts': '2026-11-21T06:00:00Z', 'cine': 'asistent', 'tip': 'intrebare',
                                           'text': 'Unde?', 'optiuni': [{'id': 'server', 'eticheta': 'Server'}], 'stare': None}]
                           + [{'id': 'm_%06x' % (i + 100), 'ts': '2026-11-21T07:00:00Z', 'cine': 'asistent', 'tip': 'info',
-                              'text': 'x', 'stare': None} for i in range(499)])
+                              'text': 'x', 'stare': None, 'loc': 'chat'} for i in range(499)])
         self.pune_detalii('m_000001', 'ramane')
         self.pune_detalii('m_000064', 'cade')
-        self.scrie_asistent(text='nou')
+        self.scrie_asistent(text='nou', loc='chat')
         self.assertEqual(self.pe_disc(), ['m_000001.md'])
 
     def test_fisierele_fara_mesaj_se_matura_la_urmatoarea_scriere_a_firului(self):
@@ -3167,9 +3167,9 @@ class Detalii(Baza):
         self.umple(500)
         self.pune_detalii('m_000064', 'x')
         with mock.patch.object(asistent, '_sterge_detalii', side_effect=PermissionError('x')):
-            self.assertEqual(self.scrie_asistent(text='nou').status_code, 201)
+            self.assertEqual(self.scrie_asistent(text='nou', loc='chat').status_code, 201)
         self.assertEqual(self.pe_disc(), ['m_000064.md'], 'ramas orfan, dar cererea a trecut')
-        self.assertEqual(self.scrie_asistent(text='inca unul').status_code, 201)
+        self.assertEqual(self.scrie_asistent(text='inca unul', loc='chat').status_code, 201)
         self.assertEqual(self.pe_disc(), [], 'urmatoarea scriere a firului il matura')
 
     def test_put_pe_un_mesaj_care_iese_din_fir_chiar_atunci_nu_lasa_orfan(self):
@@ -3181,7 +3181,7 @@ class Detalii(Baza):
 
         def scoate():
             with self.app_module.app.test_client() as c:
-                c.post('/api/asistent/fir', json={'cine': 'asistent', 'tip': 'info', 'text': 'nou'}, headers=self.h(FULL))
+                c.post('/api/asistent/fir', json={'cine': 'asistent', 'tip': 'info', 'text': 'nou', 'loc': 'chat'}, headers=self.h(FULL))
         concurent = threading.Thread(target=scoate)
         scriere_reala = asistent._scrie_detalii
 
@@ -3213,7 +3213,7 @@ class Detalii(Baza):
         def scrie():
             with self.app_module.app.test_client() as c:
                 for i in range(40):
-                    statusuri.append(c.post('/api/asistent/fir', json={'cine': 'asistent', 'tip': 'info', 'text': 'nou %d' % i},
+                    statusuri.append(c.post('/api/asistent/fir', json={'cine': 'asistent', 'tip': 'info', 'text': 'nou %d' % i, 'loc': 'chat'},
                                             headers=self.h(FULL)).status_code)
         fire = [threading.Thread(target=pune), threading.Thread(target=scrie)]
         for f in fire:
@@ -4814,7 +4814,7 @@ class FisiereV113(Baza):
             caps = self.vedere(token)['capabilitati']
             self.assertIn('fisiere', caps)
             self.assertIn('atasamente', caps)
-        self.assertEqual(asistent.CAPABILITATI[-1], 'fisiere')
+        self.assertIn('fisiere', asistent.CAPABILITATI)
 
 
 class CapabilitatiV17(Baza):
@@ -4822,7 +4822,7 @@ class CapabilitatiV17(Baza):
     def test_get_anunta_capabilitatile_si_pastreaza_ref_tipuri(self):
         for token in (DEVICE, FULL):
             v = self.vedere(token)
-            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere'])
+            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc'])
             self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'])
 
     def test_un_client_vechi_scrie_ca_inainte(self):
@@ -4928,7 +4928,7 @@ class VoceV18(Baza):
                              'butoane': [], 'raspuns_la': None, 'stare': 'gata', 'stare_detaliu': None, 'via': 'dispozitiv',
                              'ref': None, 'tinta': 'auto', 'alegere': None, 'optiuni': [], 'sugestii': [], 'actualizat': None,
                              'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': [], 'fisiere': [], 'conversatie': 'ab-12_Z',
-                             'n': 3, 'masina': None, 'raspuns': None, 'carduri': [], 'card': None, 'are_detalii': False, 'rev': REV0 + 1})
+                             'n': 3, 'masina': None, 'raspuns': None, 'carduri': [], 'card': None, 'are_detalii': False, 'rev': REV0 + 1, 'loc': 'chat'})
 
     def test_randul_torq_e_raspuns_al_asistentului_cu_sursa_voce(self):
         r = self.voce_ok(randuri=[{'n': 4, 'cine': 'torq', 'text': 'Sunt 8 fara zece.'}])
@@ -5991,7 +5991,7 @@ class CarduriV110(Baza):
         randuri = self.randuri('fir.jsonl')
         for i in range(520):
             randuri.append({'id': 'm_%06x' % (0x100000 + i), 'ts': '2026-11-22T07:00:00Z', 'cine': 'asistent', 'tip': 'info', 'text': 'x',
-                            'stare': None})
+                            'stare': None, 'loc': 'chat'})
         self.scrie_randuri('fir.jsonl', randuri)
         self.assertEqual(self.scrie_ion('ultimul').status_code, 201)
         self.assertEqual(len(self.randuri('fir.jsonl')), 500)

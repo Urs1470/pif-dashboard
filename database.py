@@ -141,7 +141,11 @@ def close_db(exc=None):
 #      `uploads/asistent/fir.jsonl`, rescris intreg sub o blocare globala la fiecare schimbare. Migrarea doar CREEAZA tabela si
 #      indexurile (aditiva, idempotenta, fara nicio coloana in alte tabele); importul fisierului vechi nu e un pas de schema,
 #      ci o functie de pornire (`blueprints.asistent.importa_fir_vechi`). Decizia: docs/decizii/2026-11-29-fir-sqlite.md.
-SCHEMA_VERSION = 49
+# v50: `asistent_fir.loc` (+ indexul `idx_asistent_fir_loc`): UNDE se arata un mesaj in Torqa (`chat`, `lucru`, `activitate`, `sistem`,
+#      `idei`), hotarat de server la fiecare scriere (blueprints/asistent_loc.py). Aditiva: o coloana NULL-abila adaugata la capat; randurile
+#      existente se completeaza o singura data, in ordinea firului, tot de `asigura_asistent_fir` (idempotent: un rand cu `loc` nu se
+#      mai atinge). Decizia: docs/decizii/2026-11-22-asistent-in-torqa.md, sectiunea v1.14.
+SCHEMA_VERSION = 50
 
 # Coloanele v47 ale `implementari` (sincronizarea cu Gantt-ul SRP); migrarea si self-heal-ul le citesc de aici.
 COLOANE_SRP = ('srp_activitate_id', 'srp_sincron_start', 'srp_sincron_end')
@@ -268,7 +272,8 @@ SQL_ASISTENT_FIR = '''
         n INTEGER,
         deschisa INTEGER NOT NULL DEFAULT 0,
         rev INTEGER NOT NULL DEFAULT 0,
-        rand TEXT NOT NULL
+        rand TEXT NOT NULL,
+        loc TEXT
     )
 '''
 SQL_ASISTENT_FIR_INDEXURI = (
@@ -276,15 +281,26 @@ SQL_ASISTENT_FIR_INDEXURI = (
     'CREATE INDEX IF NOT EXISTS idx_asistent_fir_ts ON asistent_fir(ts)',
     'CREATE INDEX IF NOT EXISTS idx_asistent_fir_cine_stare ON asistent_fir(cine, stare)',
     'CREATE INDEX IF NOT EXISTS idx_asistent_fir_conv ON asistent_fir(conversatie, n) WHERE conversatie IS NOT NULL',
+    'CREATE INDEX IF NOT EXISTS idx_asistent_fir_loc ON asistent_fir(loc, pos)',      # v50: fereastra si plafonul pe fiecare loc
 )
 
 
 def asigura_asistent_fir(conn):
-    """Creeaza tabela firului si indexurile ei daca lipsesc (idempotent; nu atinge randurile). Il folosesc migrarea v48->v49, `init_db`,
-    self-heal-ul de la pornire si magazia firului, care il cheama cand baza s-a schimbat sub ea (db-upload)."""
+    """Creeaza tabela firului si indexurile ei daca lipsesc, adauga coloana `loc` (v50) unei tabele de dinainte de ea si completeaza `loc`
+    pe randurile care nu-l au inca (idempotent; un rand cu `loc` nu se atinge, vezi `blueprints.asistent_loc.completeaza`). Il folosesc
+    migrarile v48->v49 si v49->v50, `init_db`, self-heal-ul de la pornire si magazia firului, care il cheama cand baza s-a schimbat sub
+    ea (db-upload). Tranzactia o inchide apelantul."""
     conn.execute(SQL_ASISTENT_FIR)
+    if 'loc' not in {r[1] for r in conn.execute('PRAGMA table_info(asistent_fir)')}:
+        try:
+            conn.execute('ALTER TABLE asistent_fir ADD COLUMN loc TEXT')
+        except sqlite3.OperationalError:                    # alt worker a adaugat-o intre PRAGMA si ALTER
+            if 'loc' not in {r[1] for r in conn.execute('PRAGMA table_info(asistent_fir)')}:
+                raise
     for sql in SQL_ASISTENT_FIR_INDEXURI:
         conn.execute(sql)
+    from blueprints import asistent_loc
+    asistent_loc.completeaza(conn)
 
 
 # Lista ascunsa de sistem (fara schema noua): taskurile pe care le face sistemul, nu Ion (coada „Claude: ...", rezultatele ei,
@@ -1847,6 +1863,16 @@ def migrate_v48_to_v49():
     logger.info("Migration v48->v49 completed (tabela asistent_fir)")
 
 
+def migrate_v49_to_v50():
+    """v49 -> v50: coloana `asistent_fir.loc` si indexul ei, apoi `loc` pe fiecare rand existent, in ordinea firului (aceleasi reguli ca la o
+    scriere noua, `blueprints/asistent_loc.py`). Aditiva si idempotenta: o a doua rulare nu atinge niciun rand."""
+    conn = sqlite3.connect(DATABASE_PATH)
+    asigura_asistent_fir(conn)
+    conn.commit()
+    conn.close()
+    logger.info("Migration v49->v50 completed (asistent_fir.loc)")
+
+
 def run_migrations():
     """Check current schema version and apply needed migrations"""
     current_version = get_schema_version()
@@ -2090,6 +2116,11 @@ def run_migrations():
         migrate_v48_to_v49()
         set_schema_version(49)
         current_version = 49
+
+    if current_version < 50:
+        migrate_v49_to_v50()
+        set_schema_version(50)
+        current_version = 50
 
     # Self-heal: a backup/restore can leave schema_version at the latest while
     # an earlier migration's structural changes never ran. Re-apply migrations

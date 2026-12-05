@@ -412,6 +412,7 @@ class Predare(Calculator):
         m = r['mesaj']
         self.assertEqual((m['cine'], m['tip'], m['stare'], m['via']), ('ion', 'mesaj', 'nou', 'dispozitiv'))
         self.assertEqual(m['text'], 'I logged in on www.emag.ro. Go on where you stopped.')
+        self.assertEqual(m['loc'], 'chat', 'v1.14: linia lui Ion de la predare e in chat')
         self.assertEqual(m['eveniment'], {'fel': 'predare', 'origine': ORIGINE, 'la': '2026-11-22T08:03:00Z', 'parola_neimpartita': False})
         self.assertGreater(m['rev'], 0)
         self.assertEqual(self.apeluri, ['start', 'stop'])
@@ -542,6 +543,7 @@ class Expirare(Calculator):
         self.assertEqual(len(q), 1)
         self.assertEqual((q[0]['cine'], q[0]['text']), ('asistent', 'You left my browser without giving it back. Shall I go on?'))
         self.assertEqual([o['eticheta'] for o in q[0]['optiuni']], ['Go on', 'Not now'])
+        self.assertEqual(q[0]['loc'], 'chat', 'v1.14: intrebarea de la expirare e in chat (Ion trebuie sa o vada)')
         self.assertEqual(len({o['id'] for o in q[0]['optiuni']}), 2)
         self.assertNotIn('calculator_preluare', q[0])
         self.assertEqual(self.apeluri, ['start', 'stop'], 'unitatea se opreste si la expirare')
@@ -719,6 +721,7 @@ class CadruInghetat(Calculator):
         self.stare(ion, 'gata')
         info = self.fir()[-1]
         self.assertEqual((info['cine'], info['tip'], info['raspuns_la'], info['text']), ('asistent', 'info', ion, 'My browser, as I left it.'))
+        self.assertEqual(info['loc'], 'chat', 'v1.14: cardul inghetat al browserului e in chat')
         self.assertEqual([info['browser'][k] for k in ('url', 'titlu')], ['https://www.emag.ro/cart', 'Cos'])
         self.assertEqual(len(info['browser']['urma']), 2)
         self.assertNotIn('browser', self.fir()[0], 'mesajul de dinaintea turei ramane neatins')

@@ -536,7 +536,7 @@ class MigrareaV49(CuBazaNoua):
         self._ruleaza_pe(cale, database.run_migrations)
         c = sqlite3.connect(cale)
         try:
-            c.execute("INSERT INTO asistent_fir (id, ts, cine, rev, rand) VALUES ('m_000001', '2026-11-29T08:00:00Z', 'ion', 5, '{\"id\": \"m_000001\"}')")
+            c.execute("INSERT INTO asistent_fir (id, ts, cine, loc, rev, rand) VALUES ('m_000001', '2026-11-29T08:00:00Z', 'ion', 'chat', 5, '{\"id\": \"m_000001\", \"loc\": \"chat\"}')")
             c.commit()
         finally:
             c.close()
