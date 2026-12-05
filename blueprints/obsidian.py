@@ -3,16 +3,20 @@
 # `~/Projects/Knowledge`; calea ei sta in `app_settings` (`obsidian_vault_path`) si o pune
 # `vault-sync` la prima clonare. Din ea serverul:
 #   - listeaza notele unui proiect (`proiecte.vault_folder`) si le citeste, pentru butonul Wiki din Torqa;
+#   - le citeste pe toate pentru cititorul de vault din Torqa (`blueprints/vault.py`): tokenul de dispozitiv
+#     vede tot ce nu e pe lista de excluderi (`_exclus`, mai jos), sesiunea si tokenul de masina vad tot;
 #   - scrie inapoi frontmatter-ul README-ului unui proiect (statusul), cu commit + push;
-#   - rescrie o nota la cerere (`PUT /api/obsidian/note`), tot cu commit + push, doar cu tokenul
-#     de masina sau sesiunea cu PIN (nu cu tokenul de dispozitiv).
+#   - NU mai rescrie note: `PUT /api/obsidian/note` a plecat pe 2026-10-03 (notele se editeaza in Obsidian).
 # Oglinda se reimprospateaza din git (fetch + reset --hard), deci repo-ul ramane sursa adevarului.
 
+import logging
 import os
+import posixpath
 import re
 import subprocess
 import threading
 import time
+import unicodedata
 
 from flask import Blueprint, g, jsonify, request
 
@@ -20,6 +24,7 @@ from database import get_db
 from utils import get_app_setting, set_app_setting, login_required
 
 obsidian_bp = Blueprint('obsidian', __name__)
+logger = logging.getLogger('pif_dashboard')
 
 # ---------------------------------------------------------------------------
 # Constants & cache
@@ -133,41 +138,160 @@ def _obsidian_config_dict():
 # `vault-sync`, care e viu.
 
 
-def _in_dosar_de_proiect(vault, abspath):
-    """True daca `abspath` (calea REALA a unei note, din `_obsidian_safe_path`) sta intr-un
-    `vault_folder` de proiect.
+# ---------------------------------------------------------------------------
+# Lista de excluderi pentru tokenul de dispozitiv
+# ---------------------------------------------------------------------------
+#
+# Tokenul de dispozitiv (Torqa pe telefon si pe desktop) citeste tot vault-ul MAI PUTIN ce e pe lista de
+# excluderi; sesiunea cu PIN si tokenul de masina citesc tot, ca inainte. Pana pe 2026-12-05 dispozitivul
+# citea doar notele din `vault_folder` de proiect (nota `wiki/job/pif-dashboard.md` tinea atunci tokenul de masina
+# si PIN-ul; din 2026-10-03 nu mai tine secrete, iar scanerul vault-ului gaseste 0 secrete in arborele curent).
+#
+# Lista sta in vault, la `references/vault-exclude.txt` (o scrie Ion; serverul o ia odata cu oglinda), ca
+# depozitul public sa nu publice numele cailor sensibile. Format: o cale relativa la radacina vault-ului pe rand;
+# `/` la final = folder; `#` = comentariu (rand intreg sau dupa un spatiu); randurile goale se ignora. O cale fara `/`
+# la final exclude fisierul cu numele ala SI tot ce e sub el (daca e folder, uitarea slash-ului nu deschide nimic).
+# Fara globuri. Comparatia ignora majusculele si forma Unicode.
+#
+# Minimul din cod se aplica MEREU, si cu lista prezenta: `tools/`, `.claude/`, `.git/`, lista insasi si orice fisier sau
+# folder ascuns (nume care incepe cu `.`). Lista doar adauga; un fisier gol sau trunchiat nu deschide nimic in plus.
+# Lipsa fisierului = doar minimul. Un fisier care EXISTA dar nu se poate citi = totul exclus (esec inchis).
+# La un `git reset --hard` fisierul lipseste o clipa: cat timp l-am citit in ultimele 60 s, se tine lista veche.
 
-    Tokenul de dispozitiv citeste doar asa. Butonul Wiki din Torqa listeaza notele unui
-    proiect (`GET /api/proiecte/<id>/wiki`) si le deschide una cate una cu
-    `GET /api/obsidian/note?path=`, deci exact notele din `vault_folder`; restul vault-ului
-    (inclusiv nota cu tokenul de masina si PIN-ul) ramane inchis unui telefon pierdut.
+EXCLUDE_FILE = 'references/vault-exclude.txt'
+_EXCLUDE_MINIM = ('tools', '.claude', '.git', EXCLUDE_FILE)      # lista isi numeste caile sensibile: nici ea nu se citeste de pe telefon
+_EXCLUDE_MAX_BYTES = 256 * 1024
+_EXCLUDE_GRATIE_S = 60
+_exclude_cache = {'vault': None, 'sig': None, 'reguli': (), 'vazut': 0.0}
+_exclude_lock = threading.Lock()
 
-    Comparatia e pe cai reale pe ambele parti, nu pe text: `..`, legaturile simbolice si
-    un frate cu acelasi prefix (`proiect-vecin` fata de `proiect`) nu trec. Un `vault_folder`
-    care lipseste din copia asta a vault-ului sau arata spre radacina lui nu deschide nimic
-    (un proiect nu e tot vault-ul). Ca in lista din `project_wiki_notes`, folderele ascunse
-    si cele din `_OBSIDIAN_SKIP_DIRS` nu se citesc."""
-    conn = get_db()
-    try:
-        folders = [r['vault_folder'] for r in conn.execute(
-            "SELECT DISTINCT vault_folder FROM proiecte "
-            "WHERE vault_folder IS NOT NULL AND TRIM(vault_folder) <> ''")]
-    finally:
-        conn.close()
-    radacina = os.path.normcase(os.path.realpath(vault))
-    nota = os.path.normcase(abspath)
-    for folder in folders:
-        absdir = _obsidian_safe_dir(vault, folder.strip())
-        if not absdir:
+
+def _forma(text):
+    return unicodedata.normalize('NFC', text).casefold()
+
+
+def _parseaza_reguli(text):
+    """Regulile din textul fisierului, normalizate (fara `/` la capete, fara `./`, forma comparatiei)."""
+    reguli = []
+    for linie in text.splitlines():
+        linie = re.split(r'(?:^|\s)#', linie, maxsplit=1)[0].strip().replace('\\', '/')
+        while linie.startswith('./'):
+            linie = linie[2:]
+        parti = [p for p in linie.split('/') if p]
+        if not parti or any(p in ('.', '..') for p in parti):
             continue
-        absdir = os.path.normcase(absdir)
-        if absdir == radacina or not nota.startswith(absdir + os.sep):
-            continue
-        dosare = os.path.relpath(nota, absdir).split(os.sep)[:-1]
-        if any(d.startswith('.') or d in _OBSIDIAN_SKIP_DIRS for d in dosare):
-            continue
+        reguli.append(_forma('/'.join(parti)))
+    return tuple(reguli)
+
+
+def _reguli_excludere(vault):
+    """(reguli din fisier) sau None daca fisierul exista si nu se poate citi (atunci totul e exclus)."""
+    cale = os.path.join(vault, *EXCLUDE_FILE.split('/'))
+    acum = time.monotonic()
+    with _exclude_lock:
+        c = _exclude_cache
+        try:
+            real = os.path.realpath(cale)
+            radacina = os.path.realpath(vault)
+            if real != radacina and not real.startswith(radacina + os.sep):
+                raise FileNotFoundError(cale)          # o legatura care scoate lista din oglinda nu e lista
+            st = os.stat(real)
+            sig = (st.st_mtime_ns, st.st_size)
+            if c['vault'] == vault and c['sig'] == sig:
+                c['vazut'] = acum
+                return c['reguli']
+            if st.st_size > _EXCLUDE_MAX_BYTES:
+                raise OSError('prea mare')
+            with open(real, 'r', encoding='utf-8', errors='replace') as fh:
+                reguli = _parseaza_reguli(fh.read())
+            c.update({'vault': vault, 'sig': sig, 'reguli': reguli, 'vazut': acum})
+            return reguli
+        except FileNotFoundError:
+            if c['vault'] == vault and c['sig'] is not None and acum - c['vazut'] < _EXCLUDE_GRATIE_S:
+                return c['reguli']
+            c.update({'vault': vault, 'sig': None, 'reguli': (), 'vazut': 0.0})
+            return ()
+        except OSError:
+            logger.warning('vault: %s exista dar nu se poate citi; dispozitivul nu citeste nimic', EXCLUDE_FILE)
+            return None
+
+
+def _filtru_exclus(vault):
+    """Functia `exclus(rel) -> bool` pe regulile de acum (fisierul se citeste o data, nu la fiecare cale)."""
+    reguli = _reguli_excludere(vault)
+
+    def exclus(rel):
+        if reguli is None:
+            return True
+        parti = [p for p in str(rel).replace('\\', '/').split('/') if p]
+        if not parti or any(p.startswith('.') for p in parti):
+            return True
+        forma = _forma('/'.join(parti))
+        for r in _EXCLUDE_MINIM + reguli:
+            if forma == r or forma.startswith(r + '/'):
+                return True
+        return False
+    return exclus
+
+
+def _exclus(rel, vault=None):
+    """True daca `rel` (cale reala, relativa la radacina oglinzii; sub `raw/` e `raw/...`) nu se da dispozitivului.
+
+    Se aplica pe CALEA REALA si INAINTE de `isfile`, ca 403 si 404 sa nu arate ce fisiere exista. Sesiunea si tokenul de
+    masina nu trec pe aici (`_este_dispozitiv`)."""
+    vault = vault or _obsidian_vault()
+    if not vault:
         return True
-    return False
+    return _filtru_exclus(vault)(rel)
+
+
+def _este_dispozitiv():
+    """True cand cererea e facuta cu tokenul de dispozitiv si fara sesiune (sesiunea castiga, ca la `login_required`)."""
+    from flask import session
+    return 'authenticated' not in session and getattr(g, 'api_token_scope', None) == 'device'
+
+
+def _rel_oglinda(vault, real):
+    """Calea RELATIVA la oglinda a unei cai reale, sau None daca iese din oglinda. `raw/` e o legatura spre folderul Insync
+    (realpath iese din radacina), deci o cale reala din `realpath(oglinda/raw)` se scrie `raw/<restul>`."""
+    radacina = os.path.realpath(vault)
+    if real == radacina or real.startswith(radacina + os.sep):
+        return os.path.relpath(real, radacina).replace(os.sep, '/')
+    raw = os.path.realpath(os.path.join(radacina, 'raw'))
+    if os.path.isdir(raw) and real.startswith(raw + os.sep):
+        return 'raw/' + os.path.relpath(real, raw).replace(os.sep, '/')
+    return None
+
+
+def _nota_raspuns(vault, rel):
+    """Raspunsul `GET` al unei note (`/api/obsidian/note` si `/api/vault/note`): {path, title, content, mtime}.
+
+    Dispozitivul citeste doar ce nu e exclus. Verificarea vine INAINTE de `isfile`, ca 403 vs 404 sa nu arate dispozitivului ce
+    fisiere exista; se cearca atat calea ceruta (normalizata), cat si calea reala (o legatura simbolica nu scoate o nota din lista)."""
+    abspath = _obsidian_safe_path(vault, rel)
+    if not abspath:
+        return jsonify({'error': 'Nota nu a fost găsită', 'code': 'nu_exista'}), 404
+    if _este_dispozitiv():
+        exclus = _filtru_exclus(vault)
+        cerut = posixpath.normpath(str(rel).replace('\\', '/').lstrip('/'))
+        if exclus(cerut) or exclus(_rel_oglinda(vault, abspath) or ''):
+            return jsonify({'error': 'Nota nu se da tokenului de dispozitiv', 'code': 'exclus'}), 403
+    if not os.path.isfile(abspath):
+        return jsonify({'error': 'Nota nu a fost găsită', 'code': 'nu_exista'}), 404
+    try:
+        with open(abspath, 'r', encoding='utf-8', errors='ignore') as fh:
+            content = fh.read()
+        mtime = os.path.getmtime(abspath)
+    except OSError as e:
+        logger.warning('vault: citirea unei note a esuat: %s', e.__class__.__name__)
+        return jsonify({'error': 'Eroare la citire', 'code': 'citire'}), 500
+    rel_norm = str(rel).replace('\\', '/').lstrip('/')
+    return jsonify({
+        'path': rel_norm,
+        'title': os.path.basename(rel_norm)[:-3],
+        'content': content,
+        'mtime': mtime,
+    })
 
 
 @obsidian_bp.route('/api/obsidian/note', methods=['GET'])
@@ -176,27 +300,7 @@ def obsidian_note_get():
     vault = _obsidian_vault()
     if not vault:
         return jsonify({'error': 'Vault Obsidian neconfigurat'}), 400
-    rel = request.args.get('path', '')
-    abspath = _obsidian_safe_path(vault, rel)
-    if not abspath:
-        return jsonify({'error': 'Nota nu a fost găsită'}), 404
-    # Tokenul de dispozitiv: doar notele din dosarul unui proiect. Verificarea vine INAINTE de
-    # `isfile`, ca 403 vs 404 sa nu arate dispozitivului ce fisiere exista in restul vault-ului.
-    if getattr(g, 'api_token_scope', None) == 'device' and not _in_dosar_de_proiect(vault, abspath):
-        return jsonify({'error': 'Tokenul de dispozitiv citeste doar notele din dosarul unui proiect'}), 403
-    if not os.path.isfile(abspath):
-        return jsonify({'error': 'Nota nu a fost găsită'}), 404
-    try:
-        with open(abspath, 'r', encoding='utf-8', errors='ignore') as fh:
-            content = fh.read()
-    except OSError as e:
-        return jsonify({'error': f'Eroare la citire: {e}'}), 500
-    rel_norm = str(rel).replace('\\', '/').lstrip('/')
-    return jsonify({
-        'path': rel_norm,
-        'title': os.path.basename(rel_norm)[:-3],
-        'content': content,
-    })
+    return _nota_raspuns(vault, request.args.get('path', ''))
 
 
 # ---------------------------------------------------------------------------

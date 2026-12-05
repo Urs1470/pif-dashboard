@@ -5,9 +5,10 @@ Trei lucruri pazite aici, toate tacute daca se strica:
     imagine dispare de pe telefon fara nicio eroare.
   - tokenul de dispozitiv NU deschide restore, backup, admin, deploy, upload de APK si
     cheia vault-ului. Un telefon pierdut nu trebuie sa poata inlocui sau descarca baza.
-  - nici vault-ul: dispozitivul citeste doar notele din `vault_folder` al unui proiect (ce
-    citeste butonul Wiki din Torqa) si nu scrie nicio nota. Restul vault-ului il citesc
-    tokenul de masina si PIN-ul; scrierea notelor prin server a plecat pe 2026-10-03.
+  - nici vault-ul: dispozitivul citeste tot ce nu e pe lista de excluderi din vault
+    (`references/vault-exclude.txt`; pana pe 2026-12-05 doar notele din `vault_folder` al unui proiect)
+    si nu scrie nicio nota. Tokenul de masina si PIN-ul citesc tot; scrierea notelor prin server a
+    plecat pe 2026-10-03. Rutele noi ale cititorului au testele lor in `test_vault_cititor.py`.
 """
 
 import os
@@ -307,6 +308,8 @@ NOTE_VAULT = {
     'wiki/job/projects/acme/dos-win/n.md': 'Dosar scris cu backslash',
     'wiki/personal/Tehnologie/Secrete.md': 'token-masina-inchipuit si PIN-inchipuit',
     'README.md': 'Radacina vault-ului',
+    # Lista de excluderi (nu intra in lista Wiki a proiectelor): `Secrete.md` sta in folderul exclus.
+    'references/vault-exclude.txt': '# lista de proba\nwiki/personal/Tehnologie/\n',
 }
 PROIECTE_VAULT = (
     ('p-pompa', 'wiki/job/projects/acme/pompa'),
@@ -320,12 +323,12 @@ AFARA = 'wiki/personal/Tehnologie/Secrete.md'
 
 
 class NoteleDinVaultSiDispozitivul(CuAplicatia):
-    """`GET /api/obsidian/note` cu tokenul de dispozitiv: doar notele dintr-un `vault_folder` de
-    proiect, adica exact ce deschide butonul Wiki din Torqa (lista vine de la
-    `/api/proiecte/<id>/wiki`). Orice altceva da 403 — la fel pentru o nota care exista si pentru
-    una care nu, ca dispozitivul sa nu poata deduce ce fisiere are vault-ul. Scrierea (`PUT`)
-    a plecat pe 2026-10-03, pentru oricine; tokenul de masina si sesiunea cu PIN citesc orice
-    nota."""
+    """`GET /api/obsidian/note` cu tokenul de dispozitiv: orice nota care nu e pe lista de excluderi
+    (aici `wiki/personal/Tehnologie/`, plus minimul din cod: `tools/`, `.claude/`, fisierele ascunse), deci
+    si ce deschide butonul Wiki din Torqa (lista vine de la `/api/proiecte/<id>/wiki`). O nota exclusa da 403
+    — la fel pentru una care exista si pentru una care nu, ca dispozitivul sa nu poata deduce ce fisiere are
+    vault-ul. Scrierea (`PUT`) a plecat pe 2026-10-03, pentru oricine; tokenul de masina si sesiunea cu PIN
+    citesc orice nota."""
 
     @classmethod
     def setUpClass(cls):
@@ -348,6 +351,8 @@ class NoteleDinVaultSiDispozitivul(CuAplicatia):
                 fh.write(continut)
         from utils import set_app_setting
         set_app_setting('obsidian_vault_path', self.vault)
+        from blueprints import obsidian
+        obsidian._exclude_cache.update(vault=None, sig=None, reguli=(), vazut=0.0)
 
     def nota(self, path, token=DEVICE):
         return self.client.get('/api/obsidian/note', query_string={'path': path}, headers=self.bearer(token))
@@ -379,21 +384,25 @@ class NoteleDinVaultSiDispozitivul(CuAplicatia):
     def test_dosarul_din_proiect_scris_cu_backslash_se_potriveste(self):
         self.assertEqual(self.nota('wiki/job/projects/acme/dos-win/n.md').status_code, 200)
 
-    def test_orice_alta_nota_din_vault_da_403(self):
-        for path in (AFARA, 'README.md', 'wiki/job/projects/acme/fara-proiect/README.md'):
+    def test_o_nota_de_pe_lista_de_excluderi_da_403(self):
+        for path in (AFARA, 'wiki/personal/Tehnologie/Altceva.md', 'references/vault-exclude.txt'):
             with self.subTest(cale=path):
                 r = self.nota(path)
-                self.assertEqual(r.status_code, 403, r.get_data(as_text=True))
+                self.assertIn(r.status_code, (403, 404), r.get_data(as_text=True))
                 self.assertNotIn('inchipuit', r.get_data(as_text=True), 'corpul 403 nu poarta nota')
+        self.assertEqual(self.nota(AFARA).status_code, 403)
+        self.assertEqual(self.nota('wiki/personal/Tehnologie/Altceva.md').status_code, 403, 'exclusa si inexistenta: tot 403')
 
-    def test_un_dosar_frate_cu_acelasi_prefix_nu_trece(self):
-        # `pompa-vecina` incepe cu `pompa`: o comparatie pe text ar lasa-o sa treaca.
-        self.assertEqual(self.nota('wiki/job/projects/acme/pompa-vecina/README.md').status_code, 403)
+    def test_orice_alta_nota_din_vault_se_citeste(self):
+        # Din 2026-12-05 dispozitivul nu mai e legat de dosarele de proiect: ce nu e exclus se citeste.
+        for path in ('README.md', 'wiki/job/projects/acme/fara-proiect/README.md',
+                     'wiki/job/projects/acme/pompa-vecina/README.md'):
+            with self.subTest(cale=path):
+                self.assertEqual(self.nota(path).status_code, 200)
 
     def test_iesirea_din_dosar_prin_puncte_nu_trece(self):
         for path in ('wiki/job/projects/acme/pompa/../../../../personal/Tehnologie/Secrete.md',
-                     'wiki\\job\\projects\\acme\\pompa\\..\\..\\..\\..\\personal\\Tehnologie\\Secrete.md',
-                     'wiki/job/projects/acme/pompa/../pompa-vecina/README.md'):
+                     'wiki\\job\\projects\\acme\\pompa\\..\\..\\..\\..\\personal\\Tehnologie\\Secrete.md'):
             with self.subTest(cale=path):
                 self.assertEqual(self.nota(path).status_code, 403)
         # In afara vault-ului nici macar nu e o nota: 404, ca pentru oricine.
@@ -413,17 +422,18 @@ class NoteleDinVaultSiDispozitivul(CuAplicatia):
         # Lista Wiki le sare (`project_wiki_notes`), deci nici citirea nu le da.
         self.assertEqual(self.nota('wiki/job/projects/acme/pompa/.trash/sterse.md').status_code, 403)
 
-    def test_un_proiect_cu_vault_folder_pe_radacina_nu_deschide_vault_ul(self):
-        # `p-radacina` are vault_folder='.': tot vault-ul ar parea „inauntru". Nu e un proiect.
+    def test_vault_folder_nu_mai_hotaraste_ce_citeste_dispozitivul(self):
+        # `p-radacina` are vault_folder='.': nici asta nu deschide ce e pe lista de excluderi, nici nu inchide restul.
         self.assertEqual(self.nota(AFARA).status_code, 403)
-        self.assertEqual(self.nota('README.md').status_code, 403)
+        self.assertEqual(self.nota('README.md').status_code, 200)
 
     def test_403_si_404_nu_arata_ce_fisiere_are_vault_ul(self):
-        # In afara dosarelor de proiect raspunsul e acelasi, exista nota sau nu.
+        # Pe lista de excluderi raspunsul e acelasi, exista nota sau nu.
         self.assertEqual(self.nota('wiki/personal/Tehnologie/Nu-exista.md').status_code, 403)
         self.assertEqual(self.nota(AFARA).status_code, 403)
-        # In dosar, o nota lipsa e 404 obisnuit.
+        # In rest, o nota lipsa e 404 obisnuit.
         self.assertEqual(self.nota('wiki/job/projects/acme/pompa/nu-exista.md').status_code, 404)
+        self.assertEqual(self.nota('wiki/personal/Alt-folder/nu-exista.md').status_code, 404)
 
     def test_ce_listeaza_butonul_wiki_se_si_citeste(self):
         r = self.client.get('/api/proiecte/p-pompa/wiki', headers=self.bearer(DEVICE))

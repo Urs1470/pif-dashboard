@@ -198,14 +198,16 @@ DEVICE_TOKEN_DENIED = (
     '/api/echipa/sincronizeaza', '/api/torqa/erori/',
 )
 
-# Rutele pe care dispozitivul doar CITESTE. `PUT /api/obsidian/note` rescrie o nota din
-# vault si o impinge in repo-ul Knowledge cu cheia de scriere a serverului; Torqa n-o
-# cheama niciodata (butonul Wiki doar citeste). `GET` ramane deschis, dar nu oricum:
-# nota trebuie sa stea intr-un `vault_folder` de proiect — conditia e in
-# `blueprints/obsidian.py`, fiindca depinde de baza si de vault, nu de cale.
+# Rutele pe care dispozitivul doar CITESTE. `PUT /api/obsidian/note` a plecat pe 2026-10-03 (notele se editeaza in Obsidian);
+# `GET` ramane deschis, iar ce nota se da dispozitivului hotaraste lista de excluderi din vault
+# (`references/vault-exclude.txt`, `_exclus` in `blueprints/obsidian.py`), nu aceasta lista: depinde de vault, nu de cale.
 # `/api/materiale`: Torqa citeste centralizatorul; snapshot-ul il scrie doar colectorul de pe
 # PC-ul de job (blueprints/materiale.py).
 DEVICE_TOKEN_READ_ONLY = ('/api/obsidian/note', '/api/materiale')
+# La fel, pentru rute cu parametru in cale (potrivirea exacta de mai sus nu le prinde): cititorul de vault din Torqa
+# (`blueprints/vault.py`: `/api/vault/tree|note|search|term|link`, `/vault-file/<cale>`). Prefixul `/vault-file/` nu prinde
+# `/vault-file` si nici `/pdfjs/` (viewerul, cod static); orice metoda alta decat GET/HEAD/OPTIONS e refuzata dispozitivului.
+DEVICE_TOKEN_READ_ONLY_PREFIX = ('/api/vault/', '/vault-file/')
 _METODE_DE_CITIRE = frozenset(('GET', 'HEAD', 'OPTIONS'))
 
 # Invers: rutele pe care dispozitivul doar SCRIE (POST). `/api/torqa/erori`: Torqa raporteaza erorile ei, dar nu citeste lista
@@ -217,20 +219,24 @@ def device_token_denied(method, path):
     """True daca tokenul de dispozitiv nu are voie sa faca `method` pe `path`.
 
     O singura regula pentru toata lista, in functie de metoda: ce se refuza cu totul sta in
-    DEVICE_TOKEN_DENIED, ce se poate doar citi in DEVICE_TOKEN_READ_ONLY, ce se poate doar scrie in
+    DEVICE_TOKEN_DENIED, ce se poate doar citi in DEVICE_TOKEN_READ_ONLY (potrivire exacta) si
+    DEVICE_TOKEN_READ_ONLY_PREFIX (prefix, pentru rute cu parametri), ce se poate doar scrie in
     DEVICE_TOKEN_WRITE_ONLY."""
     if path.startswith(DEVICE_TOKEN_DENIED):
         return True
     if path in DEVICE_TOKEN_WRITE_ONLY and method != 'POST':
         return True
-    return path in DEVICE_TOKEN_READ_ONLY and method not in _METODE_DE_CITIRE
+    if path in DEVICE_TOKEN_READ_ONLY or path.startswith(DEVICE_TOKEN_READ_ONLY_PREFIX):
+        return method not in _METODE_DE_CITIRE
+    return False
 
 
 # Campurile pe care tokenul de dispozitiv nu le scrie, pe nicio ruta. `vault_folder` hotaraste
-# ce note din vault citeste dispozitivul (`blueprints/obsidian.py`) si in ce README scrie
-# serverul statusul proiectului; fara regula asta, un `PUT {vault_folder: "wiki/personal"}`
-# urmat de un GET deschidea orice folder. Torqa nu-l trimite niciodata; il seteaza
-# `pif-sync.py link`, cu PIF_API_TOKEN.
+# in ce README scrie serverul statusul proiectului (cu commit + push in Knowledge) si ce note
+# listeaza butonul Wiki; pana pe 2026-12-05 hotara si ce note citea dispozitivul (`PUT {vault_folder:
+# "wiki/personal"}` urmat de un GET deschidea orice folder). Citirea nu mai depinde de el (lista de
+# excluderi din vault), dar scrierea in README ramane a masinilor. Torqa nu-l trimite niciodata; il
+# seteaza `pif-sync.py link`, cu PIF_API_TOKEN.
 DEVICE_TOKEN_DENIED_FIELDS = ('vault_folder',)
 
 
