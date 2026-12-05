@@ -1040,6 +1040,116 @@ console.log(JSON.stringify(out));
         self.assertEqual(csp['font-src'], "'self' data:")
 
 
+class BibliotecaVendor(CuAplicatia):
+    """KaTeX si Mermaid vendorizate (`vendor/katex/`, `vendor/mermaid/`), servite ca `/pdfjs/`."""
+
+    PERECHI = (('/katex/katex.min.js', 'text/javascript'), ('/katex/katex.min.css', 'text/css'),
+               ('/katex/contrib/auto-render.min.js', 'text/javascript'), ('/katex/fonts/KaTeX_Main-Regular.woff2', 'font/woff2'),
+               ('/katex/LICENSE', 'application/octet-stream'), ('/mermaid/mermaid.min.js', 'text/javascript'))
+
+    def get(self, cale, **kw):
+        r = self.client.get(cale, **kw)
+        r.get_data()
+        r.close()
+        return r
+
+    def test_tipuri_nosniff_cache_fara_cookie(self):
+        for cale, tip in self.PERECHI:
+            r = self.get(cale)
+            self.assertEqual((r.status_code, r.headers['Content-Type'].split(';')[0]), (200, tip), cale)
+            self.assertEqual(r.headers['X-Content-Type-Options'], 'nosniff', cale)
+            self.assertEqual(r.headers['Cache-Control'], 'public, max-age=604800', cale)
+            self.assertIn('ETag', r.headers)
+            self.assertNotIn('Set-Cookie', r.headers, cale)
+
+    def test_cu_sesiune_nu_pune_cookie_si_nici_vary_cookie(self):
+        self.assertEqual(self.login().status_code, 200)
+        for cale, _ in self.PERECHI:
+            r = self.get(cale)
+            self.assertEqual(r.status_code, 200, cale)
+            self.assertNotIn('Set-Cookie', r.headers, cale)
+            self.assertNotIn('Cookie', r.headers.get('Vary', ''), cale)
+
+    def test_publice_si_pentru_tokenul_de_dispozitiv(self):
+        for cale, _ in self.PERECHI:
+            self.assertEqual(self.get(cale, headers={'Authorization': 'Bearer ' + DEVICE}).status_code, 200, cale)
+        from utils import device_token_denied
+        self.assertFalse(device_token_denied('GET', '/katex/katex.min.js'))
+
+    def test_conditional_304(self):
+        r = self.get('/katex/katex.min.css')
+        r2 = self.get('/katex/katex.min.css', headers={'If-None-Match': r.headers['ETag']})
+        self.assertEqual(r2.status_code, 304)
+
+    def test_iesirea_din_folder_si_fisiere_lipsa(self):
+        for baza in ('katex', 'mermaid'):
+            for cale in ('../../app.py', '../pdfjs/web/viewer.html', 'fonts/../../../app.py', '%2e%2e/app.py', '%2e%2e%2f%2e%2e%2fapp.py',
+                         '..%5c..%5capp.py', 'nu-exista.js', 'fonts', '', '.', '/etc/passwd', 'a\x00.js'):
+                self.assertEqual(self.get('/%s/%s' % (baza, cale), follow_redirects=True).status_code, 404, (baza, cale))
+        self.assertEqual(self.get('/katex/mermaid.min.js').status_code, 404, 'fiecare isi are folderul')
+
+    def test_legatura_simbolica_nu_scoate_din_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            afara = os.path.join(d, 'afara.js')
+            with open(afara, 'w') as fh:
+                fh.write('x')
+            os.makedirs(os.path.join(d, 'biblioteca'))
+            os.symlink(afara, os.path.join(d, 'biblioteca', 'leg.js'))
+            with open(os.path.join(d, 'biblioteca', 'bun.js'), 'w') as fh:
+                fh.write('ok')
+            with mock.patch.object(vault, 'DIR_KATEX', os.path.join(d, 'biblioteca')):
+                self.assertEqual(self.get('/katex/leg.js').status_code, 404)
+                self.assertEqual(self.get('/katex/bun.js').status_code, 200)
+
+    def test_cors_doar_pentru_originile_aplicatiei(self):
+        from cors import ORIGINI
+        self.assertEqual(set(ORIGINI), {'https://localhost', 'capacitor://localhost'})
+        for cale, _ in self.PERECHI:
+            for origine in sorted(ORIGINI):
+                r = self.get(cale, headers={'Origin': origine})
+                self.assertEqual(r.headers.get('Access-Control-Allow-Origin'), origine, (cale, origine))
+                self.assertIn('Origin', r.headers['Vary'])
+                self.assertNotIn('Access-Control-Allow-Credentials', r.headers)
+            for origine in ('https://evil.com', 'null', 'http://localhost', 'https://localhost.evil.com', 'https://localhost/', '*', ''):
+                r = self.get(cale, headers={'Origin': origine})
+                self.assertNotIn('Access-Control-Allow-Origin', r.headers, (cale, origine))
+                self.assertIn('Origin', r.headers['Vary'])
+            r = self.get(cale)
+            self.assertNotIn('Access-Control-Allow-Origin', r.headers)
+            self.assertIn('Origin', r.headers['Vary'], 'un cache nu da raspunsul fara CORS unei origini permise')
+
+    def test_cors_si_pe_404_ca_sa_nu_para_eroare_de_retea(self):
+        r = self.get('/katex/fonts/nu-exista.woff2', headers={'Origin': 'https://localhost'})
+        self.assertEqual((r.status_code, r.headers.get('Access-Control-Allow-Origin')), (404, 'https://localhost'))
+
+    def test_pdfjs_nu_primeste_cors(self):
+        r = self.get('/pdfjs/web/viewer.html', headers={'Origin': 'https://localhost'})
+        self.assertNotIn('Access-Control-Allow-Origin', r.headers)
+
+    def test_css_trimite_la_fonturi_care_exista(self):
+        with open(os.path.join(vault.DIR_KATEX, 'katex.min.css'), encoding='utf-8') as fh:
+            css = fh.read()
+        woff2 = set(re.findall(r'url\((fonts/[^)]+\.woff2)\)', css))
+        self.assertEqual(len(woff2), 20)
+        for f in woff2:
+            self.assertEqual(self.get('/katex/' + f).status_code, 200, f)
+
+    def test_versiunile_din_readme_sunt_cele_din_fisiere(self):
+        for biblioteca, fisier, nume in (('katex', 'katex.min.js', 'katex'), ('mermaid', 'mermaid.min.js', 'mermaid')):
+            baza = os.path.join(vault.DIR_VENDOR, biblioteca)
+            with open(os.path.join(baza, 'README.md'), encoding='utf-8') as fh:
+                readme = fh.read()
+            ver = re.search(r'\*\*%s (\d+\.\d+\.\d+)\*\*' % nume, readme).group(1)
+            self.assertIn('npm pack %s@%s' % (nume, ver), readme)
+            self.assertRegex(readme, r'sha512-[A-Za-z0-9+/]{86}==')
+            self.assertRegex(readme, r'Publicat pe npm: \d{4}-\d\d-\d\d; luat: \d{4}-\d\d-\d\d')
+            with open(os.path.join(baza, fisier), encoding='utf-8') as fh:
+                self.assertIn(ver, fh.read(), '%s: versiunea din README nu e in fisier' % nume)
+            self.assertTrue(os.path.isfile(os.path.join(baza, 'LICENSE')))
+            with open(os.path.join(baza, 'LICENSE'), encoding='utf-8') as fh:
+                self.assertIn('MIT', fh.read())
+
+
 # =============================================================== Office si atasamente
 
 def soffice_fals(scrie_pdf=True, cod=0, pauza=0.0, urma=None):

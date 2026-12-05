@@ -171,6 +171,7 @@ caile din lista de excluderi, pe nicio ruta, iar scrierile (alt verb decat GET/H
 | `GET /api/vault/link?path=` sau `?src=asistent&id=a_...` | idem | `{url,original_url,expires,name,ext,src,converted,conversion_available}`; URL semnat 2 ore |
 | `GET /vault-file/<cale>?e&s[&src][&f]` | semnatura valida SAU sesiune SAU Bearer | fisierul, cu Range (206); `Cache-Control: private, max-age=3600`; fara limita de cereri (in afara `/api/`) |
 | `GET /pdfjs/<cale>` | publica (cod static, `vendor/pdfjs/`) | viewerul pdf.js 6.5.438; `?file=` pe aceeasi origine, `#page=N&search=termen&phrase=true`; `&bridge=1&po=<origine>` porneste puntea postMessage catre aplicatie (`po` doar din `cors.py` `ORIGINI` sau originea viewerului; protocol in Torqa `docs/torqa/vault-pdf-bridge.md`) |
+| `GET /katex/<cale>`, `GET /mermaid/<cale>` | publice (cod static, `vendor/katex/`, `vendor/mermaid/`) | KaTeX 0.19.1 (`katex.min.js|css`, `contrib/auto-render.min.js`, `fonts/*.woff2`) si Mermaid 12.4.1 (`mermaid.min.js`, seteaza `globalThis.mermaid`); `Access-Control-Allow-Origin` doar pentru `https://localhost` si `capacitor://localhost`, `Cache-Control: public, max-age=604800`, fara cookie |
 
 `/vault-file/`: extensii permise pdf, png, jpg, jpeg, gif, webp, svg (cu `CSP: sandbox`) si Office (doc, docx, odt, rtf, xls, xlsx, xlsm,
 ods, csv, ppt, pptx, odp; originalul vine `attachment`). `?f=pdf` da PDF-ul convertit al unui Office (LibreOffice headless, cache pe sha256 in

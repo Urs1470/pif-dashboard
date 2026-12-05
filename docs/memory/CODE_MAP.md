@@ -10,9 +10,9 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `36:esteCacheVechi`, `40:esteTorqa`, `59:retrage`
 
-## app.py (664 linii)
+## app.py (667 linii)
 
-`104:_retele_de_incredere`, `118:_ip_valid`, `129:_proxy_de_incredere`, `141:_adresa_socket`, `147:_client_ip`, `168:get_or_create_secret_key`, `186:file_hash`, `213:inject_version`, `237:make_session_permanent`, `247:setup_logging`, `291:_identitate_cerere`, `300:_limita_identitate`, `306:check_rate_limit`, `347:check_login_rate_limit`, `358:before_request_func`, `395:_default_csp`, `423:after_request_func`, `447:get_hashed_pin`, `456:_git_commit`, `470:healthz`, `476:login_page`, `486:login`, `500:logout`, `509:index`, `522:service_worker`, `527:add_sw_header`, `548:get_deploy_secret`, `556:webhook_deploy`, `647:page_not_found`, `654:internal_error`
+`104:_retele_de_incredere`, `118:_ip_valid`, `129:_proxy_de_incredere`, `141:_adresa_socket`, `147:_client_ip`, `168:get_or_create_secret_key`, `186:file_hash`, `213:inject_version`, `237:make_session_permanent`, `247:setup_logging`, `291:_identitate_cerere`, `300:_limita_identitate`, `306:check_rate_limit`, `347:check_login_rate_limit`, `358:before_request_func`, `395:_default_csp`, `423:after_request_func`, `450:get_hashed_pin`, `459:_git_commit`, `473:healthz`, `479:login_page`, `489:login`, `503:logout`, `512:index`, `525:service_worker`, `530:add_sw_header`, `551:get_deploy_secret`, `559:webhook_deploy`, `650:page_not_found`, `657:internal_error`
 
 ## database.py (2421 linii)
 
@@ -82,9 +82,9 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `41:_zi`, `51:zile_lucratoare_dupa`, `61:id_stabil`, `70:_dm`, `74:_dmy`, `78:_unice`, `88:_bifat`, `97:alerte_start`, `144:alerte_proiect`, `226:task_pentru`, `260:perioada_urmatoare`, `274:creeaza_taskuri`, `303:calculeaza`
 
-## blueprints/obsidian.py (676 linii)
+## blueprints/obsidian.py (677 linii)
 
-`42:_obsidian_vault`, `50:_obsidian_safe_path`, `71:_obsidian_walk`, `96:_obsidian_index`, `116:_obsidian_config_dict`, `169:_forma`, `173:_parseaza_reguli`, `205:_reguli_excludere`, `237:_filtru_exclus`, `255:_exclus`, `266:_este_dispozitiv`, `272:_rel_oglinda`, `284:_nota_raspuns`, `319:obsidian_note_get`, `340:_scrub_secrets`, `345:_git_env`, `356:_git`, `362:_default_vault_repo`, `367:_maybe_refresh_vault`, `405:_dashboard_git_credentials`, `421:obsidian_vault_key`, `447:_ref_git_valid`, `458:obsidian_vault_sync`, `524:_obsidian_safe_dir`, `540:project_wiki_notes`, `600:sync_project_frontmatter`
+`42:_obsidian_vault`, `50:_obsidian_safe_path`, `71:_obsidian_walk`, `96:_obsidian_index`, `116:_obsidian_config_dict`, `169:_forma`, `173:_parseaza_reguli`, `205:_reguli_excludere`, `237:_filtru_exclus`, `256:_exclus`, `267:_este_dispozitiv`, `273:_rel_oglinda`, `285:_nota_raspuns`, `320:obsidian_note_get`, `341:_scrub_secrets`, `346:_git_env`, `357:_git`, `363:_default_vault_repo`, `368:_maybe_refresh_vault`, `406:_dashboard_git_credentials`, `422:obsidian_vault_key`, `448:_ref_git_valid`, `459:obsidian_vault_sync`, `525:_obsidian_safe_dir`, `541:project_wiki_notes`, `601:sync_project_frontmatter`
 
 ## blueprints/outlook.py (277 linii)
 
@@ -114,7 +114,7 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `163:EroareBuild`, `173:arata_ca_fisier`, `185:e_harta`, `190:cerere_statica`, `206:SesiuneFaraStatice`, `234:_cale_pointer`, `238:versiune_live`, `255:_cu_reincercari`, `271:_scrie_pointer`, `286:versiuni`, `298:_taie_vechi`, `312:_id_nou`, `329:_curata_resturi`, `353:_segmente`, `373:valideaza_zip`, `424:_extrage`, `448:_verifica_baza`, `469:instaleaza`, `538:torqa_web_upload`, `566:_cale_in`, `585:_tip`, `589:_cache_control`, `599:_trimite`, `605:_neinstalat`, `617:torqa_fara_slash`, `622:torqa_start`, `627:torqa_cale`, `631:_serveste`
 
-## blueprints/vault.py (1076 linii)
+## blueprints/vault.py (1148 linii)
 
-`108:Refuz`, `114:_eroare`, `124:_refuz`, `128:_vault_sau_eroare`, `140:_env_minim`, `148:_ruleaza_script`, `166:_intreg`, `176:_interogare`, `185:_cale_din_rezultat`, `198:_parseaza_vaultq`, `219:vault_search`, `248:_exclus_real`, `259:_scurt`, `266:vault_term`, `337:_git_octeti`, `347:_titlu`, `368:_arbore`, `416:vault_tree`, `445:_manifest_raw`, `500:vault_raw`, `549:vault_note`, `563:_normalizeaza`, `578:_extensie`, `582:Fisier`, `589:_rezolva_vault`, `610:_rezolva_atasament`, `626:_cheie_semnare`, `633:_semneaza`, `638:_verifica_semnatura`, `660:_url_semnat`, `670:_scop_cerere`, `691:_gaseste_soffice`, `695:_sha256`, `714:_runtime_dir`, `723:_ambalaj_disponibil`, `729:_comanda_soffice`, `742:_executa_soffice`, `762:_BlocareConversie`, `805:_marcaj_esec`, `809:_esec_proaspat`, `818:_noteaza_esec`, `827:_taie_cache`, `859:_sha256_fisier`, `867:_ruleaza_conversie`, `888:_pdf_convertit`, `960:_este_office`, `966:vault_link`, `993:_autentifica`, `1005:_trimite`, `1019:vault_file`, `1060:pdfjs`
+`113:Refuz`, `119:_eroare`, `129:_refuz`, `133:_vault_sau_eroare`, `145:_env_minim`, `153:_ruleaza_script`, `171:_intreg`, `181:_interogare`, `190:_cale_din_rezultat`, `203:_parseaza_vaultq`, `224:vault_search`, `253:_exclus_real`, `264:_scurt`, `271:vault_term`, `342:_git_octeti`, `352:_titlu`, `373:_arbore`, `421:vault_tree`, `452:_manifest_raw`, `492:_citeste_manifest`, `524:_manifest_pentru_dispozitiv`, `539:vault_raw`, `588:vault_note`, `602:_normalizeaza`, `617:_extensie`, `621:Fisier`, `628:_rezolva_vault`, `649:_rezolva_atasament`, `665:_cheie_semnare`, `672:_semneaza`, `677:_verifica_semnatura`, `699:_url_semnat`, `709:_scop_cerere`, `730:_gaseste_soffice`, `734:_sha256`, `753:_runtime_dir`, `762:_ambalaj_disponibil`, `768:_comanda_soffice`, `781:_executa_soffice`, `801:_BlocareConversie`, `844:_marcaj_esec`, `848:_esec_proaspat`, `857:_noteaza_esec`, `866:_taie_cache`, `898:_sha256_fisier`, `906:_ruleaza_conversie`, `927:_pdf_convertit`, `999:_este_office`, `1005:vault_link`, `1032:_autentifica`, `1044:_trimite`, `1058:vault_file`, `1098:_static_vendor`, `1129:pdfjs`, `1139:katex`, `1146:mermaid`
 

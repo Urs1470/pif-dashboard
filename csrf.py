@@ -23,7 +23,7 @@ _EXEMPT_PREFIXES = ('/webhook/',)
 _SAFE_METHODS = frozenset(('GET', 'HEAD', 'OPTIONS'))
 # Raspunsurile de fisier ale cititorului de vault (`blueprints/vault.py`) nu poarta cookie nou: un `Set-Cookie` pe fiecare raspuns
 # 206 de PDF ar fi zgomot pe cererile Range ale pdf.js (sesiunea nu se rescrie pe ele, vezi `SesiuneFaraStatice`).
-_FARA_COOKIE_CSRF = ('/vault-file/', '/pdfjs/')
+_FARA_COOKIE_CSRF = ('/vault-file/', '/pdfjs/', '/katex/', '/mermaid/')
 
 
 def _generate_token():

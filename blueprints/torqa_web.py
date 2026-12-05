@@ -196,10 +196,10 @@ def cerere_statica(cale):
     return arata_ca_fisier(rest) and not e_harta(rest)
 
 
-# Cititorul de vault (`blueprints/vault.py`), aceeasi problema cu cookie-urile: `/pdfjs/...` e cod static public (sesiune
-# goala, nimic scris); `/vault-file/...` (PDF-uri cu cereri Range) citeste sesiunea (una din cele trei autentificari ale lui),
+# Cititorul de vault (`blueprints/vault.py`), aceeasi problema cu cookie-urile: `/pdfjs/...`, `/katex/...` si `/mermaid/...` sunt cod static
+# public (sesiune goala, nimic scris); `/vault-file/...` (PDF-uri cu cereri Range) citeste sesiunea (una din cele trei autentificari ale lui),
 # dar nu o rescrie, ca raspunsul sa nu poarte `Set-Cookie` si `Vary: Cookie`.
-PREFIX_PDFJS = '/pdfjs/'
+PREFIXE_VENDOR = ('/pdfjs/', '/katex/', '/mermaid/')
 PREFIX_FISIER_VAULT = '/vault-file/'
 
 
@@ -213,18 +213,18 @@ class SesiuneFaraStatice(SecureCookieSessionInterface):
     din cache, oricat de lung ar fi `max-age`. Aici cererea de fisier primeste o sesiune goala
     si nu scrie nimic inapoi. Nu pierde nimic: fisierele se dau oricum fara login.
 
-    Se aplica DOAR caii `/torqa/<fisier cu extensie>`, `/pdfjs/...` (sesiune goala) si `/vault-file/...` (sesiunea se citeste,
+    Se aplica DOAR caii `/torqa/<fisier cu extensie>`, `/pdfjs/...`, `/katex/...`, `/mermaid/...` (sesiune goala) si `/vault-file/...` (sesiunea se citeste,
     nu se rescrie); orice alta cerere merge ca inainte.
     """
 
     def open_session(self, app, request):
-        if cerere_statica(request.path) or request.path.startswith(PREFIX_PDFJS):
+        if cerere_statica(request.path) or request.path.startswith(PREFIXE_VENDOR):
             return self.session_class()
         return super().open_session(app, request)
 
     def save_session(self, app, session, response):
         if has_request_context() and (cerere_statica(request.path)
-                                      or request.path.startswith((PREFIX_PDFJS, PREFIX_FISIER_VAULT))):
+                                      or request.path.startswith(PREFIXE_VENDOR + (PREFIX_FISIER_VAULT,))):
             return None
         return super().save_session(app, session, response)
 

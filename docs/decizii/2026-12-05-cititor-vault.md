@@ -47,6 +47,15 @@ MAI PUTIN lista de excluderi; pana azi citea doar notele din dosarele de proiect
    `pending` se raporteaza cat timp cautarea nu a vazut toate paginile, nu doar pana la primul rezultat. Originile de dezvoltare
    (`http://localhost:*`, `http://127.0.0.1:*`) din documentul Torqa nu sunt in lista: Torqa dev ruleaza cu mock-ul din harness.
 
+9. **KaTeX si Mermaid vendorizate (adaos).** Torqa nu poate lua dependinte noi in radacina (`CLAUDE.md:66` din Torqa), deci cititorul le incarca din
+   server, ca pe pdf.js: `vendor/katex/` (katex 0.19.1: `katex.min.js|css`, `contrib/auto-render.min.js`, doar `fonts/*.woff2`; css-ul trece `.woff` si `.ttf`
+   doar ca alternative) si `vendor/mermaid/mermaid.min.js` (mermaid 12.4.1, build IIFE, 5,76 MB, ~1,66 MB comprimat). Versiune, data si sha512-ul
+   tarball-ului sunt in README-ul fiecaruia (verificate cu `npm view <pkg>@<ver> dist.integrity` si cu hash-ul tarball-ului descarcat). Rutele
+   `/katex/<cale>` si `/mermaid/<cale>` trec prin acelasi `_static_vendor` ca `/pdfjs/` (safe_join, realpath, tipuri, nosniff, ETag, fara cookie
+   si fara sesiune scrisa), cu `Cache-Control: public, max-age=604800` si, in plus, `Access-Control-Allow-Origin` doar pentru originile din `cors.py`
+   (`Vary: Origin` pe toate raspunsurile, 404 inclus): un font dintr-un stylesheet de pe alta origine (aplicatia pe `https://localhost`, serverul
+   pe `pif.iupif.org`) se incarca in mod CORS. Probat in Chromium (css + js + fonturi de pe alta origine, formule randate, diagrama randata).
+
 ## Dupa deploy (neverificat pe serverul real)
 
 - `references/vault-exclude.txt` trebuie adaugat in vault inainte ca telefonul sa citeasca ceva in plus; pana atunci dispozitivul vede tot minus minimul.

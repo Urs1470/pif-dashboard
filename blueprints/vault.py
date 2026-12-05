@@ -15,6 +15,7 @@
 #   /api/vault/link?path=         URL semnat (2 ore) pentru un fisier din oglinda; `?src=asistent&id=a_...` pentru un atasament
 #   /vault-file/<cale>            fisierul, cu Range (206); in afara lui /api/, deci fara limita de cereri (pdf.js face multe)
 #   /pdfjs/<cale>                 viewerul pdf.js vendorizat (`vendor/pdfjs/`), cod static, public
+#   /katex/<cale>, /mermaid/<cale>  KaTeX si Mermaid vendorizate (`vendor/katex/`, `vendor/mermaid/`), publice, cu CORS pentru originile din cors.py
 #
 # Acces: login_required (sesiune sau Bearer) pe /api/vault/*. Sesiunea si tokenul de masina vad tot; tokenul de dispozitiv
 # nu vede ce e pe lista de excluderi (`_exclus`, obsidian.py), la TOATE rutele, pe calea reala si inainte de `isfile`.
@@ -90,7 +91,10 @@ EXT_OFFICE = {
 EXT_PERMISE = {**EXT_DIRECTE, **EXT_OFFICE}      # lista permisa DOAR pentru rutele de fisier ale cititorului
 SURSE = ('vault', 'asistent')
 
-DIR_PDFJS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'vendor', 'pdfjs')
+DIR_VENDOR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'vendor')
+DIR_PDFJS = os.path.join(DIR_VENDOR, 'pdfjs')
+DIR_KATEX = os.path.join(DIR_VENDOR, 'katex')
+DIR_MERMAID = os.path.join(DIR_VENDOR, 'mermaid')
 DIR_CACHE = os.path.join(UPLOAD_FOLDER, 'vault-cache')       # conversiile Office; in afara oglinzii si a git-ului
 
 # Politica viewerului pdf.js: cea din `viewer.html` (meta), cu `connect-src` stans la aceeasi origine si cu `frame-ancestors`:
@@ -102,6 +106,7 @@ CSP_PDFJS = (
     "base-uri 'none'; form-action 'none'; frame-ancestors 'self' " + ' '.join(sorted(ORIGINI))
 )
 CACHE_PDFJS = 'public, max-age=86400'
+CACHE_BIBLIOTECI = 'public, max-age=604800'     # KaTeX/Mermaid: 7 zile + ETag; o versiune noua schimba continutul, README-ul spune ce versiune e
 CACHE_FISIER = 'private, max-age=3600'
 
 
@@ -1090,21 +1095,54 @@ TIPURI_PDFJS = {'.ftl': 'text/plain', '.bcmap': 'application/octet-stream', '.ic
                 '.pfb': 'application/octet-stream'}
 
 
+def _static_vendor(baza, rel, csp=None, cache=CACHE_PDFJS, cu_cors=False):
+    """Un fisier din `vendor/<biblioteca>/`: public (cod static fara date), cu `safe_join` si verificarea realpath-ului (o legatura simbolica
+    nu iese din folder), tipul din `TIPURI`/`TIPURI_PDFJS` (cu `nosniff`, un tip gresit nu se executa) si ETag (conditional). `cu_cors`:
+    originile aplicatiei Android (`cors.ORIGINI`) primesc `Access-Control-Allow-Origin`, fiindca fonturile dintr-un stylesheet de pe alta
+    origine se incarca in mod CORS; `Vary: Origin` ca un cache sa nu dea raspunsul unei origini alteia."""
+    cale = safe_join(baza, rel)
+    if cale is None or not os.path.isfile(cale):
+        r = jsonify({'error': 'Not found', 'code': 'nu_exista'})
+        r.status_code = 404
+    else:
+        real_baza = os.path.realpath(baza)
+        if os.path.commonpath([real_baza, os.path.realpath(cale)]) != real_baza:
+            r = jsonify({'error': 'Not found', 'code': 'nu_exista'})
+            r.status_code = 404
+        else:
+            ext = os.path.splitext(cale)[1].lower()
+            tip = TIPURI_PDFJS.get(ext) or TIPURI.get(ext, TIP_IMPLICIT)
+            r = send_file(cale, mimetype=tip, conditional=True, etag=True, max_age=None)
+            r.headers['Cache-Control'] = cache
+            r.headers['X-Content-Type-Options'] = 'nosniff'
+            if csp:
+                r.headers['Content-Security-Policy'] = csp
+    if cu_cors:
+        r.vary.add('Origin')
+        origine = request.headers.get('Origin')
+        if origine in ORIGINI:
+            r.headers['Access-Control-Allow-Origin'] = origine
+    return r
+
+
 @vault_bp.route('/pdfjs/<path:rel>', methods=['GET'])
 def pdfjs(rel):
     """Viewerul pdf.js vendorizat (`vendor/pdfjs/`, vezi README-ul de acolo): cod static fara date, deci public. Politica lui e
     in `CSP_PDFJS`. Fara `X-Frame-Options`: ar bloca iframe-ul cross-origin din aplicatia Android, iar `frame-ancestors` fixeaza deja parintii
     (app.py nu pune `DENY` pe `/pdfjs/`)."""
-    cale = safe_join(DIR_PDFJS, rel)
-    if cale is None or not os.path.isfile(cale):
-        return jsonify({'error': 'Not found', 'code': 'nu_exista'}), 404
-    real_baza = os.path.realpath(DIR_PDFJS)
-    if os.path.commonpath([real_baza, os.path.realpath(cale)]) != real_baza:
-        return jsonify({'error': 'Not found', 'code': 'nu_exista'}), 404
-    ext = os.path.splitext(cale)[1].lower()
-    tip = TIPURI_PDFJS.get(ext) or TIPURI.get(ext, TIP_IMPLICIT)
-    r = send_file(cale, mimetype=tip, conditional=True, etag=True, max_age=None)
-    r.headers['Cache-Control'] = CACHE_PDFJS
-    r.headers['X-Content-Type-Options'] = 'nosniff'
-    r.headers['Content-Security-Policy'] = CSP_PDFJS
-    return r
+    return _static_vendor(DIR_PDFJS, rel, csp=CSP_PDFJS)
+
+
+# --------------------------------------------------------------------------- KaTeX si Mermaid (incarcate de cititor la nevoie)
+
+@vault_bp.route('/katex/<path:rel>', methods=['GET'])
+def katex(rel):
+    """KaTeX vendorizat (`vendor/katex/`, vezi README-ul de acolo): `katex.min.js|css`, `contrib/auto-render.min.js`, `fonts/*.woff2`.
+    Public, ca `/pdfjs/`; Torqa il incarca din server fiindca nu poate lua dependinte noi in radacina."""
+    return _static_vendor(DIR_KATEX, rel, cache=CACHE_BIBLIOTECI, cu_cors=True)
+
+
+@vault_bp.route('/mermaid/<path:rel>', methods=['GET'])
+def mermaid(rel):
+    """Mermaid vendorizat (`vendor/mermaid/mermaid.min.js`, vezi README-ul de acolo; seteaza `globalThis.mermaid`). Public, ca `/katex/`."""
+    return _static_vendor(DIR_MERMAID, rel, cache=CACHE_BIBLIOTECI, cu_cors=True)
