@@ -12,6 +12,7 @@ Pazite aici, toate tacute daca se strica:
 Subprocesele (vaultq, kb.py, soffice) sunt simulate; `git` e real (un depozit de proba intr-un director temporar).
 """
 
+import hashlib
 import io
 import json
 import os
@@ -923,7 +924,22 @@ class Pdfjs(CuAplicatia):
         self.assertNotIn("'unsafe-inline'", csp)
         self.assertNotIn('X-Frame-Options', r.headers, 'ar bloca iframe-ul cross-origin din Android; frame-ancestors hotaraste')
         self.assertNotIn('Set-Cookie', r.headers)
-        self.assertEqual(r.headers['Cache-Control'], 'public, max-age=86400')
+        self.assertEqual(r.headers['Cache-Control'], 'no-cache')      # se revalideaza: poarta versiunea puntii
+        self.assertEqual(self.get('/pdfjs/web/viewer.mjs').headers['Cache-Control'], 'public, max-age=86400')
+
+    def test_viewerul_versioneaza_puntea_si_raspunde_304(self):
+        r = self.get('/pdfjs/web/viewer.html')
+        html = r.get_data(as_text=True)
+        h = hashlib.sha256()
+        for nume in ('torqa-bridge.js', 'torqa-bridge.css'):
+            with open(os.path.join(vault.DIR_PDFJS, 'web', nume), 'rb') as fh:
+                h.update(fh.read())
+        v = h.hexdigest()[:12]
+        self.assertIn(f'<script src="torqa-bridge.js?v={v}" type="module"></script>', html)
+        self.assertIn(f'href="torqa-bridge.css?v={v}"', html)
+        self.assertEqual(self.get(f'/pdfjs/web/torqa-bridge.js?v={v}').status_code, 200)
+        etag = r.headers['ETag']
+        self.assertEqual(self.get('/pdfjs/web/viewer.html', headers={'If-None-Match': etag}).status_code, 304)
 
     def test_x_frame_options_ramane_pe_celelalte_rute(self):
         for cale in ('/pdfjs-nu/web/viewer.html', '/api/vault/tree', '/vault-file/nu-exista.pdf', '/login'):
@@ -959,10 +975,12 @@ class Pdfjs(CuAplicatia):
 
     def test_viewer_html_incarca_puntea_dupa_viewer_mjs(self):
         html = self.get('/pdfjs/web/viewer.html').get_data(as_text=True)
-        script = '<script src="torqa-bridge.js" type="module"></script>'
-        self.assertIn(script, html)
-        self.assertLess(html.index('src="viewer.mjs"'), html.index(script))  # modulele ruleaza in ordinea din document
-        self.assertLess(html.index('href="viewer.css"'), html.index('href="torqa-bridge.css"'))
+        script = re.search(r'<script src="torqa-bridge\.js\?v=[0-9a-f]{12}" type="module"></script>', html)
+        self.assertIsNotNone(script, 'puntea lipseste sau nu e versionata')
+        self.assertLess(html.index('src="viewer.mjs"'), script.start())  # modulele ruleaza in ordinea din document
+        self.assertLess(html.index('href="viewer.css"'), html.index('href="torqa-bridge.css?v='))
+        with open(os.path.join(vault.DIR_PDFJS, 'web', 'viewer.html'), encoding='utf-8') as fh:
+            self.assertIn('<script src="torqa-bridge.js" type="module"></script>', fh.read())   # fisierul de pe disc ramane cel din README
 
     def test_puntea_se_serveste_cu_tipul_si_politica_viewerului(self):
         for cale, tip in (('web/torqa-bridge.js', 'text/javascript'), ('web/torqa-bridge.css', 'text/css')):

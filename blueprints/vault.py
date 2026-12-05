@@ -106,6 +106,11 @@ CSP_PDFJS = (
     "base-uri 'none'; form-action 'none'; frame-ancestors 'self' " + ' '.join(sorted(ORIGINI))
 )
 CACHE_PDFJS = 'public, max-age=86400'
+# viewer.html se revalideaza la fiecare deschidere (ETag, de obicei 304): el poarta versiunea puntii (`torqa-bridge.js?v=`), iar
+# Cloudflare si WebView-ul tin restul lui `/pdfjs/` o zi, deci fara versiune o punte noua ar ajunge abia a doua zi
+CACHE_VIEWER = 'no-cache'
+PUNTEA_PDFJS = ('torqa-bridge.js', 'torqa-bridge.css')
+_viewer_versionat = {'cheie': None, 'corp': b'', 'etag': ''}
 CACHE_BIBLIOTECI = 'public, max-age=604800'     # KaTeX/Mermaid: 7 zile + ETag; o versiune noua schimba continutul, README-ul spune ce versiune e
 CACHE_FISIER = 'private, max-age=3600'
 
@@ -1125,11 +1130,41 @@ def _static_vendor(baza, rel, csp=None, cache=CACHE_PDFJS, cu_cors=False):
     return r
 
 
+def _viewer_html():
+    """`web/viewer.html` cu puntea versionata: `"torqa-bridge.js"` devine `"torqa-bridge.js?v=<12 hex>"` (la fel CSS-ul), versiunea
+    fiind din continutul celor doua fisiere. Se reface doar cand se schimba mtime-ul unuia din cele trei fisiere."""
+    web = os.path.join(DIR_PDFJS, 'web')
+    cai = [os.path.join(web, 'viewer.html')] + [os.path.join(web, nume) for nume in PUNTEA_PDFJS]
+    cheie = tuple(os.stat(c).st_mtime_ns for c in cai)
+    if _viewer_versionat['cheie'] != cheie:
+        h = hashlib.sha256()
+        for cale in cai[1:]:
+            with open(cale, 'rb') as fh:
+                h.update(fh.read())
+        versiune = h.hexdigest()[:12]
+        with open(cai[0], encoding='utf-8') as fh:
+            html = fh.read()
+        for nume in PUNTEA_PDFJS:
+            html = html.replace(f'"{nume}"', f'"{nume}?v={versiune}"')
+        corp = html.encode('utf-8')
+        _viewer_versionat.update(cheie=cheie, corp=corp, etag=hashlib.sha256(corp).hexdigest()[:20])
+    return _viewer_versionat['corp'], _viewer_versionat['etag']
+
+
 @vault_bp.route('/pdfjs/<path:rel>', methods=['GET'])
 def pdfjs(rel):
     """Viewerul pdf.js vendorizat (`vendor/pdfjs/`, vezi README-ul de acolo): cod static fara date, deci public. Politica lui e
     in `CSP_PDFJS`. Fara `X-Frame-Options`: ar bloca iframe-ul cross-origin din aplicatia Android, iar `frame-ancestors` fixeaza deja parintii
-    (app.py nu pune `DENY` pe `/pdfjs/`)."""
+    (app.py nu pune `DENY` pe `/pdfjs/`). `web/viewer.html` vine din `_viewer_html` (puntea versionata), cu `no-cache`."""
+    if rel == 'web/viewer.html':
+        corp, etag = _viewer_html()
+        r = current_app.response_class(corp, mimetype='text/html')
+        r.set_etag(etag)
+        r.make_conditional(request)
+        r.headers['Cache-Control'] = CACHE_VIEWER
+        r.headers['X-Content-Type-Options'] = 'nosniff'
+        r.headers['Content-Security-Policy'] = CSP_PDFJS
+        return r
     return _static_vendor(DIR_PDFJS, rel, csp=CSP_PDFJS)
 
 
