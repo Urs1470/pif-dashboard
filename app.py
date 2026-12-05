@@ -46,6 +46,7 @@ from blueprints.sistem import sistem_bp
 from blueprints.asistent import asistent_bp, importa_fir_vechi
 from blueprints.calculator import calculator_bp
 from blueprints.torqa_erori import torqa_erori_bp
+from blueprints.vault import vault_bp
 from blueprints.torqa_web import torqa_web_bp, SesiuneFaraStatice, CSP_TORQA, PREFIX_URL
 
 app.register_blueprint(projects_bp)
@@ -64,6 +65,7 @@ app.register_blueprint(sistem_bp)
 app.register_blueprint(asistent_bp)
 app.register_blueprint(calculator_bp)
 app.register_blueprint(torqa_erori_bp)
+app.register_blueprint(vault_bp)
 app.register_blueprint(torqa_web_bp)
 
 # Fisierele statice ale Torqa web (/torqa/<fisier>) nu citesc si nu scriu sesiunea: altfel

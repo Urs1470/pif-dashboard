@@ -1,0 +1,1027 @@
+"""Cititorul de vault din Torqa (`blueprints/vault.py`) si lista de excluderi a tokenului de dispozitiv.
+
+Pazite aici, toate tacute daca se strica:
+  - dispozitivul nu citeste ce e pe lista de excluderi (`references/vault-exclude.txt`) pe NICIUNA dintre rute (arbore,
+    nota, cautare, termen, link, fisier), pe cale reala si inainte de `isfile` (403 inainte de 404); sesiunea si tokenul de
+    masina citesc tot;
+  - semnatura: valida, expirata, alterata, cu alta cale/sursa/varianta; scope-ul emitentului ramane in ea;
+  - `/vault-file/` raspunde 206 la Range, fara limita de cereri, fara cookie nou;
+  - dispozitivul doar citeste;
+  - documentele Office: conversie cu `soffice` simulat, un singur proces odata, cache pe sha256, 501 fara `soffice`;
+  - atasamentele asistentului se deschid prin aceleasi rute, cu accesul de azi (si dispozitivul).
+Subprocesele (vaultq, kb.py, soffice) sunt simulate; `git` e real (un depozit de proba intr-un director temporar).
+"""
+
+import io
+import os
+import stat
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+from _aplicatia import CuAplicatia, DEVICE, FULL, zip_cu
+from _baza import Test
+
+from blueprints import asistent, obsidian, vault
+
+PDF = b'%PDF-1.4\n' + bytes(range(256)) * 40 + b'\n%%EOF\n'          # 10 KB
+DOCX = zip_cu(('[Content_Types].xml', '<Types/>'), ('word/document.xml', '<w:document/>'))
+LISTA = ('# lista de proba\n'
+         'wiki/personal/            # folder\n'
+         'references/privat.md\n'
+         'raw/clienti/\n'
+         '\n'
+         'Sectiune-fara-slash\n')
+
+NOTE = {
+    'wiki/job/a.md': '# Titlu A\ncorp a\n',
+    'wiki/job/front.md': '---\ntitle: ignorat\n---\n\nintro\n## Al doilea titlu ##\nrest\n',
+    'wiki/job/fara-titlu.md': 'doar text, fara heading\n',
+    'wiki/personal/secret.md': '# Secret\nSECRET-CONTINUT\n',
+    'references/privat.md': '# Privat\n',
+    'references/vault-exclude.txt': LISTA,
+    'Sectiune-fara-slash/n.md': '# Sub un folder fara slash la regula\n',
+    'tools/x.md': '# Tool\n',
+    '.claude/regula.md': '# Regula\n',
+    'wiki/job/poza.png': b'\x89PNG\r\n\x1a\n' + b'0' * 100,
+    'wiki/job/desen.svg': b'<svg xmlns="http://www.w3.org/2000/svg"/>',
+    'wiki/job/raport.docx': DOCX,
+    'wiki/job/note.txt': 'nu e permis',
+}
+RAW = {                                     # folderul „Insync”, in afara oglinzii: `raw/` e o legatura spre el
+    'manual.pdf': PDF,
+    'sub/doc.pdf': PDF,
+    'clienti/secret.pdf': PDF,
+    'clienti/plan.docx': DOCX,
+    '.ascuns/x.pdf': PDF,
+}
+
+
+def scrie(baza, rel, continut):
+    cale = os.path.join(baza, *rel.split('/'))
+    os.makedirs(os.path.dirname(cale), exist_ok=True)
+    with open(cale, 'wb') as fh:
+        fh.write(continut if isinstance(continut, bytes) else continut.encode('utf-8'))
+    return cale
+
+
+def git(vault, *args):
+    r = subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', *args],
+                       cwd=vault, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def vault_de_proba(radacina):
+    """(oglinda, folderul Insync). Oglinda e un depozit git cu NOTE urmarite; `raw` e o legatura (neurmarita) spre Insync."""
+    oglinda = os.path.join(radacina, 'oglinda')
+    insync = os.path.join(radacina, 'insync')
+    os.makedirs(oglinda)
+    for rel, c in NOTE.items():
+        scrie(oglinda, rel, c)
+    for rel, c in RAW.items():
+        scrie(insync, rel, c)
+    afara = scrie(radacina, 'afara/scapa.pdf', PDF)
+    try:
+        os.symlink(insync, os.path.join(oglinda, 'raw'))
+        os.symlink(afara, os.path.join(oglinda, 'wiki', 'job', 'scapa.pdf'))                       # iese din oglinda si din raw
+        os.symlink(os.path.join(oglinda, 'wiki', 'personal', 'secret.md'), os.path.join(oglinda, 'wiki', 'job', 'leg.md'))
+        os.symlink(os.path.join(insync, 'clienti', 'secret.pdf'), os.path.join(oglinda, 'wiki', 'job', 'spre-raw.pdf'))
+    except (OSError, NotImplementedError):
+        raise unittest.SkipTest('legaturile simbolice cer drepturi pe masina asta')
+    git(oglinda, 'init', '-q')
+    urmarite = [r for r in NOTE] + ['wiki/job/leg.md']
+    git(oglinda, 'add', '--', *urmarite)
+    git(oglinda, 'commit', '-q', '-m', 'proba')
+    return oglinda, insync
+
+
+def reseteaza_lista():
+    obsidian._exclude_cache.update(vault=None, sig=None, reguli=(), vazut=0.0)
+
+
+# =============================================================== lista de excluderi (fara aplicatie)
+
+class ListaDeExcluderi(Test):
+
+    def setUp(self):
+        self.radacina = tempfile.mkdtemp(prefix='pif-excl-')
+        self.addCleanup(__import__('shutil').rmtree, self.radacina, True)
+        reseteaza_lista()
+
+    def lista(self, text):
+        scrie(self.radacina, 'references/vault-exclude.txt', text)
+
+    def test_parsarea_ignora_comentarii_goluri_si_cai_periculoase(self):
+        reguli = obsidian._parseaza_reguli('# c\n\n  wiki/a/  \n./b.md\nc\\d\\\n../x\na/./b\nf.md # dupa spatiu\n')
+        self.assertEqual(reguli, ('wiki/a', 'b.md', 'c/d', 'f.md'))
+
+    def test_fara_fisier_se_aplica_doar_minimul(self):
+        e = obsidian._filtru_exclus(self.radacina)
+        for rel in ('tools/x.md', '.claude/a.md', '.git/config', 'wiki/.ascuns/a.md', '.env', 'wiki/../x.md', '',
+                    'references/vault-exclude.txt', 'Tools/X.md'):
+            self.assertTrue(e(rel), rel)
+        for rel in ('wiki/job/a.md', 'raw/manual.pdf', 'toolset/a.md', 'wiki/tools/a.md'):
+            self.assertFalse(e(rel), rel)
+
+    def test_cu_fisier_regulile_se_adauga_la_minim(self):
+        self.lista(LISTA)
+        e = obsidian._filtru_exclus(self.radacina)
+        self.assertTrue(e('wiki/personal/secret.md'))
+        self.assertTrue(e('WIKI/Personal/x.md'), 'majusculele nu conteaza')
+        self.assertTrue(e('references/privat.md'))
+        self.assertTrue(e('raw/clienti/x/y.pdf'))
+        self.assertTrue(e('Sectiune-fara-slash/n.md'), 'o regula fara slash exclude si ce e sub ea')
+        self.assertTrue(e('Sectiune-fara-slash'))
+        self.assertTrue(e('tools/x.md'), 'minimul ramane')
+        self.assertFalse(e('wiki/personal-vecin/x.md'), 'un frate cu acelasi prefix nu trece pe lista')
+        self.assertFalse(e('wiki/job/a.md'))
+
+    def test_un_fisier_gol_nu_deschide_nimic_in_plus(self):
+        self.lista('')
+        e = obsidian._filtru_exclus(self.radacina)
+        self.assertTrue(e('tools/x.md'))
+        self.assertTrue(e('.git/HEAD'))
+
+    def test_cache_dupa_mtime_si_marime(self):
+        cale = scrie(self.radacina, 'references/vault-exclude.txt', 'a/\n')
+        self.assertTrue(obsidian._filtru_exclus(self.radacina)('a/x.md'))
+        with mock.patch.object(obsidian, '_parseaza_reguli', wraps=obsidian._parseaza_reguli) as parseaza:
+            obsidian._filtru_exclus(self.radacina)('a/x.md')
+            self.assertEqual(parseaza.call_count, 0, 'fisier neschimbat: din cache')
+            scrie(self.radacina, 'references/vault-exclude.txt', 'b/\n')
+            os.utime(cale, ns=(1, 1))                                     # alt mtime chiar daca marimea ramane
+            e = obsidian._filtru_exclus(self.radacina)
+            self.assertEqual(parseaza.call_count, 1)
+        self.assertTrue(e('b/x.md'))
+        self.assertFalse(e('a/x.md'))
+
+    def test_fisierul_care_dispare_o_clipa_nu_deschide_caile(self):
+        cale = scrie(self.radacina, 'references/vault-exclude.txt', 'a/\n')
+        self.assertTrue(obsidian._filtru_exclus(self.radacina)('a/x.md'))
+        os.remove(cale)                                                   # git reset --hard: lipsa de o clipa
+        self.assertTrue(obsidian._filtru_exclus(self.radacina)('a/x.md'), 'tinuta din lista veche')
+        obsidian._exclude_cache['vazut'] -= obsidian._EXCLUDE_GRATIE_S + 1
+        self.assertFalse(obsidian._filtru_exclus(self.radacina)('a/x.md'), 'dupa gratie: doar minimul')
+
+    def test_fisier_existent_dar_necitibil_exclude_tot(self):
+        os.makedirs(os.path.join(self.radacina, 'references', 'vault-exclude.txt'))        # open() pe director: OSError
+        e = obsidian._filtru_exclus(self.radacina)
+        self.assertTrue(e('wiki/job/a.md'))
+        self.assertTrue(e('README.md'))
+
+    def test_legatura_care_scoate_lista_din_oglinda_nu_e_lista(self):
+        afara = scrie(self.radacina, 'afara/lista.txt', 'wiki/\n')
+        os.makedirs(os.path.join(self.radacina, 'oglinda', 'references'))
+        try:
+            os.symlink(afara, os.path.join(self.radacina, 'oglinda', 'references', 'vault-exclude.txt'))
+        except (OSError, NotImplementedError):
+            self.skipTest('legaturile simbolice cer drepturi pe masina asta')
+        e = obsidian._filtru_exclus(os.path.join(self.radacina, 'oglinda'))
+        self.assertFalse(e('wiki/a.md'), 'lista de afara nu se citeste')
+
+
+# =============================================================== rutele
+
+class CuOglinda(CuAplicatia):
+
+    def setUp(self):
+        super().setUp()
+        self.patch(self.app_module, 'RATE_LIMIT', 100000)
+        self.radacina = self.dir_temp()
+        self.vault, self.insync = vault_de_proba(self.radacina)
+        from utils import set_app_setting
+        set_app_setting('obsidian_vault_path', self.vault)
+        reseteaza_lista()
+        vault._tree_cache.update(vault=None, commit=None, notes=None)
+        self.refresh = mock.Mock()
+        self.patch(vault, '_maybe_refresh_vault', self.refresh)
+
+    def get(self, cale, token=DEVICE, **kw):
+        h = self.bearer(token) if token else {}
+        r = self.client.get(cale, headers={**h, **kw.pop('headers', {})}, **kw)
+        r.get_data()
+        r.close()
+        return r
+
+    def link(self, path, token=DEVICE, **extra):
+        return self.get('/api/vault/link', token=token, query_string={'path': path, **extra})
+
+
+class Excluderi(CuOglinda):
+
+    def test_nota_exclusa_da_403_dispozitivului_si_200_celorlalti(self):
+        for rel in ('wiki/personal/secret.md', 'references/privat.md', 'Sectiune-fara-slash/n.md', 'tools/x.md',
+                    '.claude/regula.md'):
+            for ruta in ('/api/vault/note', '/api/obsidian/note'):
+                with self.subTest(rel=rel, ruta=ruta):
+                    r = self.get(ruta, query_string={'path': rel})
+                    self.assertEqual(r.status_code, 403, r.get_data(as_text=True))
+                    self.assertNotIn('SECRET-CONTINUT', r.get_data(as_text=True))
+                    self.assertEqual(r.get_json()['code'], 'exclus')
+                    self.assertEqual(self.get(ruta, token=FULL, query_string={'path': rel}).status_code, 200)
+
+    def test_sesiunea_citeste_tot_nefiltrat(self):
+        self.assertEqual(self.login().status_code, 200)
+        for rel in ('wiki/personal/secret.md', 'tools/x.md', '.claude/regula.md'):
+            r = self.client.get('/api/vault/note', query_string={'path': rel})
+            self.assertEqual(r.status_code, 200, rel)
+        arbore = self.client.get('/api/vault/tree').get_json()
+        self.assertIn('wiki/personal/secret.md', {n['path'] for n in arbore['notes']})
+        self.assertIn('tools/x.md', {n['path'] for n in arbore['notes']})
+
+    def test_403_vine_inainte_de_404(self):
+        # Exclusa si inexistenta: 403, la fel ca cea existenta. Neexclusa si inexistenta: 404.
+        self.assertEqual(self.get('/api/vault/note', query_string={'path': 'wiki/personal/nu-exista.md'}).status_code, 403)
+        self.assertEqual(self.get('/api/vault/note', query_string={'path': 'wiki/job/nu-exista.md'}).status_code, 404)
+        self.assertEqual(self.link('raw/clienti/nu-exista.pdf').status_code, 403)
+        self.assertEqual(self.link('raw/nu-exista.pdf').status_code, 404)
+        self.assertEqual(self.get('/vault-file/raw/clienti/nu-exista.pdf').status_code, 403)
+        self.assertEqual(self.get('/vault-file/raw/nu-exista.pdf').status_code, 404)
+
+    def test_puncte_si_cai_cu_forme_diferite(self):
+        for rel in ('wiki/job/../personal/secret.md', 'wiki\\personal\\secret.md', '/wiki/personal/secret.md',
+                    'wiki/personal/./secret.md', 'WIKI/PERSONAL/secret.md'):
+            with self.subTest(rel=rel):
+                self.assertIn(self.get('/api/vault/note', query_string={'path': rel}).status_code, (403, 404))
+                self.assertNotIn('SECRET-CONTINUT',
+                                 self.get('/api/vault/note', query_string={'path': rel}).get_data(as_text=True))
+        # iesirea din oglinda: 404, ca la nota existenta dinainte
+        self.assertEqual(self.get('/api/vault/note', query_string={'path': '../afara/x.md'}).status_code, 404)
+
+    def test_legatura_din_oglinda_spre_o_nota_exclusa_nu_trece(self):
+        self.assertEqual(self.get('/api/vault/note', query_string={'path': 'wiki/job/leg.md'}).status_code, 403)
+        self.assertEqual(self.get('/api/vault/note', token=FULL, query_string={'path': 'wiki/job/leg.md'}).status_code, 200)
+
+    def test_arborele_dispozitivului_nu_are_nimic_exclus(self):
+        arbore = self.get('/api/vault/tree').get_json()
+        cai = {n['path'] for n in arbore['notes']}
+        self.assertIn('wiki/job/a.md', cai)
+        for exclusa in ('wiki/personal/secret.md', 'references/privat.md', 'Sectiune-fara-slash/n.md', 'tools/x.md',
+                        '.claude/regula.md', 'wiki/job/leg.md'):
+            self.assertNotIn(exclusa, cai)
+        plin = self.get('/api/vault/tree', token=FULL).get_json()
+        self.assertEqual(plin['count'] - arbore['count'], 5, 'secret, privat, Sectiune, tools, .claude')
+
+    def test_dispozitivul_nu_vede_in_cautare_ce_e_exclus(self):
+        iesire = (' [personal] Secret\n    wiki/personal/secret.md:1\n    # >>Secret<<\n\n'
+                  ' [job] Titlu A\n    wiki/job/a.md:1\n    # >>Titlu<< A\n')
+        with mock.patch.object(vault, '_ruleaza_script', return_value=(0, iesire, '')):
+            d = self.get('/api/vault/search', query_string={'q': 'secret'}).get_json()
+            f = self.get('/api/vault/search', token=FULL, query_string={'q': 'secret'}).get_json()
+        self.assertEqual([r['path'] for r in d['results']], ['wiki/job/a.md'])
+        self.assertEqual([r['path'] for r in f['results']], ['wiki/personal/secret.md', 'wiki/job/a.md'])
+
+    def test_dispozitivul_nu_vede_in_termen_ce_e_exclus(self):
+        date = {'claims': [{'path': 'clienti/secret.pdf', 'page': 3, 'key': 'p1', 'fields': {}, 'usable': True}],
+                'nodes': [{'path': 'clienti/secret.pdf', 'page': 2, 'title': 'T', 'trail': [], 'summary': 's'},
+                          {'path': 'manual.pdf', 'page': 2, 'title': 'T', 'trail': ['a'], 'summary': 's'}],
+                'pages': []}
+        import json
+        with mock.patch.object(vault, '_ruleaza_script', return_value=(0, json.dumps(date), '')):
+            d = self.get('/api/vault/term', query_string={'q': 'x', 'family': 'abb-acs880'}).get_json()
+            f = self.get('/api/vault/term', token=FULL, query_string={'q': 'x', 'family': 'abb-acs880'}).get_json()
+        self.assertEqual([r['pdf'] for r in d['results']], ['raw/manual.pdf'])
+        self.assertEqual(len(f['results']), 3)
+
+    def test_fisierul_exclus_da_403_cu_toate_felurile_de_acces(self):
+        # link (dispozitiv), cale directa cu Bearer de dispozitiv; legaturi spre raw/ exclus
+        for rel in ('raw/clienti/secret.pdf', 'raw/clienti/plan.docx', 'wiki/job/spre-raw.pdf'):
+            with self.subTest(rel=rel):
+                self.assertEqual(self.link(rel).status_code, 403)
+                self.assertEqual(self.get('/vault-file/' + rel).status_code, 403)
+                self.assertEqual(self.get('/vault-file/' + rel, token=FULL).status_code, 200)
+                self.assertEqual(self.link(rel, token=FULL).status_code, 200)
+
+    def test_semnatura_emisa_unui_dispozitiv_poarta_excluderile(self):
+        exp = int(time.time()) + 600
+        with self.app_module.app.app_context():
+            s_d = vault._semneaza('d', 'vault', '', exp, 'raw/clienti/secret.pdf')
+            s_f = vault._semneaza('f', 'vault', '', exp, 'raw/clienti/secret.pdf')
+        self.assertEqual(self.get('/vault-file/raw/clienti/secret.pdf', token=None,
+                                  query_string={'e': exp, 's': s_d}).status_code, 403)
+        self.assertEqual(self.get('/vault-file/raw/clienti/secret.pdf', token=None,
+                                  query_string={'e': exp, 's': s_f}).status_code, 200)
+
+    def test_lista_se_citeste_din_oglinda_la_fiecare_schimbare(self):
+        scrie(self.vault, 'references/vault-exclude.txt', 'wiki/job/\n')
+        cale = os.path.join(self.vault, 'references', 'vault-exclude.txt')
+        os.utime(cale, ns=(5, 5))
+        self.assertEqual(self.get('/api/vault/note', query_string={'path': 'wiki/job/a.md'}).status_code, 403)
+        self.assertEqual(self.get('/api/vault/note', query_string={'path': 'wiki/personal/secret.md'}).status_code, 200)
+
+
+class Arbore(CuOglinda):
+
+    def test_titluri_marimi_si_data(self):
+        note = {n['path']: n for n in self.get('/api/vault/tree').get_json()['notes']}
+        self.assertEqual(note['wiki/job/a.md']['title'], 'Titlu A')
+        self.assertEqual(note['wiki/job/front.md']['title'], 'Al doilea titlu', 'dupa frontmatter, fara # de la coada')
+        self.assertEqual(note['wiki/job/fara-titlu.md']['title'], 'fara-titlu')
+        self.assertEqual(note['wiki/job/a.md']['size'], len(NOTE['wiki/job/a.md']))
+        self.assertGreater(note['wiki/job/a.md']['mtime'], 0)
+        self.assertEqual(set(note['wiki/job/a.md']), {'path', 'title', 'size', 'mtime'})
+
+    def test_doar_md_urmarite_de_git(self):
+        scrie(self.vault, 'wiki/job/neurmarita.md', '# N\n')                       # pe disc, dar nu in git
+        cai = {n['path'] for n in self.get('/api/vault/tree', token=FULL).get_json()['notes']}
+        self.assertNotIn('wiki/job/neurmarita.md', cai)
+        self.assertNotIn('wiki/job/poza.png', cai)
+        self.assertNotIn('wiki/job/note.txt', cai)
+
+    def test_cache_pe_commit_si_reimprospatare(self):
+        r1 = self.get('/api/vault/tree', token=FULL).get_json()
+        with mock.patch.object(vault, '_titlu', wraps=vault._titlu) as titlu:
+            r2 = self.get('/api/vault/tree', token=FULL).get_json()
+            self.assertEqual(titlu.call_count, 0, 'acelasi commit: din cache')
+        self.assertEqual(r1, r2)
+        scrie(self.vault, 'wiki/job/noua.md', '# Noua\n')
+        git(self.vault, 'add', '--', 'wiki/job/noua.md')
+        git(self.vault, 'commit', '-q', '-m', 'noua')
+        with mock.patch.object(vault, '_titlu', wraps=vault._titlu) as titlu:
+            r3 = self.get('/api/vault/tree', token=FULL).get_json()
+            self.assertEqual(titlu.call_count, 1, 'doar fisierul nou isi citeste titlul')
+        self.assertNotEqual(r3['commit'], r1['commit'])
+        self.assertIn('wiki/job/noua.md', {n['path'] for n in r3['notes']})
+        self.assertGreaterEqual(self.refresh.call_count, 3, 'fiecare cerere cheama _maybe_refresh_vault')
+
+    def test_etag_si_304(self):
+        r = self.get('/api/vault/tree', token=FULL)
+        etag = r.headers['ETag']
+        r2 = self.get('/api/vault/tree', token=FULL, headers={'If-None-Match': etag})
+        self.assertEqual(r2.status_code, 304)
+        self.assertNotEqual(self.get('/api/vault/tree').headers['ETag'], etag, 'dispozitivul are alta lista, alt ETag')
+
+    def test_oglinda_fara_git_da_503(self):
+        d = self.dir_temp()
+        from utils import set_app_setting
+        set_app_setting('obsidian_vault_path', d)
+        r = self.get('/api/vault/tree', token=FULL)
+        self.assertEqual((r.status_code, r.get_json()['code']), (503, 'vault_fara_git'))
+
+    def test_fara_autentificare_401(self):
+        self.assertEqual(self.get('/api/vault/tree', token=None).status_code, 401)
+        self.assertEqual(self.get('/api/vault/tree', token='gresit').status_code, 401)
+
+
+class Nota(CuOglinda):
+
+    def test_nota_cu_mtime_si_refresh(self):
+        r = self.get('/api/vault/note', query_string={'path': 'wiki/job/a.md'})
+        self.assertEqual(r.status_code, 200)
+        corp = r.get_json()
+        self.assertEqual((corp['path'], corp['title'], corp['content']), ('wiki/job/a.md', 'a', NOTE['wiki/job/a.md']))
+        self.assertGreater(corp['mtime'], 0)
+        self.assertEqual(self.refresh.call_count, 1)
+
+    def test_cerere_gresita(self):
+        self.assertEqual(self.get('/api/vault/note').status_code, 400)
+        self.assertEqual(self.get('/api/vault/note', query_string={'path': 'wiki/job/note.txt'}).status_code, 404, 'nu e .md')
+
+    def test_vault_neconfigurat(self):
+        from utils import set_app_setting
+        set_app_setting('obsidian_vault_path', os.path.join(self.vault, 'nu-exista'))
+        for ruta in ('/api/vault/tree', '/api/vault/note?path=a.md', '/api/vault/search?q=x', '/api/vault/link?path=a.pdf'):
+            r = self.get(ruta, token=FULL)
+            self.assertEqual((r.status_code, r.get_json()['code']), (400, 'vault_neconfigurat'), ruta)
+
+
+class CautareSiTermen(CuOglinda):
+
+    IESIRE = (' [job] Defect la pamant › Earth fault\n    wiki/job/a.md:3\n    ## >>Earth fault<< F30001\n\n'
+              ' [notes] Nota\n    ../scapa.md:1\n    x\n')
+
+    def test_argumentele_subprocesului_si_forma_raspunsului(self):
+        with mock.patch.object(vault, '_ruleaza_script', return_value=(0, self.IESIRE, '')) as ruleaza:
+            r = self.get('/api/vault/search', query_string={'q': '--build', 'kind': 'job', 'n': '3'})
+        self.assertEqual(r.status_code, 200)
+        vault_arg, argv = ruleaza.call_args.args
+        self.assertEqual(vault_arg, self.vault)
+        self.assertEqual(argv, ['tools/vaultq.py', '-n', '9', '--kind', 'job', '--', '--build'])
+        self.assertEqual(r.get_json()['results'], [{'path': 'wiki/job/a.md', 'line': 3, 'title': 'Defect la pamant › Earth fault',
+                                                    'snippet': '## Earth fault F30001', 'zone': 'job'}],
+                         'o cale cu `..` din iesire se scoate')
+
+    def test_validarea_parametrilor(self):
+        with mock.patch.object(vault, '_ruleaza_script', return_value=(0, '', '')) as ruleaza:
+            for params in ({}, {'q': ''}, {'q': 'x' * 201}, {'q': 'a\x00b'}, {'q': 'x', 'kind': 'tools'}, {'q': 'x', 'n': 'abc'}):
+                with self.subTest(params=params):
+                    self.assertEqual(self.get('/api/vault/search', query_string=params).status_code, 400)
+            self.assertEqual(ruleaza.call_count, 0)
+            self.get('/api/vault/search', query_string={'q': 'x', 'n': '999'})
+            self.assertEqual(ruleaza.call_args.args[1][2], '75', 'n se plafoneaza la 25 (x3)')
+
+    def test_timeout_si_esec(self):
+        with mock.patch.object(vault, '_ruleaza_script', side_effect=vault.Refuz(504, 'timeout', 'depasit')):
+            r = self.get('/api/vault/search', query_string={'q': 'x'})
+            self.assertEqual((r.status_code, r.get_json()['code']), (504, 'timeout'))
+        with mock.patch.object(vault, '_ruleaza_script', return_value=(3, '', 'boom')):
+            self.assertEqual(self.get('/api/vault/search', query_string={'q': 'x'}).status_code, 502)
+
+    def test_subprocesul_real_are_mediul_curat_si_timeout(self):
+        os.environ['PIF_API_TOKEN'], os.environ['PIF_DEVICE_TOKEN'] = FULL, DEVICE
+        with mock.patch.object(vault.subprocess, 'run') as run:
+            run.return_value = mock.Mock(returncode=0, stdout='', stderr='')
+            vault._ruleaza_script(self.vault, ['tools/vaultq.py', 'x'])
+            kw = run.call_args.kwargs
+            self.assertEqual(run.call_args.args[0][1:], ['-s', 'tools/vaultq.py', 'x'])
+            self.assertEqual((kw['cwd'], kw['timeout']), (self.vault, vault.TIMEOUT_SCRIPT))
+            for secret in ('PIF_API_TOKEN', 'PIF_DEVICE_TOKEN', 'PIF_DASHBOARD_PIN', 'SECRET_KEY'):
+                self.assertNotIn(secret, kw['env'])
+            run.side_effect = subprocess.TimeoutExpired('x', 25)
+            with self.assertRaises(vault.Refuz) as ctx:
+                vault._ruleaza_script(self.vault, ['tools/vaultq.py', 'x'])
+            self.assertEqual(ctx.exception.status, 504)
+
+    def test_termen_cere_familie_si_o_valideaza(self):
+        for params, cod in (({'q': 'x'}, 'lipseste_family'), ({'q': 'x', 'family': 'Abb Acs'}, 'family_invalid'),
+                            ({'q': 'x', 'family': '-a'}, 'family_invalid'), ({'family': 'abb-acs880'}, 'lipseste_q')):
+            with self.subTest(params=params):
+                r = self.get('/api/vault/term', query_string=params)
+                self.assertEqual((r.status_code, r.get_json()['code']), (400, cod))
+
+    def test_termen_argumente_si_forma(self):
+        import json
+        date = {'claims': [{'path': 'abb/man.pdf', 'page': 7, 'doc': 'D', 'rev': 'C', 'key': '30.12', 'tier': 'verified',
+                            'usable': True, 'fw': '3.4', 'fields': {'name': 'Nume', 'description': 'Desc'}}],
+                'nodes': [{'path': 'abb/man.pdf', 'page': 5, 'page_end': 9, 'title': 'T', 'trail': ['A', 'B'], 'summary': 'S'}],
+                'pages': [{'path': 'abb\\man.pdf', 'page': 11, 'snippet': 'f', 'ocr': False},
+                          {'path': 'abb/nu-pdf.txt', 'page': 1, 'snippet': 'x'}, {'path': '../x.pdf', 'page': 1}]}
+        with mock.patch.object(vault, '_ruleaza_script', return_value=(0, json.dumps(date), '')) as ruleaza:
+            r = self.get('/api/vault/term', query_string={'q': '-v', 'family': 'abb-acs880', 'n': '4'})
+        self.assertEqual(ruleaza.call_args.args[1], ['tools/kb.py', 'find', '--family', 'abb-acs880', '--limit', '4',
+                                                      '--json', '-q', '--', '-v'])
+        rez = r.get_json()['results']
+        self.assertEqual([(x['kind'], x['pdf'], x['page']) for x in rez],
+                         [('claim', 'raw/abb/man.pdf', 7), ('node', 'raw/abb/man.pdf', 5), ('page', 'raw/abb/man.pdf', 11)])
+        self.assertEqual((rez[0]['verified'], rez[1]['verified'], rez[2]['verified']), (True, False, False))
+        self.assertEqual(rez[1]['trail'], 'A › B')
+        self.assertIn('30.12', rez[0]['snippet'])
+
+    def test_termen_familie_necunoscuta_si_json_stricat(self):
+        with mock.patch.object(vault, '_ruleaza_script', return_value=(2, '', 'nu exista')):
+            r = self.get('/api/vault/term', query_string={'q': 'x', 'family': 'nu-exista'})
+            self.assertEqual((r.status_code, r.get_json()['code']), (400, 'familie_necunoscuta'))
+        with mock.patch.object(vault, '_ruleaza_script', return_value=(0, 'nu e json', '')):
+            self.assertEqual(self.get('/api/vault/term', query_string={'q': 'x', 'family': 'abb-acs880'}).status_code, 502)
+        with mock.patch.object(vault, '_ruleaza_script', return_value=(1, '', '')):
+            r = self.get('/api/vault/term', query_string={'q': 'x', 'family': 'abb-acs880'})
+            self.assertEqual((r.status_code, r.get_json()['count']), (200, 0))
+
+
+class LinkSiFisier(CuOglinda):
+
+    def url(self, path, token=FULL, **extra):
+        r = self.link(path, token=token, **extra)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        return r.get_json()
+
+    def test_linkul_are_forma_ceruta_si_se_deschide_fara_alta_credentiala(self):
+        j = self.url('raw/manual.pdf')
+        self.assertRegex(j['url'], r'^/vault-file/raw/manual\.pdf\?e=\d+&s=[0-9a-f]{64}$')
+        self.assertEqual((j['url'], j['converted'], j['name'], j['ext']), (j['original_url'], False, 'manual.pdf', 'pdf'))
+        self.assertAlmostEqual(j['expires'], time.time() + 7200, delta=30)
+        r = self.get(j['url'], token=None)
+        self.assertEqual((r.status_code, r.data), (200, PDF))
+        self.assertEqual(r.headers['Content-Type'], 'application/pdf')
+        self.assertEqual(r.headers['Cache-Control'], 'private, max-age=3600')
+        self.assertEqual(r.headers['X-Content-Type-Options'], 'nosniff')
+        self.assertEqual(r.headers['Accept-Ranges'], 'bytes')
+        self.assertNotIn('Content-Encoding', r.headers)
+        self.assertNotIn('Set-Cookie', r.headers)
+        self.assertNotIn('Vary', r.headers)
+
+    def test_range_da_206_cu_lungimea_corecta(self):
+        j = self.url('raw/manual.pdf')
+        r = self.get(j['url'], token=None, headers={'Range': 'bytes=100-299'})
+        self.assertEqual(r.status_code, 206)
+        self.assertEqual(r.data, PDF[100:300])
+        self.assertEqual(r.headers['Content-Length'], '200')
+        self.assertEqual(r.headers['Content-Range'], 'bytes 100-299/%d' % len(PDF))
+        r = self.get(j['url'], token=None, headers={'Range': 'bytes=-50'})
+        self.assertEqual((r.status_code, r.data), (206, PDF[-50:]))
+        r = self.get(j['url'], token=None, headers={'Range': 'bytes=%d-' % (len(PDF) + 5)})
+        self.assertEqual(r.status_code, 416)
+
+    def test_range_pe_un_pdf_mare_temporar(self):
+        mare = b'%PDF-1.4\n' + os.urandom(3 * 1024 * 1024)
+        scrie(self.insync, 'mare.pdf', mare)
+        j = self.url('raw/mare.pdf')
+        r = self.get(j['url'], token=None, headers={'Range': 'bytes=1000000-1999999'})
+        self.assertEqual((r.status_code, len(r.data), r.headers['Content-Length']), (206, 1000000, '1000000'))
+        self.assertEqual(r.data, mare[1000000:2000000])
+
+    def test_fisier_din_oglinda_nu_doar_din_raw(self):
+        r = self.get(self.url('wiki/job/poza.png')['url'], token=None)
+        self.assertEqual((r.status_code, r.headers['Content-Type']), (200, 'image/png'))
+        self.assertEqual(r.headers['Content-Disposition'], "inline; filename*=UTF-8''poza.png")
+
+    def test_svg_cu_sandbox(self):
+        r = self.get(self.url('wiki/job/desen.svg')['url'], token=None)
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.headers['Content-Type'].startswith('image/svg+xml'))
+        self.assertEqual(r.headers['Content-Security-Policy'], 'sandbox')
+
+    def test_semnatura_expirata(self):
+        j = self.url('raw/manual.pdf')
+        real = time.time
+        with mock.patch.object(vault.time, 'time', lambda: real() + 7300):
+            r = self.get(j['url'], token=None)
+        self.assertEqual((r.status_code, r.get_json()['code']), (403, 'link_expirat'))
+        with mock.patch.object(vault.time, 'time', lambda: real() + 7000):
+            self.assertEqual(self.get(j['url'], token=None).status_code, 200)
+
+    def test_semnatura_alterata_sau_pentru_alta_cale_sursa_varianta(self):
+        j = self.url('raw/manual.pdf')
+        baza, _, interogare = j['url'].partition('?')
+        parametri = dict(p.split('=') for p in interogare.split('&'))
+        variante = {
+            's alterat': (baza, {**parametri, 's': parametri['s'][:-1] + ('0' if parametri['s'][-1] != '0' else '1')}),
+            's scurt': (baza, {**parametri, 's': parametri['s'][:10]}),
+            's lipsa': (baza, {'e': parametri['e']}),
+            'e schimbat': (baza, {**parametri, 'e': str(int(parametri['e']) + 3600)}),
+            'e nenumeric': (baza, {**parametri, 'e': 'x'}),
+            'alta cale': ('/vault-file/raw/sub/doc.pdf', parametri),
+            'alta sursa': (baza, {**parametri, 'src': 'asistent'}),
+            'alta varianta': (baza, {**parametri, 'f': 'pdf'}),
+        }
+        for nume, (cale, p) in variante.items():
+            with self.subTest(nume):
+                r = self.get(cale, token=None, query_string=p)
+                self.assertEqual(r.status_code, 403, r.get_data(as_text=True))
+                self.assertIn(r.get_json()['code'], ('semnatura_invalida', 'link_expirat'))
+
+    def test_semnatura_gresita_nu_cade_pe_sesiune(self):
+        self.assertEqual(self.login().status_code, 200)
+        self.assertEqual(self.get('/vault-file/raw/manual.pdf', token=None, query_string={'e': 1, 's': 'x'}).status_code, 403)
+        self.assertEqual(self.get('/vault-file/raw/manual.pdf', token=None).status_code, 200, 'sesiunea singura merge')
+
+    def test_cheia_semnaturii_nu_e_cheia_sesiunii(self):
+        import hmac, hashlib
+        with self.app_module.app.app_context():
+            cheie = vault._cheie_semnare()
+        self.assertNotEqual(cheie, self.app_module.app.secret_key)
+        mesaj = '\n'.join(('f', 'vault', '', '9999999999', 'raw/manual.pdf')).encode()
+        direct = hmac.new(self.app_module.app.secret_key if isinstance(self.app_module.app.secret_key, bytes)
+                          else self.app_module.app.secret_key.encode(), mesaj, hashlib.sha256).hexdigest()
+        r = self.get('/vault-file/raw/manual.pdf', token=None, query_string={'e': 9999999999, 's': direct})
+        self.assertEqual(r.status_code, 403, 'HMAC cu cheia bruta nu e semnatura unui link')
+
+    def test_autentificari(self):
+        cale = '/vault-file/raw/manual.pdf'
+        self.assertEqual(self.get(cale, token=None).status_code, 401)
+        self.assertEqual(self.get(cale, token='gresit').status_code, 401)
+        self.assertEqual(self.get(cale, token=DEVICE).status_code, 200)
+        self.assertEqual(self.get(cale, token=FULL).status_code, 200)
+        self.assertEqual(self.login().status_code, 200)
+        self.assertEqual(self.get(cale, token=None).status_code, 200)
+
+    def test_cai_refuzate(self):
+        # `..`, componente ascunse, extensii, iesire din oglinda/raw, legaturi: (status dispozitiv, status sesiune/masina)
+        tabel = (('raw/../../afara/scapa.pdf', 403, 403), ('raw/../oglinda/wiki/job/a.pdf', 403, 403),
+                 ('raw/.ascuns/x.pdf', 403, 403), ('wiki/job/.x.pdf', 403, 403), ('wiki/job/note.txt', 415, 415),
+                 ('raw/manual.exe', 415, 415), ('wiki/job/scapa.pdf', 403, 403), ('.git/config.pdf', 403, 403),
+                 ('tools/a.pdf', 403, 404), ('raw//manual.pdf', 200, 200), ('raw/nu-exista.pdf', 404, 404))
+        for rel, dispozitiv, masina in tabel:
+            for token, asteptat in ((DEVICE, dispozitiv), (FULL, masina)):
+                with self.subTest(rel=rel, token=token):
+                    self.assertEqual(self.get('/vault-file/' + rel, token=token).status_code, asteptat, rel)
+                    self.assertEqual(self.link(rel, token=token).status_code, asteptat, rel)
+        self.assertEqual(self.login().status_code, 200)
+        self.assertEqual(self.client.get('/vault-file/wiki/job/scapa.pdf').status_code, 403, 'si sesiunea: iese din oglinda')
+
+    def test_nu_trebuie_limita_de_cereri(self):
+        self.patch(self.app_module, 'RATE_LIMIT', 3)
+        j = self.url('raw/manual.pdf')
+        for _ in range(20):
+            self.assertEqual(self.get(j['url'], token=None, headers={'Range': 'bytes=0-9'}).status_code, 206)
+        coduri = [self.link('raw/manual.pdf').status_code for _ in range(5)]
+        self.assertEqual(coduri, [200, 200, 200, 429, 429], 'rutele /api/ raman sub limita')
+
+    def test_src_si_varianta_necunoscute(self):
+        self.assertEqual(self.get('/vault-file/raw/manual.pdf', query_string={'src': 'alta'}).status_code, 400)
+        self.assertEqual(self.get('/vault-file/raw/manual.pdf', query_string={'f': 'png'}).status_code, 400)
+        self.assertEqual(self.get('/vault-file/raw/manual.pdf', query_string={'f': 'pdf'}).status_code, 400, 'un PDF nu se converteste')
+        self.assertEqual(self.get('/api/vault/link', query_string={'path': 'raw/manual.pdf', 'src': 'x'}).status_code, 400)
+        self.assertEqual(self.get('/api/vault/link').status_code, 400)
+
+
+class DispozitivulDoarCiteste(CuOglinda):
+
+    RUTE = ('/api/vault/tree', '/api/vault/note', '/api/vault/search', '/api/vault/term', '/api/vault/link',
+            '/vault-file/raw/manual.pdf')
+
+    def test_regula_pe_metode_si_pe_prefix(self):
+        from utils import device_token_denied, _check_api_token
+        for ruta in self.RUTE:
+            for metoda in ('POST', 'PUT', 'PATCH', 'DELETE'):
+                self.assertTrue(device_token_denied(metoda, ruta), (metoda, ruta))
+            for metoda in ('GET', 'HEAD', 'OPTIONS'):
+                self.assertFalse(device_token_denied(metoda, ruta), (metoda, ruta))
+        self.assertFalse(device_token_denied('GET', '/pdfjs/web/viewer.html'))
+        with self.app_module.app.test_request_context('/vault-file/raw/manual.pdf', method='POST',
+                                                      headers={'Authorization': 'Bearer %s' % DEVICE}):
+            self.assertFalse(_check_api_token())
+        with self.app_module.app.test_request_context('/vault-file/raw/manual.pdf', method='POST',
+                                                      headers={'Authorization': 'Bearer %s' % FULL}):
+            self.assertTrue(_check_api_token())
+
+    def test_nicio_scriere_nu_trece_cu_dispozitivul(self):
+        for ruta in self.RUTE:
+            for metoda in ('post', 'put', 'patch', 'delete'):
+                with self.subTest(ruta=ruta, metoda=metoda):
+                    r = getattr(self.client, metoda)(ruta, json={'x': 1}, headers=self.bearer(DEVICE))
+                    self.assertIn(r.status_code, (401, 405))
+        self.assertTrue(os.path.isfile(os.path.join(self.insync, 'manual.pdf')))
+
+
+class Pdfjs(CuAplicatia):
+
+    def get(self, cale, **kw):
+        r = self.client.get(cale, **kw)
+        r.get_data()
+        r.close()
+        return r
+
+    def test_viewerul_se_serveste_public_cu_politica_lui(self):
+        r = self.get('/pdfjs/web/viewer.html')
+        self.assertEqual((r.status_code, r.headers['Content-Type'].split(';')[0]), (200, 'text/html'))
+        csp = r.headers['Content-Security-Policy']
+        self.assertIn("frame-ancestors 'self' capacitor://localhost https://localhost", csp)
+        self.assertIn("script-src 'self' 'wasm-unsafe-eval'", csp)
+        self.assertNotIn("'unsafe-inline'", csp)
+        self.assertEqual(r.headers['X-Frame-Options'], 'SAMEORIGIN')
+        self.assertNotIn('Set-Cookie', r.headers)
+        self.assertEqual(r.headers['Cache-Control'], 'public, max-age=86400')
+
+    def test_tipurile_modulelor_si_wasm(self):
+        for cale, tip in (('build/pdf.mjs', 'text/javascript'), ('build/pdf.worker.mjs', 'text/javascript'),
+                          ('web/viewer.mjs', 'text/javascript'), ('web/viewer.css', 'text/css'),
+                          ('web/wasm/qcms_bg.wasm', 'application/wasm'), ('web/locale/locale.json', 'application/json')):
+            r = self.get('/pdfjs/' + cale)
+            self.assertEqual((r.status_code, r.headers['Content-Type'].split(';')[0]), (200, tip), cale)
+            self.assertEqual(r.headers['X-Content-Type-Options'], 'nosniff')
+
+    def test_fisiere_pe_care_viewerul_le_cere_exista(self):
+        html = self.get('/pdfjs/web/viewer.html').get_data(as_text=True)
+        for ref in ('../build/pdf.mjs', 'viewer.css', 'viewer.mjs', 'locale/locale.json'):
+            self.assertIn(ref, html)
+            self.assertEqual(self.get('/pdfjs/web/' + ref).status_code, 200, ref)
+        for ref in ('web/cmaps/Adobe-Japan1-UCS2.bcmap', 'web/standard_fonts/FoxitFixed.pfb', 'web/wasm/openjpeg.wasm'):
+            self.assertEqual(self.get('/pdfjs/' + ref).status_code, 200, ref)
+
+    def test_iesirea_din_folder_si_fisiere_lipsa(self):
+        for cale in ('../../app.py', 'web/../../app.py', 'web/nu-exista.mjs', 'web', '%2e%2e/app.py'):
+            self.assertEqual(self.get('/pdfjs/' + cale).status_code, 404, cale)
+
+    def test_viewerul_citeste_file_pe_aceeasi_origine_si_page_search_phrase(self):
+        mjs = self.get('/pdfjs/web/viewer.mjs').get_data(as_text=True)
+        self.assertIn("file origin does not match viewer's", mjs)
+        self.assertIn('params.get("phrase") === "true"', mjs)
+        self.assertIn('params.has("search")', mjs)
+
+    def test_csp_torqa_are_frame_src_si_font_src(self):
+        r = self.get('/torqa/nu-exista.js')
+        csp = dict(d.strip().split(' ', 1) for d in r.headers['Content-Security-Policy'].split(';') if d.strip())
+        self.assertEqual(csp['frame-src'], "'self'")
+        self.assertEqual(csp['font-src'], "'self' data:")
+
+
+# =============================================================== Office si atasamente
+
+def soffice_fals(scrie_pdf=True, cod=0, pauza=0.0, urma=None):
+    """Inlocuitor pentru `vault._executa_soffice`: numara apelurile, masoara cate ruleaza deodata si scrie `in.pdf`."""
+    stare = {'apeluri': [], 'acum': 0, 'max': 0}
+    zavor = threading.Lock()
+
+    def fals(cmd, cwd, env, timeout):
+        with zavor:
+            stare['acum'] += 1
+            stare['max'] = max(stare['max'], stare['acum'])
+            stare['apeluri'].append({'cmd': cmd, 'cwd': cwd, 'env': env, 'timeout': timeout})
+        try:
+            if pauza:
+                time.sleep(pauza)
+            if urma:
+                raise urma
+            if scrie_pdf:
+                with open(os.path.join(cmd[cmd.index('--outdir') + 1], 'in.pdf'), 'wb') as fh:
+                    fh.write(b'%PDF-1.7\nconvertit ' + cmd[-1].encode())
+            return cod, 'avertisment'
+        finally:
+            with zavor:
+                stare['acum'] -= 1
+    return fals, stare
+
+
+class Office(CuOglinda):
+
+    def setUp(self):
+        super().setUp()
+        self.cache = os.path.join(self.dir_temp(), 'vault-cache')
+        self.patch(vault, 'DIR_CACHE', self.cache)
+        self.patch(vault, '_gaseste_soffice', lambda: '/usr/bin/soffice-fals')
+        self.patch(vault, '_ambalaj_disponibil', lambda: (None, None))         # fara systemd-run si fara timeout: comanda goala
+        self.patch(vault, '_runtime_dir', lambda: None)
+
+    def conversie(self, fals):
+        self.patch(vault, '_executa_soffice', fals)
+
+    def url_pdf(self, path='raw/clienti/plan.docx', token=FULL):
+        r = self.link(path, token=token)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        return r.get_json()
+
+    def test_linkul_unui_document_office_da_pdf_si_original(self):
+        j = self.url_pdf('wiki/job/raport.docx')
+        self.assertTrue(j['converted'] and j['conversion_available'])
+        self.assertIn('&f=pdf', j['url'])
+        self.assertNotIn('f=pdf', j['original_url'])
+        self.assertEqual((j['ext'], j['name']), ('docx', 'raport.docx'))
+
+    def test_originalul_office_e_atasament_si_pdf_ul_e_inline(self):
+        fals, _ = soffice_fals()
+        self.conversie(fals)
+        j = self.url_pdf('wiki/job/raport.docx')
+        r = self.get(j['original_url'], token=None)
+        self.assertEqual((r.status_code, r.data), (200, DOCX))
+        self.assertEqual(r.headers['Content-Disposition'], "attachment; filename*=UTF-8''raport.docx")
+        self.assertEqual(r.headers['Content-Type'],
+                         'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+        r = self.get(j['url'], token=None)
+        self.assertEqual((r.status_code, r.headers['Content-Type']), (200, 'application/pdf'))
+        self.assertEqual(r.headers['Content-Disposition'], "inline; filename*=UTF-8''raport.pdf")
+        self.assertTrue(r.data.startswith(b'%PDF-'))
+
+    def test_comanda_soffice_profil_separat_cache_in_afara_oglinzii(self):
+        fals, stare = soffice_fals()
+        self.conversie(fals)
+        self.assertEqual(self.get(self.url_pdf()['url'], token=None).status_code, 200)
+        ap = stare['apeluri'][0]
+        cmd = ap['cmd']
+        self.assertEqual(cmd[0], '/usr/bin/soffice-fals')
+        self.assertTrue(cmd[1].startswith('-env:UserInstallation=file://'))
+        self.assertIn(os.path.join(self.cache, 'lo-profil').replace(os.sep, '/'), cmd[1])
+        for opt in ('--headless', '--norestore', '--convert-to'):
+            self.assertIn(opt, cmd)
+        self.assertEqual(cmd[cmd.index('--convert-to') + 1], 'pdf')
+        self.assertTrue(cmd[-1].endswith('in.docx'), 'nume fix, nu numele din vault')
+        self.assertEqual(ap['timeout'], vault.TIMEOUT_CONVERSIE + vault.MARJA_TIMEOUT)
+        self.assertEqual(ap['env']['HOME'], os.path.join(self.cache, 'lo-acasa'))
+        for secret in ('PIF_API_TOKEN', 'PIF_DEVICE_TOKEN', 'PIF_DASHBOARD_PIN'):
+            self.assertNotIn(secret, ap['env'])
+        self.assertFalse(os.path.realpath(self.cache).startswith(os.path.realpath(self.vault) + os.sep))
+        self.assertEqual([n for n in os.listdir(self.cache) if n.endswith('.pdf')][0][-8:], 'docx.pdf')
+        self.assertEqual([n for n in os.listdir(self.cache) if n.startswith('.conv-')], [], 'directorul de lucru se sterge')
+
+    def test_cache_pe_sha256(self):
+        fals, stare = soffice_fals()
+        self.conversie(fals)
+        a = self.url_pdf('raw/clienti/plan.docx')
+        scrie(self.insync, 'copie/alt-nume.docx', DOCX)                       # acelasi continut, alta cale
+        b = self.url_pdf('raw/copie/alt-nume.docx')
+        for j in (a, a, b):
+            self.assertEqual(self.get(j['url'], token=None).status_code, 200)
+        self.assertEqual(len(stare['apeluri']), 1)
+        scrie(self.insync, 'copie/alt-nume.docx', DOCX + b'schimbat')           # continut nou: reconvertit
+        self.assertEqual(self.get(self.url_pdf('raw/copie/alt-nume.docx')['url'], token=None).status_code, 200)
+        self.assertEqual(len(stare['apeluri']), 2)
+
+    def test_o_singura_conversie_odata(self):
+        fals, stare = soffice_fals(pauza=0.15)
+        self.conversie(fals)
+        urls = []
+        for i in range(4):
+            scrie(self.insync, 'multi/d%d.docx' % i, DOCX + bytes([i]))
+            urls.append(self.url_pdf('raw/multi/d%d.docx' % i)['url'])
+        coduri = []
+
+        def cere(url):
+            client = self.app_module.app.test_client()
+            r = client.get(url)
+            r.get_data()
+            r.close()
+            coduri.append(r.status_code)
+        fire = [threading.Thread(target=cere, args=(u,)) for u in urls]
+        [f.start() for f in fire]
+        [f.join(30) for f in fire]
+        self.assertEqual(sorted(coduri), [200] * 4)
+        self.assertEqual((len(stare['apeluri']), stare['max']), (4, 1))
+
+    def test_aceeasi_conversie_cerita_de_doua_ori_odata_ruleaza_o_data(self):
+        fals, stare = soffice_fals(pauza=0.2)
+        self.conversie(fals)
+        url = self.url_pdf()['url']
+        coduri = []
+
+        def cere():
+            r = self.app_module.app.test_client().get(url)
+            r.get_data()
+            r.close()
+            coduri.append(r.status_code)
+        fire = [threading.Thread(target=cere) for _ in range(3)]
+        [f.start() for f in fire]
+        [f.join(30) for f in fire]
+        self.assertEqual((sorted(coduri), len(stare['apeluri'])), ([200, 200, 200], 1))
+
+    def test_fara_soffice_501_si_originalul_merge(self):
+        self.patch(vault, '_gaseste_soffice', lambda: None)
+        j = self.url_pdf()
+        self.assertEqual((j['converted'], j['conversion_available']), (True, False))
+        r = self.get(j['url'], token=None)
+        self.assertEqual((r.status_code, r.get_json()['code']), (501, 'conversie_indisponibila'))
+        self.assertIn('nu e instalata', r.get_json()['error'])
+        r = self.get(j['original_url'], token=None)
+        self.assertEqual((r.status_code, r.data), (200, DOCX))
+        self.assertFalse(os.path.exists(self.cache), 'nimic nu s-a scris')
+
+    def test_conversie_esuata_timeout_si_pdf_gol(self):
+        for kw, status, cod in (({'cod': 1}, 502, 'conversie_esuata'), ({'scrie_pdf': False}, 502, 'conversie_esuata'),
+                                ({'urma': subprocess.TimeoutExpired('soffice', 60)}, 504, 'conversie_timeout'),
+                                ({'urma': OSError('nu porneste')}, 502, 'conversie_esuata')):
+            with self.subTest(kw=kw):
+                fals, _ = soffice_fals(**kw)
+                self.conversie(fals)
+                r = self.get(self.url_pdf()['url'], token=None)
+                self.assertEqual((r.status_code, r.get_json()['code']), (status, cod))
+                self.assertEqual([n for n in os.listdir(self.cache) if n.endswith('.pdf')], [], 'niciun PDF pe jumatate in cache')
+                self.assertEqual([n for n in os.listdir(self.cache) if n.startswith('.conv-')], [])
+        # dupa un esec, blocarea e libera: urmatoarea conversie reuseste
+        fals, stare = soffice_fals()
+        self.conversie(fals)
+        self.assertEqual(self.get(self.url_pdf()['url'], token=None).status_code, 200)
+
+    def test_sursa_prea_mare_si_varianta_pe_non_office(self):
+        fals, stare = soffice_fals()
+        self.conversie(fals)
+        self.patch(vault, 'MAX_SURSA_CONVERSIE', 10)
+        r = self.get(self.url_pdf()['url'], token=None)
+        self.assertEqual((r.status_code, r.get_json()['code']), (413, 'prea_mare'))
+        self.assertEqual(stare['apeluri'], [])
+
+    def test_dispozitivul_nu_converteste_ce_nu_poate_citi(self):
+        fals, stare = soffice_fals()
+        self.conversie(fals)
+        self.assertEqual(self.link('raw/clienti/plan.docx', token=DEVICE).status_code, 403)
+        self.assertEqual(self.get('/vault-file/raw/clienti/plan.docx', token=DEVICE, query_string={'f': 'pdf'}).status_code, 403)
+        self.assertEqual(stare['apeluri'], [])
+        j = self.url_pdf('wiki/job/raport.docx', token=DEVICE)
+        self.assertEqual(self.get(j['url'], token=None).status_code, 200)
+
+    def test_constructorul_comenzii(self):
+        uri = 'file:///c/lo-profil'
+        gol = vault._comanda_soffice('/u/soffice', uri, '/o', '/o/in.docx')
+        self.assertEqual(gol, ['/u/soffice', '-env:UserInstallation=file:///c/lo-profil', '--headless', '--norestore', '--nolockcheck',
+                               '--nologo', '--nodefault', '--convert-to', 'pdf', '--outdir', '/o', '/o/in.docx'])
+        cu_timeout = vault._comanda_soffice('/u/soffice', uri, '/o', '/o/in.docx', timeout_bin='/u/timeout')
+        self.assertEqual(cu_timeout[:3], ['/u/timeout', '60', '/u/soffice'])
+        complet = vault._comanda_soffice('/u/soffice', uri, '/o', '/o/in.docx', '/u/systemd-run', '/u/timeout')
+        self.assertEqual(complet[:11], ['/u/systemd-run', '--user', '--scope', '--quiet', '-p', 'MemoryMax=600M', '-p',
+                                        'MemorySwapMax=0', '/u/timeout', '60', '/u/soffice'])
+        self.assertEqual(complet[11:], gol[1:])
+
+    def test_runtime_dir_ajunge_in_mediul_procesului_si_nu_scurge_secrete(self):
+        self.patch(vault, '_runtime_dir', lambda: '/run/user/1000')
+        self.patch(vault, '_ambalaj_disponibil', lambda: ('/usr/bin/systemd-run', '/usr/bin/timeout'))
+        fals, stare = soffice_fals()
+        self.conversie(fals)
+        self.assertEqual(self.get(self.url_pdf()['url'], token=None).status_code, 200)
+        ap = stare['apeluri'][0]
+        self.assertEqual(ap['env']['XDG_RUNTIME_DIR'], '/run/user/1000')
+        self.assertEqual(ap['cmd'][:3], ['/usr/bin/systemd-run', '--user', '--scope'])
+        self.assertIn('MemoryMax=600M', ap['cmd'])
+
+    def test_fara_bus_systemd_reia_direct_si_timeout_124_e_504(self):
+        self.patch(vault, '_ambalaj_disponibil', lambda: ('/usr/bin/systemd-run', '/usr/bin/timeout'))
+        apeluri = []
+
+        def fals(cmd, cwd, env, timeout):
+            apeluri.append(cmd)
+            if cmd[0].endswith('systemd-run'):
+                return 1, 'Failed to connect to bus: No medium found'
+            with open(os.path.join(cmd[cmd.index('--outdir') + 1], 'in.pdf'), 'wb') as fh:
+                fh.write(b'%PDF-1.7 direct')
+            return 0, ''
+        self.conversie(fals)
+        self.assertEqual(self.get(self.url_pdf()['url'], token=None).status_code, 200)
+        self.assertEqual([c[0] for c in apeluri], ['/usr/bin/systemd-run', '/usr/bin/timeout'])
+        self.conversie(lambda cmd, cwd, env, timeout: (124, ''))
+        scrie(self.insync, 'clienti/lent.docx', DOCX + b'lent')
+        r = self.get(self.url_pdf('raw/clienti/lent.docx')['url'], token=None)
+        self.assertEqual((r.status_code, r.get_json()['code']), (504, 'conversie_timeout'))
+
+    @unittest.skipUnless(os.name == 'posix', 'script shell')
+    def test_cu_un_executabil_real_si_timeout_care_omoara_procesul(self):
+        director = self.dir_temp()
+        pid_fisier = os.path.join(director, 'pid')
+        self.script = os.path.join(director, 'soffice')
+        with open(self.script, 'w') as fh:
+            fh.write('#!/bin/sh\n'
+                     'while [ "$1" != "--outdir" ]; do shift; done\n'
+                     'out="$2"; in="$3"\n'
+                     'if [ -f "$out/../../dormi" ]; then echo $$ > "%s"; sleep 30; fi\n'
+                     'printf "%%%%PDF-1.4 real" > "$out/in.pdf"\n' % pid_fisier)
+        os.chmod(self.script, os.stat(self.script).st_mode | stat.S_IEXEC)
+        self.patch(vault, '_gaseste_soffice', lambda: self.script)
+        self.patch(vault, 'MARJA_TIMEOUT', 0)
+        self.assertEqual(self.get(self.url_pdf()['url'], token=None).data, b'%PDF-1.4 real')
+        # al doilea: scriptul doarme; timeout-ul de 1 s il omoara
+        self.patch(vault, 'TIMEOUT_CONVERSIE', 1)
+        with open(os.path.join(os.path.dirname(self.cache), 'dormi'), 'w'):
+            pass
+        scrie(self.insync, 'clienti/altul.docx', DOCX + b'x')
+        t0 = time.time()
+        r = self.get(self.url_pdf('raw/clienti/altul.docx')['url'], token=None)
+        self.assertEqual((r.status_code, r.get_json()['code']), (504, 'conversie_timeout'))
+        self.assertLess(time.time() - t0, 10)
+        with open(pid_fisier) as fh:
+            pid = int(fh.read())
+        time.sleep(0.3)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+
+class Atasamente(CuOglinda):
+
+    def setUp(self):
+        super().setUp()
+        self.dir_as = os.path.join(self.dir_temp(), 'asistent')
+        self.patch(asistent, 'DIR_ASISTENT', self.dir_as)
+        self.cache = os.path.join(self.dir_temp(), 'vault-cache')
+        self.patch(vault, 'DIR_CACHE', self.cache)
+
+    def urca(self, octeti, nume, tip):
+        r = self.client.post('/api/asistent/atasamente', headers=self.bearer(FULL), content_type='multipart/form-data',
+                             data={'fisier': (io.BytesIO(octeti), nume, tip)})
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        return r.get_json()['id']
+
+    def link_as(self, id_, token=DEVICE):
+        return self.get('/api/vault/link', token=token, query_string={'src': 'asistent', 'id': id_})
+
+    def test_pdf_din_fir_prin_link_semnat(self):
+        id_ = self.urca(PDF, 'Manual client.pdf', 'application/pdf')
+        r = self.link_as(id_)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        j = r.get_json()
+        self.assertEqual((j['src'], j['name'], j['converted']), ('asistent', 'Manual client.pdf', False))
+        self.assertIn('src=asistent', j['url'])
+        self.assertRegex(j['url'], r'^/vault-file/a_[0-9a-f]{12}\?')
+        r = self.get(j['url'], token=None, headers={'Range': 'bytes=0-99'})
+        self.assertEqual((r.status_code, r.data), (206, PDF[:100]))
+
+    def test_accesul_ca_la_atasamentele_de_azi(self):
+        id_ = self.urca(PDF, 'm.pdf', 'application/pdf')
+        cale = '/vault-file/%s' % id_
+        self.assertEqual(self.get(cale, token=None, query_string={'src': 'asistent'}).status_code, 401)
+        for token in (DEVICE, FULL):
+            self.assertEqual(self.get(cale, token=token, query_string={'src': 'asistent'}).status_code, 200)
+        self.assertEqual(self.link_as(id_, token=None).status_code, 401)
+        # fara `src` e calea unui fisier din vault, nu un atasament
+        self.assertEqual(self.get(cale, token=FULL).status_code, 415)
+
+    def test_id_necunoscut_sau_cu_forma_gresita(self):
+        for id_ in ('a_000000000000', 'a_zz', '../x', 'a_0123456789abc', ''):
+            with self.subTest(id_=id_):
+                r = self.link_as(id_, token=FULL)
+                self.assertIn(r.status_code, (400, 404))
+        r = self.get('/vault-file/a_000000000000', token=FULL, query_string={'src': 'asistent'})
+        self.assertEqual((r.status_code, r.get_json()['code']), (404, 'nu_exista'))
+        self.assertEqual(self.get('/vault-file/..%2Fa_000000000000', token=FULL, query_string={'src': 'asistent'}).status_code, 404)
+
+    def test_docx_din_fir_se_converteste_si_originalul_e_atasament(self):
+        id_ = self.urca(DOCX, 'Raport.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+        fals, stare = soffice_fals()
+        self.patch(vault, '_executa_soffice', fals)
+        self.patch(vault, '_gaseste_soffice', lambda: '/usr/bin/soffice-fals')
+        j = self.link_as(id_).get_json()
+        self.assertTrue(j['converted'])
+        r = self.get(j['url'], token=None)
+        self.assertEqual((r.status_code, r.headers['Content-Type']), (200, 'application/pdf'))
+        r = self.get(j['original_url'], token=None)
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.headers['Content-Disposition'].startswith('attachment'))
+        self.assertEqual(len(stare['apeluri']), 1)
+
+    def test_o_poza_din_fir_si_un_text_nu_se_converteste(self):
+        id_ = self.urca(b'# Titlu\ntext\n', 'nota.md', 'text/markdown')
+        j = self.link_as(id_).get_json()
+        self.assertFalse(j['converted'])
+        r = self.get(j['url'], token=None)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.get(j['url'] + '&f=pdf', token=None).status_code, 403, 'varianta schimbata invalideaza semnatura')
+        self.assertEqual(self.get('/vault-file/%s' % id_, token=FULL, query_string={'src': 'asistent', 'f': 'pdf'}).status_code, 400)
+
+    def test_atasamentul_nu_se_da_cu_o_semnatura_de_vault(self):
+        id_ = self.urca(PDF, 'm.pdf', 'application/pdf')
+        exp = int(time.time()) + 600
+        with self.app_module.app.app_context():
+            s = vault._semneaza('f', 'vault', '', exp, id_)
+        self.assertEqual(self.get('/vault-file/' + id_, token=None, query_string={'e': exp, 's': s, 'src': 'asistent'}).status_code, 403)
+
+
+if __name__ == '__main__':
+    unittest.main()

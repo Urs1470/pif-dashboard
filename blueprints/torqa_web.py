@@ -94,7 +94,10 @@ VARSTA_RESTURI = 3600
 #   - img-src data: blob: — NU apar in parcurs, dar le cere codul: imaginile lipite in
 #     note devin `blob:` (core/clipboard-image/clipboard-image.service.ts), iar kit-ul de UI
 #     al pluginurilor foloseste un `url(data:image/svg+xml...)`. Nu scot nimic din pagina.
-#   - Restul (connect, font, media, worker, frame, manifest) cade pe `default-src 'self'`:
+#   - frame-src 'self' (2026-12-05): cititorul de vault pune viewerul pdf.js (`/pdfjs/`, aceeasi origine) intr-un iframe;
+#     `default-src 'self'` ar da acelasi rezultat, dar iframe-ul e o nevoie declarata, nu o consecinta.
+#   - font-src 'self' data: (2026-12-05): fonturile KaTeX ale cititorului de note vin cu bundle-ul, o parte ca `data:`.
+#   - Restul (connect, media, worker, manifest) cade pe `default-src 'self'`:
 #     API-ul e pe acelasi domeniu, fonturile si sunetele vin din build. Integrarile externe
 #     ale Super Productivity (Jira, CalDAV, Dropbox, SuperSync...) raman blocate, si e bine
 #     asa. Un worker `blob:` (fflate, la instalarea unui plugin din zip) ramane blocat.
@@ -105,6 +108,8 @@ CSP_TORQA = (
     "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; "
+    "frame-src 'self'; "                      # cititorul de vault: viewerul pdf.js (`/pdfjs/`) intr-un iframe pe aceeasi origine
+    "font-src 'self' data:; "                 # fonturile KaTeX din bundle (cititorul de note), inclusiv cele inline `data:`
     "object-src 'none'; "
     "form-action 'self'; "
     "frame-ancestors 'none'; "
@@ -191,8 +196,15 @@ def cerere_statica(cale):
     return arata_ca_fisier(rest) and not e_harta(rest)
 
 
+# Cititorul de vault (`blueprints/vault.py`), aceeasi problema cu cookie-urile: `/pdfjs/...` e cod static public (sesiune
+# goala, nimic scris); `/vault-file/...` (PDF-uri cu cereri Range) citeste sesiunea (una din cele trei autentificari ale lui),
+# dar nu o rescrie, ca raspunsul sa nu poarte `Set-Cookie` si `Vary: Cookie`.
+PREFIX_PDFJS = '/pdfjs/'
+PREFIX_FISIER_VAULT = '/vault-file/'
+
+
 class SesiuneFaraStatice(SecureCookieSessionInterface):
-    """Sesiunea obisnuita, mai putin pe fisierele statice Torqa.
+    """Sesiunea obisnuita, mai putin pe fisierele statice Torqa si pe cele ale cititorului de vault.
 
     De ce. Sesiunea lui Flask e permanenta si se reinnoieste la fiecare raspuns, iar
     `csrf.py` scrie `csrf_token` pe fiecare raspuns autentificat. Rezultatul pe un fisier
@@ -201,16 +213,18 @@ class SesiuneFaraStatice(SecureCookieSessionInterface):
     din cache, oricat de lung ar fi `max-age`. Aici cererea de fisier primeste o sesiune goala
     si nu scrie nimic inapoi. Nu pierde nimic: fisierele se dau oricum fara login.
 
-    Se aplica DOAR caii `/torqa/<fisier cu extensie>`; orice alta cerere merge ca inainte.
+    Se aplica DOAR caii `/torqa/<fisier cu extensie>`, `/pdfjs/...` (sesiune goala) si `/vault-file/...` (sesiunea se citeste,
+    nu se rescrie); orice alta cerere merge ca inainte.
     """
 
     def open_session(self, app, request):
-        if cerere_statica(request.path):
+        if cerere_statica(request.path) or request.path.startswith(PREFIX_PDFJS):
             return self.session_class()
         return super().open_session(app, request)
 
     def save_session(self, app, session, response):
-        if has_request_context() and cerere_statica(request.path):
+        if has_request_context() and (cerere_statica(request.path)
+                                      or request.path.startswith((PREFIX_PDFJS, PREFIX_FISIER_VAULT))):
             return None
         return super().save_session(app, session, response)
 

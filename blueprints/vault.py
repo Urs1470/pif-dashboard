@@ -1,0 +1,876 @@
+# Cititorul de vault din Torqa: arborele notelor, o nota, cautarea, termenii din manuale si fisierele binare
+# (PDF-uri din `raw/`, imagini, documente Office, atasamentele din firul asistentului).
+#
+# Sursa e oglinda git a vault-ului Knowledge de pe server (`~/Projects/Knowledge`, `obsidian_vault_path`; vezi
+# `blueprints/obsidian.py`). `raw/` din oglinda e o LEGATURA spre folderul Insync (18 GB de manuale): realpath-ul unui fisier
+# de acolo iese din radacina oglinzii, deci o cale e buna daca realpath-ul ei sta in radacina SAU in `realpath(oglinda/raw)`.
+#
+# Rute (toate GET; scope-ul fiecareia in `docs/decizii/2026-12-05-cititor-vault.md` si in SCHEMA_REFERENCE.md):
+#   /api/vault/tree               fisierele .md urmarite de git, {path, title, size, mtime}; cache pe commit-ul HEAD
+#   /api/vault/note?path=         o nota (ca /api/obsidian/note, plus `mtime`)
+#   /api/vault/search?q&kind&n    `tools/vaultq.py` din oglinda, parsat
+#   /api/vault/term?q&family&n    `tools/kb.py find --json` din oglinda: claims, noduri de cuprins, pagini din manuale
+#   /api/vault/link?path=         URL semnat (2 ore) pentru un fisier din oglinda; `?src=asistent&id=a_...` pentru un atasament
+#   /vault-file/<cale>            fisierul, cu Range (206); in afara lui /api/, deci fara limita de cereri (pdf.js face multe)
+#   /pdfjs/<cale>                 viewerul pdf.js vendorizat (`vendor/pdfjs/`), cod static, public
+#
+# Acces: login_required (sesiune sau Bearer) pe /api/vault/*. Sesiunea si tokenul de masina vad tot; tokenul de dispozitiv
+# nu vede ce e pe lista de excluderi (`_exclus`, obsidian.py), la TOATE rutele, pe calea reala si inainte de `isfile`.
+# Dispozitivul doar citeste (`utils.DEVICE_TOKEN_READ_ONLY_PREFIX`). `/vault-file/` accepta, in ordinea asta: o semnatura valida
+# (emisa de /api/vault/link, poarta scope-ul celui care a cerut-o), sesiunea, un Bearer valid. O semnatura prezenta dar gresita
+# sau expirata da 403 fara sa incerce restul.
+#
+# Documentele Office (doc, docx, odt, rtf, xls, xlsx, xlsm, ods, csv, ppt, pptx, odp) se deschid in viewer ca PDF, convertit
+# cu LibreOffice headless la prima cerere (`?f=pdf` in URL-ul semnat), cache pe sha256 in `uploads/vault-cache/`. Originalul
+# ramane descarcabil (`Content-Disposition: attachment`). Fara `soffice` pe server: 501, iar originalul merge.
+# Erori: {'error': text, 'code': cod stabil}, ca restul API-ului (+ `code`); un rand de log pe cerere esuata.
+
+import hashlib
+import hmac
+import json
+import logging
+import os
+import posixpath
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+from pathlib import Path
+
+from flask import Blueprint, current_app, jsonify, request, send_file, session
+from werkzeug.security import safe_join
+
+from blueprints.asistent import (
+    EXTENSII_ATASAMENT, _RE_ATASAMENT, _gaseste_atasament, _info_dupa_cale,
+)
+from blueprints.obsidian import (
+    _filtru_exclus, _git_env, _maybe_refresh_vault, _nota_raspuns, _obsidian_vault, _este_dispozitiv,
+    _rel_oglinda,
+)
+from blueprints.torqa_web import TIPURI, TIP_IMPLICIT
+from cors import ORIGINI
+from utils import UPLOAD_FOLDER, login_required, scope_token_cerere
+
+logger = logging.getLogger('pif_dashboard')
+
+vault_bp = Blueprint('vault', __name__)
+
+# --------------------------------------------------------------------------- constante
+
+TIMEOUT_SCRIPT = 25                  # secunde pe un script (vault-mcp: 25; ElevenLabs asteapta 30)
+MAX_Q = 200
+KINDURI = ('job', 'personal', 'notes', 'references', 'inbox')           # `--kind` din tools/vaultq.py (ZONE)
+RE_FAMILIE = re.compile(r'^[a-z0-9][a-z0-9-]{1,60}$')                   # ca in vault-mcp (`_FAM`)
+VALABILITATE_LINK_S = 2 * 3600
+MAX_CALE = 1024
+
+EXT_DIRECTE = {'pdf': 'application/pdf', 'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg',
+               'gif': 'image/gif', 'webp': 'image/webp', 'svg': 'image/svg+xml'}
+EXT_OFFICE = {
+    'doc': 'application/msword',
+    'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'odt': 'application/vnd.oasis.opendocument.text',
+    'rtf': 'application/rtf',
+    'xls': 'application/vnd.ms-excel',
+    'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'xlsm': 'application/vnd.ms-excel.sheet.macroEnabled.12',
+    'ods': 'application/vnd.oasis.opendocument.spreadsheet',
+    'csv': 'text/csv',
+    'ppt': 'application/vnd.ms-powerpoint',
+    'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'odp': 'application/vnd.oasis.opendocument.presentation',
+}
+EXT_PERMISE = {**EXT_DIRECTE, **EXT_OFFICE}      # lista permisa DOAR pentru rutele de fisier ale cititorului
+SURSE = ('vault', 'asistent')
+
+DIR_PDFJS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'vendor', 'pdfjs')
+DIR_CACHE = os.path.join(UPLOAD_FOLDER, 'vault-cache')       # conversiile Office; in afara oglinzii si a git-ului
+
+# Politica viewerului pdf.js: cea din `viewer.html` (meta), cu `connect-src` stans la aceeasi origine si cu `frame-ancestors`:
+# Torqa web (aceeasi origine) il pune in iframe, iar aplicatia Android ruleaza pe `https://localhost` / `capacitor://localhost`
+# (aceleasi origini ca in `cors.py`). E cod static fara date, deci a-l putea incadra o pagina de pe acele origini nu da nimic.
+CSP_PDFJS = (
+    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; "
+    "img-src 'self' blob: data:; media-src blob:; font-src 'self' data:; connect-src 'self' blob: data:; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'self' " + ' '.join(sorted(ORIGINI))
+)
+CACHE_PDFJS = 'public, max-age=86400'
+CACHE_FISIER = 'private, max-age=3600'
+
+
+class Refuz(Exception):
+    def __init__(self, status, code, mesaj):
+        super().__init__(mesaj)
+        self.status, self.code, self.mesaj = status, code, mesaj
+
+
+def _eroare(status, code, mesaj, **antete):
+    """Forma de eroare a depozitului (`{'error': text}`) plus `code`, stabil; un rand de log cu ruta si statusul."""
+    logger.warning('vault: %s %s -> %d %s', request.method, request.path, status, code)
+    raspuns = jsonify({'error': mesaj, 'code': code})
+    raspuns.status_code = status
+    for k, v in antete.items():
+        raspuns.headers[k.replace('_', '-')] = str(v)
+    return raspuns
+
+
+def _refuz(e):
+    return _eroare(e.status, e.code, e.mesaj)
+
+
+def _vault_sau_eroare():
+    vault = _obsidian_vault()
+    if not vault:
+        raise Refuz(400, 'vault_neconfigurat', 'Vault Obsidian neconfigurat')
+    return vault
+
+
+# --------------------------------------------------------------------------- subprocese (vaultq, kb)
+
+_semafor_script = threading.BoundedSemaphore(3)
+
+
+def _env_minim():
+    """Mediul scripturilor vault-ului: fara tokenuri, PIN sau cheia sesiunii (nu au ce cauta acolo)."""
+    cheie = ('PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT', 'USERPROFILE')
+    env = {k: os.environ[k] for k in cheie if k in os.environ}
+    env.update(PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
+    return env
+
+
+def _ruleaza_script(vault, argv):
+    """Rularea unui script din oglinda (cwd = oglinda, ca in vault-mcp). `-s`, nu `-I`: memq.py importa autopull.py de langa el.
+    Intoarce (cod, stdout, stderr). Cel mult 3 odata pe worker; a patra asteapta 5 s si primeste 503."""
+    if not _semafor_script.acquire(timeout=5):
+        raise Refuz(503, 'ocupat', 'Cautarea e ocupata, reincearca')
+    try:
+        p = subprocess.run([sys.executable, '-s', *argv], cwd=vault, capture_output=True, text=True, encoding='utf-8',
+                           errors='replace', timeout=TIMEOUT_SCRIPT, env=_env_minim())
+        return p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired:
+        raise Refuz(504, 'timeout', 'Cautarea a depasit %d s' % TIMEOUT_SCRIPT) from None
+    except OSError:
+        logger.exception('vault: scriptul nu a pornit')
+        raise Refuz(502, 'cautare_esuata', 'Cautarea nu a putut porni') from None
+    finally:
+        _semafor_script.release()
+
+
+def _intreg(valoare, implicit, minim, maxim, nume):
+    if valoare is None or valoare == '':
+        return implicit
+    try:
+        n = int(valoare)
+    except (TypeError, ValueError):
+        raise Refuz(400, 'parametru_invalid', '%s trebuie sa fie un numar intreg' % nume) from None
+    return max(minim, min(n, maxim))
+
+
+def _interogare():
+    q = (request.args.get('q') or '').strip()
+    if not q:
+        raise Refuz(400, 'lipseste_q', 'q lipseste')
+    if len(q) > MAX_Q or any(ord(c) < 32 for c in q):
+        raise Refuz(400, 'q_invalid', 'q: cel mult %d de caractere, fara caractere de control' % MAX_Q)
+    return q
+
+
+def _cale_din_rezultat(cale):
+    """Calea unui rezultat, normalizata (`/`, fara `./`), sau None daca arata ca o iesire din vault (nu se arata)."""
+    cale = str(cale or '').replace('\\', '/')
+    parti = [p for p in cale.split('/') if p and p != '.']
+    if not parti or cale.startswith('/') or re.match(r'^[A-Za-z]:', cale) or '..' in parti:
+        return None
+    return '/'.join(parti)
+
+
+_HDR = re.compile(r'^\s*\[(?P<zona>[\w-]+)[^\]]*\]\s+(?P<titlu>.+?)\s*$')      # din vault-mcp (parse_hits)
+_LOC = re.compile(r'^\s+(?P<cale>[^\s:][^\s]*?):(?P<linie>\d+)\s*$')
+
+
+def _parseaza_vaultq(out):
+    """Rezultatele din vaultq: ` [zona] Titlu`, `    cale:linie`, `    fragment` (cu `>>potrivire<<`)."""
+    hituri, cur = [], None
+    for linie in out.splitlines():
+        h = _HDR.match(linie)
+        if h and not linie.startswith('    '):
+            cur = {'zone': h['zona'], 'title': h['titlu']}
+            hituri.append(cur)
+            continue
+        if cur is None:
+            continue
+        loc = _LOC.match(linie)
+        if loc and 'path' not in cur:
+            cur['path'], cur['line'] = loc['cale'], int(loc['linie'])
+        elif linie.strip() and 'path' in cur and 'snippet' not in cur:
+            cur['snippet'] = linie.strip().replace('>>', '').replace('<<', '')
+    return [h for h in hituri if 'path' in h]
+
+
+@vault_bp.route('/api/vault/search', methods=['GET'])
+@login_required
+def vault_search():
+    try:
+        vault = _vault_sau_eroare()
+        q = _interogare()
+        kind = request.args.get('kind') or None
+        if kind is not None and kind not in KINDURI:
+            raise Refuz(400, 'kind_invalid', 'kind: una dintre %s' % ', '.join(KINDURI))
+        n = _intreg(request.args.get('n'), 8, 1, 25, 'n')
+        # `--` inaintea interogarii: un q care incepe cu `-` (`--build`) nu e luat drept optiune.
+        argv = ['tools/vaultq.py', '-n', str(min(n * 3, 75))] + (['--kind', kind] if kind else []) + ['--', q]
+        cod, out, err = _ruleaza_script(vault, argv)
+    except Refuz as e:
+        return _refuz(e)
+    if cod not in (0, 1):
+        logger.warning('vault: vaultq a iesit cu %s: %s', cod, err.strip()[-200:])
+        return _eroare(502, 'cautare_esuata', 'vaultq a esuat')
+    exclus = _filtru_exclus(vault) if _este_dispozitiv() else None
+    rezultate = []
+    for h in _parseaza_vaultq(out):
+        cale = _cale_din_rezultat(h['path'])
+        if cale is None or (exclus and exclus(cale)):
+            continue
+        rezultate.append({'path': cale, 'line': h['line'], 'title': h['title'], 'snippet': h.get('snippet', ''),
+                          'zone': h['zone']})
+        if len(rezultate) >= n:
+            break
+    return jsonify({'query': q, 'count': len(rezultate), 'results': rezultate})
+
+
+def _scurt(text, k):
+    text = ' '.join(str(text or '').split())
+    return text if len(text) <= k else text[:k - 1] + '…'
+
+
+@vault_bp.route('/api/vault/term', methods=['GET'])
+@login_required
+def vault_term():
+    """Termen in manuale: `kb.py find`. `kb.py find` cere `--family` (sau `--pdf`): fara familie nu are unde sa caute (cod 2)."""
+    try:
+        vault = _vault_sau_eroare()
+        q = _interogare()
+        familie = (request.args.get('family') or '').strip().lower()
+        if not familie:
+            raise Refuz(400, 'lipseste_family', 'family lipseste (kb.py find cauta doar intr-o familie de echipament)')
+        if not RE_FAMILIE.match(familie):
+            raise Refuz(400, 'family_invalid', 'family: litere mici, cifre si cratime')
+        n = _intreg(request.args.get('n'), 5, 1, 20, 'n')
+        argv = ['tools/kb.py', 'find', '--family', familie, '--limit', str(n), '--json', '-q', '--', q]
+        cod, out, err = _ruleaza_script(vault, argv)
+    except Refuz as e:
+        return _refuz(e)
+    if cod == 2:
+        return _eroare(400, 'familie_necunoscuta', 'familie necunoscuta: %s' % familie)
+    if cod not in (0, 1):
+        logger.warning('vault: kb.py a iesit cu %s: %s', cod, err.strip()[-200:])
+        return _eroare(502, 'cautare_esuata', 'kb.py a esuat')
+    try:
+        date = json.loads(out) if out.strip() else {}
+        if not isinstance(date, dict):
+            raise ValueError
+    except ValueError:
+        return _eroare(502, 'raspuns_invalid', 'kb.py n-a dat JSON')
+    exclus = _filtru_exclus(vault) if _este_dispozitiv() else None
+
+    def pdf(x):
+        """`raw/<path>`; None daca nu e PDF, iese din raw/ sau e exclus."""
+        cale = _cale_din_rezultat(x.get('path'))
+        if cale is None or not cale.lower().endswith('.pdf'):
+            return None
+        cale = cale if cale.startswith('raw/') else 'raw/' + cale
+        return None if exclus and exclus(cale) else cale
+
+    rezultate = []
+    for c in date.get('claims') or []:
+        cale = pdf(c)
+        if cale is None:
+            continue
+        f = c.get('fields') or {}
+        rezultate.append({
+            'kind': 'claim', 'pdf': cale, 'page': c.get('page'), 'doc': c.get('doc'), 'rev': c.get('rev'),
+            'key': c.get('key'), 'snippet': _scurt('%s %s %s' % (c.get('key') or '', f.get('name') or '', f.get('description') or ''), 260),
+            'tier': c.get('tier'), 'verified': bool(c.get('usable')), 'fw': c.get('fw')})
+    for x in date.get('nodes') or []:
+        cale = pdf(x)
+        if cale is None:
+            continue
+        rezultate.append({
+            'kind': 'node', 'pdf': cale, 'page': x.get('page'), 'page_end': x.get('page_end'), 'doc': x.get('doc'),
+            'rev': x.get('rev'), 'title': x.get('title'), 'trail': ' › '.join(x.get('trail') or []),
+            'snippet': _scurt(x.get('summary'), 260), 'verified': False, 'fw': x.get('fw')})
+    for x in date.get('pages') or []:
+        cale = pdf(x)
+        if cale is None:
+            continue
+        rezultate.append({
+            'kind': 'page', 'pdf': cale, 'page': x.get('page'), 'doc': x.get('doc'), 'rev': x.get('rev'),
+            'snippet': _scurt(x.get('snippet'), 300), 'ocr': bool(x.get('ocr')), 'verified': False, 'fw': x.get('fw')})
+    return jsonify({'query': q, 'family': familie, 'count': len(rezultate), 'results': rezultate})
+
+
+# --------------------------------------------------------------------------- arbore si nota
+
+_tree_lock = threading.Lock()
+_tree_cache = {'vault': None, 'commit': None, 'notes': None}
+_RE_TITLU = re.compile(r'^#{1,6}\s+(.+?)\s*#*\s*$')
+
+
+def _git_octeti(vault, args):
+    try:
+        r = subprocess.run(['git'] + args, cwd=vault, capture_output=True, timeout=30, env=_git_env())
+    except (OSError, subprocess.TimeoutExpired):
+        raise Refuz(503, 'vault_fara_git', 'git nu raspunde in oglinda vault-ului') from None
+    if r.returncode != 0:
+        raise Refuz(503, 'vault_fara_git', 'Oglinda vault-ului nu e un depozit git')
+    return r.stdout
+
+
+def _titlu(cale, implicit):
+    """Primul heading din primii 4 KB (dupa frontmatter), altfel `implicit` (numele fisierului)."""
+    try:
+        with open(cale, 'rb') as fh:
+            text = fh.read(4096).decode('utf-8', errors='ignore')
+    except OSError:
+        return implicit
+    linii = text.splitlines()
+    i = 0
+    if linii and linii[0].strip() == '---':
+        for j in range(1, len(linii)):
+            if linii[j].strip() == '---':
+                i = j + 1
+                break
+    for linie in linii[i:]:
+        m = _RE_TITLU.match(linie)
+        if m:
+            return m.group(1)
+    return implicit
+
+
+def _arbore(vault):
+    """(commit HEAD, [ {path, title, size, mtime} ]) pentru toate .md urmarite de git, fara legaturi simbolice. Cache pe commit;
+    titlurile se pastreaza si peste commit-uri cat fisierul are aceeasi data si marime."""
+    commit = _git_octeti(vault, ['rev-parse', 'HEAD']).decode('ascii', 'replace').strip()
+    with _tree_lock:
+        c = _tree_cache
+        if c['vault'] == vault and c['commit'] == commit and c['notes'] is not None:
+            return commit, c['notes']
+        brut = _git_octeti(vault, ['-c', 'core.quotepath=off', 'ls-files', '-z'])
+        vechi = {n['path']: n for n in (c['notes'] or [])} if c['vault'] == vault else {}
+        note = []
+        for bucata in brut.split(b'\0'):
+            if not bucata:
+                continue
+            try:
+                rel = bucata.decode('utf-8')
+            except UnicodeDecodeError:
+                continue
+            if not rel.lower().endswith('.md'):
+                continue
+            cale = os.path.join(vault, *rel.split('/'))
+            try:
+                st = os.lstat(cale)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            titlu = None
+            v = vechi.get(rel)
+            if v and v['mtime'] == st.st_mtime and v['size'] == st.st_size:
+                titlu = v['title']
+            if titlu is None:
+                titlu = _titlu(cale, os.path.basename(rel)[:-3])
+            note.append({'path': rel, 'title': titlu, 'size': st.st_size, 'mtime': st.st_mtime})
+        note.sort(key=lambda n: n['path'].lower())
+        c.update({'vault': vault, 'commit': commit, 'notes': note})
+        return commit, note
+
+
+@vault_bp.route('/api/vault/tree', methods=['GET'])
+@login_required
+def vault_tree():
+    try:
+        vault = _vault_sau_eroare()
+        _maybe_refresh_vault(vault)
+        commit, note = _arbore(vault)
+    except Refuz as e:
+        return _refuz(e)
+    dispozitiv = _este_dispozitiv()
+    if dispozitiv:
+        exclus = _filtru_exclus(vault)
+        note = [n for n in note if not exclus(n['path'])]
+    raspuns = jsonify({'commit': commit, 'count': len(note), 'notes': note})
+    # ETag = commit + cine cere + lista de excluderi de acum: 304 daca nu s-a schimbat nimic.
+    amprenta = hashlib.sha256(('%s|%s|' % (commit, dispozitiv) + '\0'.join(n['path'] for n in note)).encode('utf-8')).hexdigest()[:24]
+    raspuns.set_etag(amprenta)
+    raspuns.headers['Cache-Control'] = 'private, no-cache'
+    return raspuns.make_conditional(request)
+
+
+@vault_bp.route('/api/vault/note', methods=['GET'])
+@login_required
+def vault_note():
+    try:
+        vault = _vault_sau_eroare()
+        rel = request.args.get('path') or ''
+        if not rel or len(rel) > MAX_CALE:
+            raise Refuz(400, 'lipseste_path', 'path lipseste sau e prea lung')
+    except Refuz as e:
+        return _refuz(e)
+    _maybe_refresh_vault(vault)
+    return _nota_raspuns(vault, rel)
+
+
+# --------------------------------------------------------------------------- caile fisierelor
+
+def _normalizeaza(rel):
+    """Calea ceruta, normalizata (`/`, fara componente goale), sau Refuz: `..`, componente ascunse, cai absolute, caractere de control."""
+    if not isinstance(rel, str) or not rel or len(rel) > MAX_CALE or any(ord(c) < 32 for c in rel):
+        raise Refuz(400, 'cale_invalida', 'cale invalida')
+    rel = rel.replace('\\', '/')
+    if rel.startswith('/') or re.match(r'^[A-Za-z]:', rel):
+        raise Refuz(400, 'cale_invalida', 'calea trebuie sa fie relativa la vault')
+    parti = [p for p in rel.split('/') if p]
+    if not parti:
+        raise Refuz(400, 'cale_invalida', 'cale invalida')
+    if any(p.startswith('.') for p in parti):
+        raise Refuz(403, 'cale_refuzata', 'cale refuzata')
+    return '/'.join(parti)
+
+
+def _extensie(nume):
+    return posixpath.splitext(nume)[1].lower().lstrip('.')
+
+
+class Fisier:
+    """Un fisier de servit: calea reala, numele, extensia, tipul si, pentru un atasament, tipul lui exact."""
+
+    def __init__(self, cale, nume, ext, tip, sursa, tip_exact=None):
+        self.cale, self.nume, self.ext, self.tip, self.sursa, self.tip_exact = cale, nume, ext, tip, sursa, tip_exact
+
+
+def _rezolva_vault(vault, rel, dispozitiv):
+    """Fisierul din oglinda (inclusiv de sub `raw/`) cerut ca `rel`. Ordinea: forma caii (400/403), extensia (415), realpath in
+    oglinda sau in `realpath(oglinda/raw)` (403), componente ascunse in calea reala (403), lista de excluderi pentru dispozitiv
+    (403) si abia apoi existenta (404): 403 si 404 nu arata ce fisiere exista."""
+    rn = _normalizeaza(rel)
+    ext = _extensie(rn)
+    if ext not in EXT_PERMISE:
+        raise Refuz(415, 'extensie_nepermisa', 'extensie nepermisa')
+    real = os.path.realpath(os.path.join(os.path.realpath(vault), *rn.split('/')))
+    rel_real = _rel_oglinda(vault, real)
+    if rel_real is None or any(p.startswith('.') for p in rel_real.split('/')):
+        raise Refuz(403, 'cale_refuzata', 'cale refuzata')
+    if dispozitiv:
+        exclus = _filtru_exclus(vault)
+        if exclus(rn) or exclus(rel_real):
+            raise Refuz(403, 'exclus', 'fisierul nu se da tokenului de dispozitiv')
+    if not os.path.isfile(real):
+        raise Refuz(404, 'nu_exista', 'fisier necunoscut')
+    return Fisier(real, posixpath.basename(rn), ext, EXT_PERMISE[ext], 'vault'), rn
+
+
+def _rezolva_atasament(id_):
+    """Atasamentul `a_<12 hex>` din firul asistentului. Acces ca la `GET /api/asistent/atasamente/<id>`: sesiune sau orice Bearer
+    valid, deci si dispozitivul; nu se largeste nimic. Id-ul se potriveste STRICT inainte sa ajunga pe disc."""
+    if not isinstance(id_, str) or not _RE_ATASAMENT.fullmatch(id_):
+        raise Refuz(404, 'nu_exista', 'atasament necunoscut')
+    gasit = _gaseste_atasament(id_)
+    info = _info_dupa_cale(id_, gasit[0], gasit[1], False) if gasit is not None else None
+    if info is None:
+        raise Refuz(404, 'nu_exista', 'atasament necunoscut')
+    cale, tip = gasit
+    ext = EXTENSII_ATASAMENT[tip]
+    return Fisier(cale, info['nume'], ext, tip.split(';')[0], 'asistent', tip_exact=tip), id_
+
+
+# --------------------------------------------------------------------------- semnatura
+
+def _cheie_semnare():
+    """Cheie derivata din `app.secret_key` cu eticheta proprie: semnatura unui link nu se poate folosi ca semnatura de sesiune si invers."""
+    k = current_app.secret_key
+    k = k.encode('utf-8') if isinstance(k, str) else bytes(k)
+    return hmac.new(k, b'pif-dashboard/vault-file/v1', hashlib.sha256).digest()
+
+
+def _semneaza(scop, sursa, varianta, exp, cheie_fisier):
+    mesaj = '\n'.join((scop, sursa, varianta, str(exp), cheie_fisier)).encode('utf-8')
+    return hmac.new(_cheie_semnare(), mesaj, hashlib.sha256).hexdigest()
+
+
+def _verifica_semnatura(sursa, varianta, cheie_fisier, e, s):
+    """'full' sau 'device' (scope-ul celui care a cerut linkul) daca semnatura e valida si neexpirata; altfel Refuz 403.
+    Sursa, varianta (`pdf`/original), calea si expirarea sunt in semnatura: schimbarea oricareia o invalideaza."""
+    try:
+        exp = int(e)
+        s = str(s)
+    except (TypeError, ValueError):
+        raise Refuz(403, 'semnatura_invalida', 'semnatura invalida') from None
+    gasit = None
+    for scop in ('f', 'd'):
+        if hmac.compare_digest(_semneaza(scop, sursa, varianta, exp, cheie_fisier).encode(), s.encode('utf-8', 'replace')):
+            gasit = scop
+    if gasit is None:
+        raise Refuz(403, 'semnatura_invalida', 'semnatura invalida')
+    acum = int(time.time())
+    if exp < acum:
+        raise Refuz(403, 'link_expirat', 'linkul a expirat')
+    if exp - acum > VALABILITATE_LINK_S + 60:
+        raise Refuz(403, 'semnatura_invalida', 'semnatura invalida')
+    return 'full' if gasit == 'f' else 'device'
+
+
+def _url_semnat(sursa, varianta, cheie_fisier, scop):
+    exp = int(time.time()) + VALABILITATE_LINK_S
+    parametri = [('e', exp), ('s', _semneaza(scop, sursa, varianta, exp, cheie_fisier))]
+    if sursa != 'vault':
+        parametri.append(('src', sursa))
+    if varianta:
+        parametri.append(('f', varianta))
+    return '/vault-file/%s?%s' % (urllib.parse.quote(cheie_fisier, safe='/'), urllib.parse.urlencode(parametri)), exp
+
+
+def _scop_cerere():
+    """'f' (sesiune sau token de masina) sau 'd' (token de dispozitiv), pentru semnatura emisa de `/api/vault/link`."""
+    return 'd' if _este_dispozitiv() else 'f'
+
+
+# --------------------------------------------------------------------------- conversia Office -> PDF
+
+TIMEOUT_CONVERSIE = 60
+ASTEPTARE_CONVERSIE = 45                 # cat asteapta o cerere conversia altei cereri (un singur soffice odata)
+MAX_SURSA_CONVERSIE = 50 * 1024 * 1024
+MAX_CACHE = 500 * 1024 * 1024
+_lock_conversie = threading.Lock()
+_sha_memo = {}
+_RE_SHA = re.compile(r'[0-9a-f]{64}')
+
+try:
+    import fcntl
+except ImportError:                      # Windows (masina de dezvoltare): doar blocarea pe fir
+    fcntl = None
+
+
+def _gaseste_soffice():
+    return shutil.which('soffice') or shutil.which('libreoffice')
+
+
+def _sha256(cale):
+    st = os.stat(cale)
+    cheie = (cale, st.st_mtime_ns, st.st_size)
+    if cheie in _sha_memo:
+        return _sha_memo[cheie]
+    h = hashlib.sha256()
+    with open(cale, 'rb') as fh:
+        for bucata in iter(lambda: fh.read(1024 * 1024), b''):
+            h.update(bucata)
+    if len(_sha_memo) > 256:
+        _sha_memo.clear()
+    _sha_memo[cheie] = h.hexdigest()
+    return _sha_memo[cheie]
+
+
+MARJA_TIMEOUT = 5                          # secunde: `timeout` din comanda opreste primul, cel din Python e plasa
+MEMORIE_MAX = '600M'                       # masurat pe server: un document mic atinge ~220 MB; cu 100M OOM-ul taia abia dupa ~90 s
+
+
+def _runtime_dir():
+    """`XDG_RUNTIME_DIR` al utilizatorului serviciului: gunicorn nu-l are, iar fara el `systemd-run --user` cade cu
+    „Failed to connect to bus". None unde nu exista (Windows, un utilizator fara sesiune systemd)."""
+    if not hasattr(os, 'getuid'):
+        return None
+    cale = os.environ.get('XDG_RUNTIME_DIR') or '/run/user/%d' % os.getuid()
+    return cale if os.path.isdir(cale) else None
+
+
+def _ambalaj_disponibil():
+    """(systemd-run, timeout) de pe masina; fiecare None daca lipseste. `systemd-run` numai cu un runtime dir care exista."""
+    sd = shutil.which('systemd-run') if _runtime_dir() else None
+    return sd, shutil.which('timeout')
+
+
+def _comanda_soffice(soffice, profil_uri, outdir, intrare, systemd_run=None, timeout_bin=None):
+    """Comanda de conversie. Cu `systemd-run`: `systemd-run --user --scope --quiet -p MemoryMax=600M -p MemorySwapMax=0
+    timeout 60 soffice ...` (un document care o ia razna nu mananca memoria serverului); fara el: `timeout 60 soffice ...`,
+    iar fara `timeout`, soffice singur (timeout-ul Python il omoara oricum)."""
+    cmd = [soffice, '-env:UserInstallation=' + profil_uri, '--headless', '--norestore', '--nolockcheck', '--nologo',
+           '--nodefault', '--convert-to', 'pdf', '--outdir', outdir, intrare]
+    if timeout_bin:
+        cmd = [timeout_bin, str(TIMEOUT_CONVERSIE)] + cmd
+    if systemd_run:
+        cmd = [systemd_run, '--user', '--scope', '--quiet', '-p', 'MemoryMax=' + MEMORIE_MAX, '-p', 'MemorySwapMax=0'] + cmd
+    return cmd
+
+
+def _executa_soffice(cmd, cwd, env, timeout):
+    """Ruleaza soffice si intoarce (cod, stderr). La timeout omoara tot grupul de procese (`soffice` e un script care porneste
+    `soffice.bin`); TimeoutExpired se ridica. Locul in care testele inlocuiesc subprocesul."""
+    posix = os.name == 'posix'
+    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=posix)
+    try:
+        _o, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            if posix:
+                os.killpg(p.pid, 9)
+            else:
+                p.kill()
+        except OSError:
+            pass
+        p.communicate()
+        raise
+    return p.returncode, (err or b'').decode('utf-8', 'replace')
+
+
+class _BlocareConversie:
+    """Un singur soffice odata, intre fire (lock) si intre workeri (flock pe `.conv.lock`): profilul LibreOffice nu e
+    folosibil de doua procese deodata."""
+
+    def __init__(self):
+        self._fd = None
+        self._tinut = False
+
+    def __enter__(self):
+        limita = time.monotonic() + ASTEPTARE_CONVERSIE
+        ocupat = Refuz(503, 'conversie_ocupata', 'Se converteste alt document, reincearca in cateva secunde')
+        if not _lock_conversie.acquire(timeout=ASTEPTARE_CONVERSIE):
+            raise ocupat
+        self._tinut = True
+        try:
+            if fcntl is not None:
+                os.makedirs(DIR_CACHE, exist_ok=True)
+                self._fd = os.open(os.path.join(DIR_CACHE, '.conv.lock'), os.O_CREAT | os.O_RDWR, 0o600)
+                while True:
+                    try:
+                        fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except OSError:
+                        if time.monotonic() > limita:
+                            raise ocupat from None
+                        time.sleep(0.2)
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
+        return self
+
+    def __exit__(self, *_):
+        if self._fd is not None:
+            os.close(self._fd)                  # inchiderea elibereaza si flock-ul
+            self._fd = None
+        if self._tinut:
+            self._tinut = False
+            _lock_conversie.release()
+
+
+def _taie_cache():
+    """Tine cache-ul sub MAX_CACHE: sterge cele mai vechi PDF-uri convertite (cele reconvertibile)."""
+    try:
+        fisiere = [(os.stat(p.path), p.path) for p in os.scandir(DIR_CACHE) if p.is_file() and p.name.endswith('.pdf')]
+    except OSError:
+        return
+    total = sum(st.st_size for st, _p in fisiere)
+    for st, cale in sorted(fisiere, key=lambda x: x[0].st_mtime):
+        if total <= MAX_CACHE:
+            break
+        try:
+            os.remove(cale)
+            total -= st.st_size
+        except OSError:
+            pass
+
+
+def _ruleaza_conversie(soffice, profil_uri, lucru, intrare, env, systemd_run, timeout_bin):
+    """(cod, stderr) al conversiei; Refuz 504 la timeout, 502 daca nu porneste. Daca `systemd-run` insusi nu poate porni scope-ul
+    (fara bus), reia o data direct, fara el."""
+    for sd in ((systemd_run, None) if systemd_run else (None,)):
+        cmd = _comanda_soffice(soffice, profil_uri, lucru, intrare, sd, timeout_bin)
+        try:
+            cod, err = _executa_soffice(cmd, lucru, env, TIMEOUT_CONVERSIE + MARJA_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise Refuz(504, 'conversie_timeout', 'conversia a depasit %d s' % TIMEOUT_CONVERSIE) from None
+        except OSError:
+            logger.exception('vault: soffice nu a pornit')
+            raise Refuz(502, 'conversie_esuata', 'conversia nu a putut porni') from None
+        if cod == 124:                                       # `timeout` a oprit-o
+            raise Refuz(504, 'conversie_timeout', 'conversia a depasit %d s' % TIMEOUT_CONVERSIE)
+        if sd and cod != 0 and ('Failed to connect' in err or 'Failed to start' in err):
+            logger.warning('vault: systemd-run nu a pornit scope-ul (%s); conversia ruleaza direct', err.strip()[-120:])
+            continue
+        return cod, err
+    return cod, err
+
+
+def _pdf_convertit(fisier):
+    """Calea PDF-ului convertit din `fisier` (cache pe sha256). Refuz: 501 fara soffice, 413 sursa prea mare, 504 timeout,
+    502 conversie esuata, 503 ocupat."""
+    soffice = _gaseste_soffice()
+    if not soffice:
+        raise Refuz(501, 'conversie_indisponibila', 'conversia Office nu e instalata pe server (originalul se poate descarca)')
+    try:
+        if os.path.getsize(fisier.cale) > MAX_SURSA_CONVERSIE:
+            raise Refuz(413, 'prea_mare', 'documentul e prea mare pentru conversie (maxim %d MB)' % (MAX_SURSA_CONVERSIE // 1024 // 1024))
+        sha = _sha256(fisier.cale)
+    except OSError:
+        raise Refuz(404, 'nu_exista', 'fisier necunoscut') from None
+    destinatie = os.path.join(DIR_CACHE, '%s-%s.pdf' % (sha, fisier.ext))
+    if os.path.isfile(destinatie):
+        return destinatie
+    with _BlocareConversie():
+        if os.path.isfile(destinatie):                      # a facut-o cererea dinaintea noastra
+            return destinatie
+        os.makedirs(DIR_CACHE, exist_ok=True)
+        lucru = tempfile.mkdtemp(prefix='.conv-', dir=DIR_CACHE)
+        try:
+            intrare = os.path.join(lucru, 'in.' + fisier.ext)           # nume fix: fara caractere ciudate din numele original
+            shutil.copyfile(fisier.cale, intrare)
+            profil = os.path.join(DIR_CACHE, 'lo-profil')
+            casa = os.path.join(DIR_CACHE, 'lo-acasa')
+            os.makedirs(profil, exist_ok=True)
+            os.makedirs(casa, exist_ok=True)
+            profil_uri = Path(profil).resolve().as_uri()
+            env = _env_minim()
+            env['HOME'] = casa
+            runtime = _runtime_dir()
+            if runtime:
+                env['XDG_RUNTIME_DIR'] = runtime
+            sd, timeout_bin = _ambalaj_disponibil()
+            cod, err = _ruleaza_conversie(soffice, profil_uri, lucru, intrare, env, sd, timeout_bin)
+            iesire = os.path.join(lucru, 'in.pdf')
+            ok = False
+            if cod == 0 and os.path.isfile(iesire) and os.path.getsize(iesire) > 0:
+                with open(iesire, 'rb') as fh:
+                    ok = fh.read(5) == b'%PDF-'
+            if not ok:
+                logger.warning('vault: conversia a esuat (cod %s): %s', cod, err.strip()[-200:])
+                raise Refuz(502, 'conversie_esuata', 'conversia documentului a esuat')
+            os.replace(iesire, destinatie)                   # atomic: cache-ul nu are niciodata un PDF pe jumatate
+        finally:
+            shutil.rmtree(lucru, ignore_errors=True)
+    _taie_cache()
+    return destinatie
+
+
+# --------------------------------------------------------------------------- link si fisier
+
+def _este_office(ext):
+    return ext in EXT_OFFICE
+
+
+@vault_bp.route('/api/vault/link', methods=['GET'])
+@login_required
+def vault_link():
+    """URL semnat, valabil 2 ore, pentru un fisier. `?path=` (oglinda, inclusiv `raw/`) sau `?src=asistent&id=a_...`.
+    Raspuns: {url, original_url, expires, name, ext, src, converted, conversion_available}. `url` e ce deschide viewerul: pentru un
+    document Office e PDF-ul convertit (la prima cerere, cu LibreOffice), pentru restul chiar fisierul; `original_url` e fisierul
+    nemodificat (pentru „Open with...”)."""
+    sursa = request.args.get('src') or 'vault'
+    try:
+        if sursa not in SURSE:
+            raise Refuz(400, 'src_invalid', 'src: vault sau asistent')
+        if sursa == 'vault':
+            vault = _vault_sau_eroare()
+            rel = request.args.get('path') or ''
+            if not rel:
+                raise Refuz(400, 'lipseste_path', 'path lipseste')
+            fisier, cheie = _rezolva_vault(vault, rel, _este_dispozitiv())
+        else:
+            fisier, cheie = _rezolva_atasament(request.args.get('id') or '')
+    except Refuz as e:
+        return _refuz(e)
+    scop = _scop_cerere()
+    url_original, exp = _url_semnat(sursa, '', cheie, scop)
+    office = _este_office(fisier.ext)
+    url = _url_semnat(sursa, 'pdf', cheie, scop)[0] if office else url_original
+    return jsonify({'url': url, 'original_url': url_original, 'expires': exp, 'name': fisier.nume, 'ext': fisier.ext,
+                    'src': sursa, 'converted': office, 'conversion_available': bool(office and _gaseste_soffice())})
+
+
+def _autentifica(sursa, varianta, cheie_fisier):
+    """Scope-ul cererii de fisier: 'full' sau 'device'. Semnatura (daca e prezenta), apoi sesiunea, apoi Bearer."""
+    if 'e' in request.args or 's' in request.args:
+        return _verifica_semnatura(sursa, varianta, cheie_fisier, request.args.get('e'), request.args.get('s'))
+    if 'authenticated' in session:
+        return 'full'
+    scop = scope_token_cerere()
+    if scop is None:
+        raise Refuz(401, 'neautorizat', 'Unauthorized')
+    return scop
+
+
+def _trimite(fisier, cale, tip, nume, ca_atasament, tip_antet=None):
+    r = send_file(cale, mimetype=tip, conditional=True, etag=True, max_age=None)
+    if tip_antet:
+        r.headers['Content-Type'] = tip_antet
+    r.headers['Cache-Control'] = CACHE_FISIER
+    r.headers['X-Content-Type-Options'] = 'nosniff'
+    r.headers['Content-Disposition'] = "%s; filename*=UTF-8''%s" % ('attachment' if ca_atasament else 'inline',
+                                                                   urllib.parse.quote(nume, safe=''))
+    if fisier.ext == 'svg':
+        r.headers['Content-Security-Policy'] = 'sandbox'
+    return r
+
+
+@vault_bp.route('/vault-file/<path:rel>', methods=['GET'])
+def vault_file(rel):
+    """Fisierul. In afara `/api/`: fara limita de cereri (pdf.js trimite multe cereri Range). Fara gzip: `send_file(conditional=True)`
+    raspunde 206 cu `Content-Range` exact. `?src=asistent` = atasament (id in loc de cale); `?f=pdf` = PDF-ul convertit al unui Office."""
+    sursa = request.args.get('src') or 'vault'
+    varianta = request.args.get('f') or ''
+    try:
+        if sursa not in SURSE or varianta not in ('', 'pdf'):
+            raise Refuz(400, 'parametru_invalid', 'src sau f invalid')
+        cheie, cale_rea = rel, None
+        if sursa == 'vault':
+            try:
+                cheie = _normalizeaza(rel)
+            except Refuz as e:
+                cale_rea = e                       # intai autentificarea: cine nu e autentificat primeste 401, nu 403/400
+        scop = _autentifica(sursa, varianta, cheie)
+        if cale_rea is not None:
+            raise cale_rea
+        if sursa == 'vault':
+            fisier, _ = _rezolva_vault(_vault_sau_eroare(), rel, scop == 'device')
+        else:
+            fisier, _ = _rezolva_atasament(rel)
+        if varianta == 'pdf':
+            if not _este_office(fisier.ext):
+                raise Refuz(400, 'nu_se_converteste', 'doar documentele Office se convertesc in PDF')
+            pdf = _pdf_convertit(fisier)
+    except Refuz as e:
+        extra = {'Retry-After': 10} if e.status == 503 else {}
+        return _eroare(e.status, e.code, e.mesaj, **extra)
+    if varianta == 'pdf':
+        stem = posixpath.splitext(fisier.nume)[0] or 'document'
+        return _trimite(fisier, pdf, 'application/pdf', stem + '.pdf', False)
+    return _trimite(fisier, fisier.cale, fisier.tip, fisier.nume, _este_office(fisier.ext), fisier.tip_exact)
+
+
+# --------------------------------------------------------------------------- viewerul pdf.js
+
+TIPURI_PDFJS = {'.ftl': 'text/plain', '.bcmap': 'application/octet-stream', '.icc': 'application/octet-stream',
+                '.pfb': 'application/octet-stream'}
+
+
+@vault_bp.route('/pdfjs/<path:rel>', methods=['GET'])
+def pdfjs(rel):
+    """Viewerul pdf.js vendorizat (`vendor/pdfjs/`, vezi README-ul de acolo): cod static fara date, deci public. Politica lui e
+    in `CSP_PDFJS`; `X-Frame-Options: SAMEORIGIN` pentru browserele care nu citesc `frame-ancestors`."""
+    cale = safe_join(DIR_PDFJS, rel)
+    if cale is None or not os.path.isfile(cale):
+        return jsonify({'error': 'Not found', 'code': 'nu_exista'}), 404
+    real_baza = os.path.realpath(DIR_PDFJS)
+    if os.path.commonpath([real_baza, os.path.realpath(cale)]) != real_baza:
+        return jsonify({'error': 'Not found', 'code': 'nu_exista'}), 404
+    ext = os.path.splitext(cale)[1].lower()
+    tip = TIPURI_PDFJS.get(ext) or TIPURI.get(ext, TIP_IMPLICIT)
+    r = send_file(cale, mimetype=tip, conditional=True, etag=True, max_age=None)
+    r.headers['Cache-Control'] = CACHE_PDFJS
+    r.headers['X-Content-Type-Options'] = 'nosniff'
+    r.headers['Content-Security-Policy'] = CSP_PDFJS
+    r.headers['X-Frame-Options'] = 'SAMEORIGIN'
+    return r

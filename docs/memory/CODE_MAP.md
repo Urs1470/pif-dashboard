@@ -10,17 +10,17 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `36:esteCacheVechi`, `40:esteTorqa`, `59:retrage`
 
-## app.py (662 linii)
+## app.py (664 linii)
 
-`102:_retele_de_incredere`, `116:_ip_valid`, `127:_proxy_de_incredere`, `139:_adresa_socket`, `145:_client_ip`, `166:get_or_create_secret_key`, `184:file_hash`, `211:inject_version`, `235:make_session_permanent`, `245:setup_logging`, `289:_identitate_cerere`, `298:_limita_identitate`, `304:check_rate_limit`, `345:check_login_rate_limit`, `356:before_request_func`, `393:_default_csp`, `421:after_request_func`, `445:get_hashed_pin`, `454:_git_commit`, `468:healthz`, `474:login_page`, `484:login`, `498:logout`, `507:index`, `520:service_worker`, `525:add_sw_header`, `546:get_deploy_secret`, `554:webhook_deploy`, `645:page_not_found`, `652:internal_error`
+`104:_retele_de_incredere`, `118:_ip_valid`, `129:_proxy_de_incredere`, `141:_adresa_socket`, `147:_client_ip`, `168:get_or_create_secret_key`, `186:file_hash`, `213:inject_version`, `237:make_session_permanent`, `247:setup_logging`, `291:_identitate_cerere`, `300:_limita_identitate`, `306:check_rate_limit`, `347:check_login_rate_limit`, `358:before_request_func`, `395:_default_csp`, `423:after_request_func`, `447:get_hashed_pin`, `456:_git_commit`, `470:healthz`, `476:login_page`, `486:login`, `500:logout`, `509:index`, `522:service_worker`, `527:add_sw_header`, `548:get_deploy_secret`, `556:webhook_deploy`, `647:page_not_found`, `654:internal_error`
 
 ## database.py (2421 linii)
 
 `17:get_db`, `40:close_db`, `158:_sql_triggere_status`, `174:impune_statusurile`, `288:asigura_asistent_fir`, `315:asigura_listele_fixe`, `325:get_schema_version`, `338:set_schema_version`, `347:migrate_v1_to_v2`, `429:migrate_v2_to_v3`, `456:migrate_v3_to_v4`, `487:migrate_v4_to_v5`, `529:migrate_v5_to_v6`, `551:migrate_v6_to_v7`, `573:migrate_v7_to_v8`, `616:migrate_v8_to_v9`, `631:migrate_v9_to_v10`, `661:migrate_v10_to_v11`, `683:migrate_v11_to_v12`, `729:migrate_v12_to_v13`, `774:migrate_v13_to_v14`, `813:migrate_v14_to_v15`, `836:migrate_v15_to_v16`, `855:migrate_v16_to_v17`, `871:migrate_v17_to_v18`, `920:migrate_v18_to_v19`, `960:migrate_v19_to_v20`, `977:migrate_v20_to_v21`, `1004:migrate_v21_to_v22`, `1023:migrate_v22_to_v23`, `1042:migrate_v23_to_v24`, `1079:migrate_v24_to_v25`, `1094:migrate_v25_to_v26`, `1119:migrate_v26_to_v27`, `1136:migrate_v27_to_v28`, `1182:migrate_v28_to_v29`, `1238:migrate_v29_to_v30`, `1282:migrate_v30_to_v31`, `1315:migrate_v31_to_v32`, `1344:migrate_v32_to_v33`, `1399:migrate_v33_to_v34`, `1435:migrate_v34_to_v35`, `1467:migrate_v35_to_v36`, `1503:migrate_v36_to_v37`, `1541:migrate_v37_to_v38`, `1568:migrate_v38_to_v39`, `1606:migrate_v39_to_v40`, `1635:migrate_v40_to_v41`, `1672:migrate_v41_to_v42`, `1698:migrate_v42_to_v43`, `1736:migrate_v43_to_v44`, `1778:migrate_v44_to_v45`, `1806:migrate_v45_to_v46`, `1823:migrate_v46_to_v47`, `1844:migrate_v47_to_v48`, `1855:migrate_v48_to_v49`, `1866:migrate_v49_to_v50`, `1876:run_migrations`, `2262:init_db`, `2414:row_to_dict`
 
-## utils.py (319 linii)
+## utils.py (325 linii)
 
-`27:norm_date`, `61:_norm_dates`, `78:get_json_or_400`, `126:cale_uploads`, `138:safe_table`, `144:generate_uuid`, `148:id_ocupat`, `158:safe_next_url`, `216:device_token_denied`, `237:refuse_device_token_fields`, `253:scope_token_cerere`, `272:_check_api_token`, `287:login_required`, `301:get_app_setting`, `310:set_app_setting`
+`27:norm_date`, `61:_norm_dates`, `78:get_json_or_400`, `126:cale_uploads`, `138:safe_table`, `144:generate_uuid`, `148:id_ocupat`, `158:safe_next_url`, `218:device_token_denied`, `243:refuse_device_token_fields`, `259:scope_token_cerere`, `278:_check_api_token`, `293:login_required`, `307:get_app_setting`, `316:set_app_setting`
 
 ## csrf.py (83 linii)
 
@@ -82,9 +82,9 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `41:_zi`, `51:zile_lucratoare_dupa`, `61:id_stabil`, `70:_dm`, `74:_dmy`, `78:_unice`, `88:_bifat`, `97:alerte_start`, `144:alerte_proiect`, `226:task_pentru`, `260:perioada_urmatoare`, `274:creeaza_taskuri`, `303:calculeaza`
 
-## blueprints/obsidian.py (552 linii)
+## blueprints/obsidian.py (656 linii)
 
-`37:_obsidian_vault`, `45:_obsidian_safe_path`, `66:_obsidian_walk`, `91:_obsidian_index`, `111:_obsidian_config_dict`, `136:_in_dosar_de_proiect`, `175:obsidian_note_get`, `216:_scrub_secrets`, `221:_git_env`, `232:_git`, `238:_default_vault_repo`, `243:_maybe_refresh_vault`, `281:_dashboard_git_credentials`, `297:obsidian_vault_key`, `323:_ref_git_valid`, `334:obsidian_vault_sync`, `400:_obsidian_safe_dir`, `416:project_wiki_notes`, `476:sync_project_frontmatter`
+`42:_obsidian_vault`, `50:_obsidian_safe_path`, `71:_obsidian_walk`, `96:_obsidian_index`, `116:_obsidian_config_dict`, `169:_forma`, `173:_parseaza_reguli`, `187:_reguli_excludere`, `219:_filtru_exclus`, `237:_exclus`, `248:_este_dispozitiv`, `254:_rel_oglinda`, `266:_nota_raspuns`, `299:obsidian_note_get`, `320:_scrub_secrets`, `325:_git_env`, `336:_git`, `342:_default_vault_repo`, `347:_maybe_refresh_vault`, `385:_dashboard_git_credentials`, `401:obsidian_vault_key`, `427:_ref_git_valid`, `438:obsidian_vault_sync`, `504:_obsidian_safe_dir`, `520:project_wiki_notes`, `580:sync_project_frontmatter`
 
 ## blueprints/outlook.py (277 linii)
 
@@ -110,7 +110,11 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `78:_LimitaPeFisier`, `96:_cheie_token`, `101:EroareCorp`, `105:_acum`, `109:_iso`, `113:_cale`, `123:_blocat`, `144:_citeste`, `157:_scrie`, `182:_obiect`, `191:_text`, `208:_valideaza_raport`, `230:_valideaza_stare`, `245:_corp_json`, `260:_public`, `270:erori_raport`, `318:erori_lista`, `334:erori_stare`
 
-## blueprints/torqa_web.py (632 linii)
+## blueprints/torqa_web.py (646 linii)
 
-`158:EroareBuild`, `168:arata_ca_fisier`, `180:e_harta`, `185:cerere_statica`, `194:SesiuneFaraStatice`, `220:_cale_pointer`, `224:versiune_live`, `241:_cu_reincercari`, `257:_scrie_pointer`, `272:versiuni`, `284:_taie_vechi`, `298:_id_nou`, `315:_curata_resturi`, `339:_segmente`, `359:valideaza_zip`, `410:_extrage`, `434:_verifica_baza`, `455:instaleaza`, `524:torqa_web_upload`, `552:_cale_in`, `571:_tip`, `575:_cache_control`, `585:_trimite`, `591:_neinstalat`, `603:torqa_fara_slash`, `608:torqa_start`, `613:torqa_cale`, `617:_serveste`
+`163:EroareBuild`, `173:arata_ca_fisier`, `185:e_harta`, `190:cerere_statica`, `206:SesiuneFaraStatice`, `234:_cale_pointer`, `238:versiune_live`, `255:_cu_reincercari`, `271:_scrie_pointer`, `286:versiuni`, `298:_taie_vechi`, `312:_id_nou`, `329:_curata_resturi`, `353:_segmente`, `373:valideaza_zip`, `424:_extrage`, `448:_verifica_baza`, `469:instaleaza`, `538:torqa_web_upload`, `566:_cale_in`, `585:_tip`, `589:_cache_control`, `599:_trimite`, `605:_neinstalat`, `617:torqa_fara_slash`, `622:torqa_start`, `627:torqa_cale`, `631:_serveste`
+
+## blueprints/vault.py (876 linii)
+
+`106:Refuz`, `112:_eroare`, `122:_refuz`, `126:_vault_sau_eroare`, `138:_env_minim`, `146:_ruleaza_script`, `164:_intreg`, `174:_interogare`, `183:_cale_din_rezultat`, `196:_parseaza_vaultq`, `217:vault_search`, `246:_scurt`, `253:vault_term`, `324:_git_octeti`, `334:_titlu`, `355:_arbore`, `396:vault_tree`, `417:vault_note`, `431:_normalizeaza`, `446:_extensie`, `450:Fisier`, `457:_rezolva_vault`, `478:_rezolva_atasament`, `494:_cheie_semnare`, `501:_semneaza`, `506:_verifica_semnatura`, `528:_url_semnat`, `538:_scop_cerere`, `559:_gaseste_soffice`, `563:_sha256`, `582:_runtime_dir`, `591:_ambalaj_disponibil`, `597:_comanda_soffice`, `610:_executa_soffice`, `630:_BlocareConversie`, `670:_taie_cache`, `687:_ruleaza_conversie`, `708:_pdf_convertit`, `760:_este_office`, `766:vault_link`, `793:_autentifica`, `805:_trimite`, `819:vault_file`, `860:pdfjs`
 

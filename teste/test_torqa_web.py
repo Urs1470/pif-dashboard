@@ -986,10 +986,12 @@ class PoliticaDeContinut(CuWeb):
         self.assertEqual(directive['default-src'], "'self'")
         # Ce nu e numit mai jos cade pe `default-src 'self'`: API-ul, fonturile, sunetele,
         # workerul de memento, manifestul — toate de pe acelasi domeniu. Iesirea pe retea
-        # (`connect-src`) si cadrele (`frame-src`) n-au voie sa fie deschise explicit.
-        for cade_pe_default in ('connect-src', 'font-src', 'media-src', 'worker-src', 'frame-src',
-                                'manifest-src', 'child-src'):
+        # (`connect-src`) n-are voie sa fie deschisa explicit. Cititorul de vault (2026-12-05) a numit doua:
+        # `frame-src 'self'` (viewerul pdf.js in iframe) si `font-src 'self' data:` (fonturile KaTeX).
+        for cade_pe_default in ('connect-src', 'media-src', 'worker-src', 'manifest-src', 'child-src'):
             self.assertNotIn(cade_pe_default, directive, cade_pe_default)
+        self.assertEqual(directive['frame-src'], "'self'")
+        self.assertEqual(directive['font-src'], "'self' data:")
         self.assertEqual(directive['object-src'], "'none'")
         self.assertEqual(directive['frame-ancestors'], "'none'")
         self.assertEqual(directive['base-uri'], "'self'")
