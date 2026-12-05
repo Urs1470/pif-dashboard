@@ -18,7 +18,7 @@ Fisierele pdf.js nu se editeaza: se inlocuiesc cu un build nou, iar versiunea si
 `docs/decizii/2026-12-05-cititor-vault.md` punctul 8) si cele doua linii care le incarca in `web/viewer.html`
 (`<link ... torqa-bridge.css>` dupa `viewer.css`, `<script ... torqa-bridge.js>` dupa `viewer.mjs`). La un build nou de pdf.js se pastreaza
 cele doua fisiere si se readauga cele doua linii; `teste/test_vault_cititor.py` (clasa `Pdfjs`) pica daca lipsesc. Scriptul foloseste
-`PDFViewerApplication.eventBus`, `findController._pageMatches` / `_dirtyMatch`, `passwordPrompt.open` si `FindState` (0..3): se reverifica la fiecare versiune.
+`PDFViewerApplication.eventBus`, `findController._pageMatches` / `_dirtyMatch` / `_pageContents` (fragmentele din `find-pages`), `passwordPrompt.open` si `FindState` (0..3): se reverifica la fiecare versiune.
 
 Deschidere: `/pdfjs/web/viewer.html?file=<url semnat din /api/vault/link>[&bridge=1&po=<originea aplicatiei>]#page=N&search=termen&phrase=true`. `file=` trebuie
 sa fie pe aceeasi origine cu viewerul (`HOSTED_VIEWER_ORIGINS`, `viewer.mjs`: "file origin does not match viewer's").

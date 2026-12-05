@@ -1042,6 +1042,33 @@ console.log(JSON.stringify(vm.runInContext('__c.map(statusHttp)', ctx)));
         js = self.get('/pdfjs/web/torqa-bridge.js').get_data(as_text=True)
         self.assertIn("statusHttp(motiv)", js)                      # eroarea trimisa poarta codul, nu textul
 
+    @unittest.skipUnless(shutil.which('node'), 'node lipseste')
+    def test_fragment_pentru_foaia_de_pagini(self):
+        # find-pages poarta un fragment din pagina, cu pozitia termenului in fragment (aplicatia il ingroasa)
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const [, , fisier, cazuri] = process.argv;
+const window = { location: { search: '', origin: 'https://pif.iupif.org' }, parent: {} };
+const ctx = vm.createContext({ window, URLSearchParams, document: { documentElement: {} } });
+vm.runInContext(fs.readFileSync(fisier, 'utf8'), ctx);
+ctx.__c = JSON.parse(cazuri);
+console.log(JSON.stringify(vm.runInContext('__c.map(([t, q]) => fragment(t, q))', ctx)));
+"""
+        lung = 'Inceput ' + 'cuvant ' * 30 + 'F07801 Motor overcurrent ' + 'coada ' * 30
+        cazuri = [['Fault F07801 Drive: Motor overcurrent', 'f07801'], [lung, 'F07801'], ['Rampa de accelerare p1120', 'ACCELERARE'],
+                  ['Protecția la suprasarcină', 'protectia'], ['nimic aici', 'F07801'], ['', 'x'], ['text', '']]
+        r = subprocess.run(['node', '-e', script, 'x', os.path.join(vault.DIR_PDFJS, 'web', 'torqa-bridge.js'), json.dumps(cazuri)],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        for (text, q), f in zip(cazuri[:4], out[:4]):
+            self.assertIsNotNone(f, q)
+            gasit = f['snippet'][f['start']:f['start'] + f['length']]
+            self.assertEqual(gasit.lower().replace('ț', 't').replace('ă', 'a'), q.lower(), (q, f))
+            self.assertLessEqual(len(f['snippet']), 122)                 # FRAGMENT_MAX plus cele doua „…”
+        self.assertTrue(out[1]['snippet'].startswith('…') and out[1]['snippet'].endswith('…'))
+        self.assertEqual(out[4:], [None, None, None])
+
     def test_puntea_verifica_sursa_si_originea_si_nu_posteaza_cu_stea(self):
         js = self.get('/pdfjs/web/torqa-bridge.js').get_data(as_text=True)
         self.assertIn('event.source !== window.parent || event.origin !== po', js)

@@ -3,12 +3,58 @@
 // mai jos, scriptul nu face nimic: viewerul ramane cel obisnuit si nu trimite niciun mesaj.
 //
 // Ce iese si ce intra:
-// - iese doar catre `po` (originea paginii-parinte, cea verificata mai jos); nimic din text-ul documentului, doar numere si
-//   `query`-ul pe care l-a trimis chiar aplicatia;
+// - iese doar catre `po` (originea paginii-parinte, cea verificata mai jos): numere, `query`-ul pe care l-a trimis chiar
+//   aplicatia si, in `find-pages`, cate un fragment scurt din fiecare pagina cu potriviri (cel mult FRAGMENT_MAX caractere,
+//   cel mult PAGINI_CU_FRAGMENT pagini), ca foaia de pagini din aplicatie sa arate unde e termenul;
 // - intra doar de la `window.parent`, cu `event.origin === po`, cu `source: 'torqa-pdf'` si `v: 1`; orice altceva se ignora;
 // - raspunsurile la comenzi merg la `event.origin` al comenzii (aceeasi origine ca `po`).
 
 const ORIGINI_PERMISE = ['https://localhost', 'capacitor://localhost'];
+const FRAGMENT_MAX = 120;
+const PAGINI_CU_FRAGMENT = 200;
+
+// Forma de cautare: litere mici, fara diacritice (NFD fara semnele combinate), spatiile comprimate. Pastreaza lungimea
+// pe caracter din textul comprimat, ca pozitia gasita aici sa fie si pozitia din fragmentul trimis.
+function pliaza(t) {
+  return t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+// Fragmentul din jurul primei potriviri a lui `q` in `text` (textul paginii, din pdf.js): {snippet, start, length}, cu
+// `start`/`length` in fragment, ca aplicatia sa ingroase termenul; null daca termenul nu se gaseste in forma pliata.
+function fragment(text, q) {
+  const curat = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const cautat = pliaza(String(q ?? '').replace(/\s+/g, ' ').trim());
+  if (!curat || !cautat) {
+    return null;
+  }
+  // pozitiile se cauta in textul pliat caracter cu caracter (fiecare caracter pliat separat), ca indexul sa ramana al textului
+  const pliat = Array.from(curat, c => pliaza(c).charAt(0) || c).join('');
+  const i = pliat.indexOf(cautat);
+  if (i < 0) {
+    return null;
+  }
+  const inainte = 40;
+  let a = Math.max(0, i - inainte);
+  let b = Math.min(curat.length, a + FRAGMENT_MAX);
+  if (b - a < FRAGMENT_MAX) {
+    a = Math.max(0, b - FRAGMENT_MAX);
+  }
+  if (a > 0) {
+    const sp = curat.indexOf(' ', a);
+    if (sp > 0 && sp < i) {
+      a = sp + 1;
+    }
+  }
+  if (b < curat.length) {
+    const sp = curat.lastIndexOf(' ', b);
+    if (sp > i + cautat.length) {
+      b = sp;
+    }
+  }
+  const pre = a > 0 ? '…' : '';
+  const post = b < curat.length ? '…' : '';
+  return { snippet: pre + curat.slice(a, b) + post, start: pre.length + (i - a), length: cautat.length };
+}
 const SURSA = 'torqa-pdf';
 const VERSIUNE = 1;
 const QUERY_MAX = 500;
@@ -172,11 +218,20 @@ async function porneste(po) {
       return;
     }
     serieTrimisa = serie;
-    const potriviri = controler()._pageMatches;
+    const fc = controler();
+    const potriviri = fc._pageMatches;
+    const continut = fc._pageContents || [];
     const lista = [];
     for (let i = 0; i < potriviri.length; i++) {
       if (potriviri[i]?.length) {
-        lista.push({ page: i + 1, count: potriviri[i].length });
+        const rand = { page: i + 1, count: potriviri[i].length };
+        if (lista.length < PAGINI_CU_FRAGMENT) {
+          const f = fragment(continut[i], interogare);
+          if (f) {
+            Object.assign(rand, f);
+          }
+        }
+        lista.push(rand);
       }
     }
     trimite({ type: 'find-pages', query: interogare, pages: lista });
