@@ -46,7 +46,8 @@ blueprints/
   projects.py       # /api/proiecte/* — CRUD, perioade, snapshot, import debrief, export
   tasks.py          # taskuri de proiect + globale + subtaskuri
   admin.py          # /api/calendar, /api/stats, backup/restore, db-upload / db-dump
-  obsidian.py       # citeste vault-ul si scrie frontmatter inapoi in el
+  obsidian.py       # citeste vault-ul si scrie frontmatter inapoi in el; lista de excluderi a tokenului de dispozitiv (`_exclus`)
+  vault.py          # cititorul de vault din Torqa: /api/vault/* (arbore, nota, cautare, termen, link semnat), /vault-file/ (Range, Office -> PDF cu LibreOffice, atasamentele asistentului), /pdfjs/ (viewerul din `vendor/pdfjs/`)
   sync.py           # /api/sync/snapshot — imaginea completa pentru Torqa
   outlook.py        # PUT /api/outlook/calendar: snapshot-ul Outlook (fisier, nu tabela); il citeste /api/calendar
   actualizari.py    # butonul „Update now” din Torqa: POST /api/actualizari/<sursa> (materiale|mail) deschide o cerere (fisier uploads/actualizari/stare.json), PC-ul de job o preia (/<uid>/preluat, /<uid>/gata, doar masina), ruleaza jobul si raporteaza; expira la 10/40 min
@@ -147,7 +148,7 @@ Cerinte, o singura data, doar pe masina de dezvoltare (NU in `requirements.txt`)
 | `SECRET_KEY` | nu | fisier `.secret_key` | semnarea sesiunii |
 | `SESSION_COOKIE_SECURE` | nu | `true` | `false` pentru dev pe HTTP |
 | `PIF_API_TOKEN` | nu | — | Bearer pentru masini (Cowork, `pif-sync.py`); un Bearer VALID scuteste de CSRF, unul gresit nu |
-| `PIF_DEVICE_TOKEN` | nu | — | Bearer pentru Torqa (telefon, desktop); fara restore, backup, admin, deploy, upload APK, calendarul Outlook; din vault citeste doar notele din `vault_folder` de proiect, nu scrie nicio nota si nu scrie `vault_folder` |
+| `PIF_DEVICE_TOKEN` | nu | — | Bearer pentru Torqa (telefon, desktop); fara restore, backup, admin, deploy, upload APK, calendarul Outlook; din vault citeste tot ce nu e pe lista de excluderi (`references/vault-exclude.txt` din oglinda, plus `tools/`, `.claude/`, `.git/` si fisierele ascunse), nu scrie nicio nota si nu scrie `vault_folder` |
 | `PIF_DB_PATH` | nu | `pif_dashboard.db` | baza alternativa; o folosesc probele |
 | `PIF_RATE_LIMIT` | nu | `60` | cereri/minut pe `/api/*`: cosul cererilor fara autentificare valida (pe IP), al sesiunii lui Ion si al tokenului de dispozitiv (fiecare identitate, pe IP, are cosul ei) |
 | `PIF_RATE_LIMIT_MASINA` | nu | `10 x PIF_RATE_LIMIT` (600) | cereri/minut ale tokenului de masina (`PIF_API_TOKEN`: conducatorul, veghea, coada), cosul lui separat de Torqa si de IP-ul anonim |

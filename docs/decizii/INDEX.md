@@ -14,6 +14,10 @@ Unde aceeași decizie a fost scrisă de două ori (o dată în `CLAUDE.md`, o da
 din `CLAUDE.md`; un fișier de aici poate descrie o stare depășită (multe chiar o fac — vezi
 toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
+## 2026-12-05
+
+- [2026-12-05 Cititorul de vault din Torqa (server)](2026-12-05-cititor-vault.md) — `/api/vault/*` (arbore, nota, cautare, termen, link semnat), `/vault-file/` (Range 206, URL semnat 2 ore, Office -> PDF cu LibreOffice, atasamentele asistentului prin `?src=asistent`), `/pdfjs/` (pdf.js 6.5.438 in `vendor/pdfjs/`); tokenul de dispozitiv citeste tot vault-ul minus `references/vault-exclude.txt` (+ minimul din cod), pe cale reala si inainte de `isfile`; CSP-ul Torqa web primeste `frame-src` si `font-src`.
+
 ## 2026-11-29
 
 - [2026-11-29 Firul asistentului in SQLite: tabela `asistent_fir` (schema v49)](2026-11-29-fir-sqlite.md) — firul iese din `uploads/asistent/fir.jsonl` (rescris integral la fiecare scriere, sub flock) intr-o tabela cu `INSERT`/`UPDATE` pe rand, indexuri pe `rev`, `ts`, `(cine, stare)`, `(conversatie, n)`; plafonul de 500, stampilarea `rev` si maturarea detaliilor in aceeasi tranzactie; SSE intreaba doar `MAX(rev)`; contractul HTTP neschimbat (186 de perechi cerere/raspuns identice cu `master`); import unic la pornire (`fir.jsonl` -> `.bak`), intoarcere cu `scripts/fir_jsonl.py export`. POST /fir 7,0 -> 1,4 ms, `GET ?dupa=` 3,6 -> 1,1 ms, 8 scriitori 141-173 -> 464-551 cereri/s (maximul mai lung, 100 -> 331 ms). `actiuni.jsonl` ramane fisier (faza 2). Pasii de migrare, rollback si lista de verificat dupa deploy.

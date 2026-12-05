@@ -89,9 +89,11 @@ idempotente si ruleaza la prima cerere. Coloanele exacte: `DB_MAP.md`.
   conteaza doar daca socketul e al unui proxy de incredere (implicit loopback, `PIF_TRUSTED_PROXIES`).
   Daca dupa un deploy toate cererile din tunel apar cu aceeasi adresa in `logs/app.log`, cloudflared nu
   ajunge pe loopback: adresa lui se adauga in `PIF_TRUSTED_PROXIES`.
-- **Tokenul de dispozitiv si vault-ul:** citeste doar notele din `vault_folder` de proiect, nu scrie
-  nicio nota (`utils.device_token_denied`, `obsidian._in_dosar_de_proiect`) si nu scrie `vault_folder`
-  (`utils.refuse_device_token_fields`, 403 pe proiecte si debrief): altfel si-ar muta singur dosarul citit.
+- **Tokenul de dispozitiv si vault-ul:** citeste tot ce nu e pe lista de excluderi (`obsidian._exclus`,
+  `references/vault-exclude.txt` din oglinda + minimul din cod), nu scrie nicio nota
+  (`utils.device_token_denied`) si nu scrie `vault_folder` (`utils.refuse_device_token_fields`, 403 pe
+  proiecte si debrief). Pana pe 2026-12-05 citea doar notele din `vault_folder`; cititorul `blueprints/vault.py`
+  a largit accesul (`docs/decizii/2026-12-05-cititor-vault.md`).
 - **Restore:** coloanele vin din schema (`PRAGMA table_info`), nu dintr-o lista din cod; o coloana noua se
   restaureaza singura, iar `teste/test_backup_restore.py` compara toate coloanele dupa un dus-intors.
   Un backup mai vechi decat schema goleste tabelele pe care nu le are (`sabloane`, `stari_proiect` inainte de v44);

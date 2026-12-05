@@ -15,7 +15,7 @@ Fisierul asta pastreaza doar ce nu se poate genera: regulile de scriere.
 | cine | cum |
 |---|---|
 | masina (Cowork, `pif-sync.py`, scripturi) | `Authorization: Bearer $PIF_API_TOKEN` — scutit de CSRF |
-| dispozitiv (Torqa, telefon si desktop) | `Authorization: Bearer $PIF_DEVICE_TOKEN` — scutit de CSRF; refuzat (401) pe restore, backup, admin, deploy, upload de APK si cheia vault-ului (`DEVICE_TOKEN_DENIED` in `utils.py`). Notele din vault: `GET /api/obsidian/note` doar pentru o nota din `vault_folder` al unui proiect (ce citeste butonul Wiki; altfel **403**), `PUT` refuzat (401, `DEVICE_TOKEN_READ_ONLY`) |
+| dispozitiv (Torqa, telefon si desktop) | `Authorization: Bearer $PIF_DEVICE_TOKEN` — scutit de CSRF; refuzat (401) pe restore, backup, admin, deploy, upload de APK si cheia vault-ului (`DEVICE_TOKEN_DENIED` in `utils.py`). Vault: citeste tot ce nu e pe lista de excluderi din oglinda (`references/vault-exclude.txt`, plus minimul din cod: `tools/`, `.claude/`, `.git/`, fisierele ascunse; `403` pe ce e exclus, inainte de `404`), doar GET (`DEVICE_TOKEN_READ_ONLY`, `DEVICE_TOKEN_READ_ONLY_PREFIX` in `utils.py`) |
 | browser | cookie de sesiune + `X-CSRF-Token` (valoarea cookie-ului `csrf_token`) |
 
 Rate limit: 60 cereri/minut per IP pe `/api/*`; la login, 5 incercari / 5 minute per IP. IP-ul e adresa
@@ -154,6 +154,28 @@ Cheia de legatura e `dashboard_id` din frontmatter-ul lui
 `wiki/job/projects/<client>/<slug>/README.md`; `SYNC_KEYS = ('status',)` — se
 sincronizeaza doar statusul. In sens invers, serverul scrie frontmatter in vault si
 comite (`blueprints/obsidian.py`).
+
+## Cititorul de vault (`blueprints/vault.py`, din 2026-12-05)
+
+Toate rutele sunt GET si citesc oglinda git a vault-ului de pe server (`obsidian_vault_path`), inclusiv `raw/` (legatura spre
+arhiva de manuale). Eroare: `{"error": text, "code": cod}`. Scope: **sesiune** si **masina** vad tot; **dispozitiv** nu vede
+caile din lista de excluderi, pe nicio ruta, iar scrierile (alt verb decat GET/HEAD/OPTIONS) i se refuza.
+
+| ruta | auth | raspuns |
+|---|---|---|
+| `GET /api/vault/tree` | sesiune, masina, dispozitiv | `{commit, count, notes:[{path,title,size,mtime}]}`; doar `.md` urmarite de git; `ETag` (304) |
+| `GET /api/vault/note?path=` | idem | `{path,title,content,mtime}`; `/api/obsidian/note` da acelasi lucru |
+| `GET /api/vault/search?q&kind&n` | idem | `{query,count,results:[{path,line,title,snippet,zone}]}`; `kind`: job, personal, notes, references, inbox; n 1-25 (8) |
+| `GET /api/vault/term?q&family&n` | idem | `{query,family,count,results:[{kind,pdf,page,snippet,verified,...}]}`; `family` obligatorie (cere `kb.py find`), `pdf` = `raw/...` |
+| `GET /api/vault/link?path=` sau `?src=asistent&id=a_...` | idem | `{url,original_url,expires,name,ext,src,converted,conversion_available}`; URL semnat 2 ore |
+| `GET /vault-file/<cale>?e&s[&src][&f]` | semnatura valida SAU sesiune SAU Bearer | fisierul, cu Range (206); `Cache-Control: private, max-age=3600`; fara limita de cereri (in afara `/api/`) |
+| `GET /pdfjs/<cale>` | publica (cod static, `vendor/pdfjs/`) | viewerul pdf.js 6.5.438; `?file=` pe aceeasi origine, `#page=N&search=termen&phrase=true` |
+
+`/vault-file/`: extensii permise pdf, png, jpg, jpeg, gif, webp, svg (cu `CSP: sandbox`) si Office (doc, docx, odt, rtf, xls, xlsx, xlsm,
+ods, csv, ppt, pptx, odp; originalul vine `attachment`). `?f=pdf` da PDF-ul convertit al unui Office (LibreOffice headless, cache pe sha256 in
+`uploads/vault-cache/`, 501 fara `soffice`). `?src=asistent` = un atasament din firul asistentului (acces ca la
+`GET /api/asistent/atasamente/<id>`: si dispozitivul). Semnatura (HMAC pe o cheie derivata din `SECRET_KEY`) acopera scope-ul celui care a
+cerut linkul, sursa, varianta, expirarea si calea. Decizia: `docs/decizii/2026-12-05-cititor-vault.md`.
 
 ## Ce nu mai exista
 
