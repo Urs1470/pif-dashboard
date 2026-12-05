@@ -379,7 +379,7 @@ class Vedere(Baza):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
                              'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'],
-                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc'],
+                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru'],
                              'fir_rev': 0, 'fir_delta': False,
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
                              'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False, 'ultimele': [], 'erori': []},
@@ -3888,7 +3888,7 @@ class PasiV17(Baza):
         self.assertEqual(self.randuri('fir.jsonl'), [])
 
     def test_alte_tipuri_de_mesaj_nu_primesc_pasi_si_nici_durata(self):
-        for tip, extra in (('brief', {}), ('alerta', {}), ('lucreaza', {}),
+        for tip, extra in (('brief', {}), ('alerta', {}),   # `lucreaza` poarta `pasi` din v1.17 (clasa PasiLucruV117)
                            ('intrebare', {'optiuni': [{'id': 'da', 'eticheta': 'Da'}]}),
                            ('asteapta', {'optiuni': [{'id': 'da', 'eticheta': 'Da'}]})):
             for camp in ({'pasi': self.PASI}, {'durata_s': 5}, {'pasi': []}):
@@ -4833,7 +4833,7 @@ class CapabilitatiV17(Baza):
     def test_get_anunta_capabilitatile_si_pastreaza_ref_tipuri(self):
         for token in (DEVICE, FULL):
             v = self.vedere(token)
-            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc'])
+            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru'])
             self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'])
 
     def test_un_client_vechi_scrie_ca_inainte(self):
@@ -6044,3 +6044,135 @@ class TestOreDeLiniste(unittest.TestCase):
         for v in ('', 'oricand', '25:00-07:00', '08:00-08:00'):
             with mock.patch.dict(os.environ, {'ASISTENT_LINISTE': v}):
                 self.assertEqual(asistent.prioritate_cu_liniste('normal', self.ora(3)), 'normal', v)
+
+
+class SetariV116(Baza):
+    """v1.16: `GET`/`PUT /api/asistent/setari` (reguli, ore de liniste) si cititorul lor din `prioritate_cu_liniste`."""
+
+    def setari(self, token=FULL):
+        return self.client.get('/api/asistent/setari', headers=self.h(token))
+
+    def pune(self, corp, token=FULL):
+        return self.client.put('/api/asistent/setari', json=corp, headers=self.h(token))
+
+    def setUp(self):
+        super().setUp()
+        from database import get_db
+        conn = get_db()
+        conn.execute("DELETE FROM app_settings WHERE key IN ('asistent_reguli', 'asistent_liniste')")
+        conn.commit()
+        conn.close()
+        self.addCleanup(self._curata)
+
+    def _curata(self):
+        from database import get_db
+        conn = get_db()
+        conn.execute("DELETE FROM app_settings WHERE key IN ('asistent_reguli', 'asistent_liniste')")
+        conn.commit()
+        conn.close()
+
+    def test_implicit_intreaba_si_liniste_din_mediu(self):
+        os.environ['ASISTENT_LINISTE'] = '21:00-06:00'
+        self.assertEqual(self.setari().get_json(), {'reguli': 'intreaba', 'liniste': '21:00-06:00'})
+        os.environ.pop('ASISTENT_LINISTE')
+        self.assertEqual(self.setari().get_json(), {'reguli': 'intreaba', 'liniste': '22:00-07:30'})
+        os.environ['ASISTENT_LINISTE'] = ''
+        self.assertEqual(self.setari().get_json()['liniste'], '')
+
+    def test_put_pe_rand_pastreaza_ce_lipseste_si_raspunde_cu_starea_intreaga(self):
+        r = self.pune({'reguli': 'lasa'})
+        self.assertEqual((r.status_code, r.get_json()), (200, {'reguli': 'lasa', 'liniste': ''}))   # mediul din setUp e ''
+        r = self.pune({'liniste': '23:00-06:30'})
+        self.assertEqual((r.status_code, r.get_json()), (200, {'reguli': 'lasa', 'liniste': '23:00-06:30'}))
+        self.assertEqual(self.setari().get_json(), {'reguli': 'lasa', 'liniste': '23:00-06:30'})
+        r = self.pune({'reguli': 'niciodata', 'liniste': ''})
+        self.assertEqual(r.get_json(), {'reguli': 'niciodata', 'liniste': ''})
+
+    def test_valori_gresite_dau_400_si_nu_schimba_nimic(self):
+        self.pune({'reguli': 'fara'})
+        for corp in ({}, {'reguli': 'poate'}, {'reguli': None}, {'liniste': '8:00'}, {'liniste': '08:00-08:00'}, {'liniste': '24:00-07:00'},
+                     {'liniste': '22:00-07:75'}, {'liniste': 5}, {'reguli': 'lasa', 'altceva': 1}, []):
+            with self.subTest(corp=corp):
+                self.assertEqual(self.pune(corp).status_code, 400)
+        self.assertEqual(self.setari().get_json()['reguli'], 'fara')
+
+    def test_un_pas_cu_liniste_gresita_nu_scrie_nici_regula(self):
+        self.assertEqual(self.pune({'reguli': 'lasa', 'liniste': 'oricand'}).status_code, 400)
+        self.assertEqual(self.setari().get_json()['reguli'], 'intreaba')
+
+    def test_fara_autentificare_401_dispozitivul_poate(self):
+        self.assertEqual(self.client.get('/api/asistent/setari').status_code, 401)
+        self.assertEqual(self.client.put('/api/asistent/setari', json={'reguli': 'lasa'}).status_code, 401)
+        self.assertEqual(self.pune({'reguli': 'lasa'}, DEVICE).status_code, 200)
+        self.assertEqual(self.setari(DEVICE).get_json()['reguli'], 'lasa')
+
+    def test_valoarea_stocata_bate_mediul_in_prioritate_cu_liniste(self):
+        noaptea = datetime(2026, 12, 5, 3, 0, tzinfo=asistent.FUS_ION)
+        self.assertEqual(asistent.prioritate_cu_liniste('normal', noaptea), 'normal')          # mediul '' = oprit
+        self.pune({'liniste': '01:00-05:00'})
+        self.assertEqual(asistent.prioritate_cu_liniste('normal', noaptea), 'silent')
+        self.assertEqual(asistent.prioritate_cu_liniste('urgent', noaptea), 'urgent')
+        os.environ['ASISTENT_LINISTE'] = '22:00-07:30'
+        self.pune({'liniste': ''})                                                             # oprit explicit de Ion bate mediul
+        self.assertEqual(asistent.prioritate_cu_liniste('normal', noaptea), 'normal')
+
+    def test_capabilitatea_setari(self):
+        self.assertIn('setari', self.vedere()['capabilitati'])
+
+
+class PasiLucruV117(Baza):
+    """v1.17: `pasi` si `pasi_total` pe mesajul `lucreaza`, pastrati la editarea pe loc."""
+
+    PASI = [{'unealta': 'lucru', 'eticheta': 'Caut pe eMAG'}, {'unealta': 'lucru', 'eticheta': 'Compar preturile'}]
+
+    def lucreaza(self, **camp):
+        r = self.scrie_asistent(tip='lucreaza', text='Caut', **camp)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        return r.get_json()['id']
+
+    def mesaj(self, id_):
+        return next(m for m in self.vedere()['fir'] if m['id'] == id_)
+
+    def edit(self, id_, corp):
+        return self.client.put('/api/asistent/fir/%s' % id_, json=corp, headers=self.h(FULL))
+
+    def test_lucreaza_poarta_pasi_si_pasi_total(self):
+        id_ = self.lucreaza(pasi=self.PASI, pasi_total=5)
+        m = self.mesaj(id_)
+        self.assertEqual((m['pasi'], m['pasi_total']), (self.PASI, 5))
+
+    def test_fara_ele_pasi_goala_si_pasi_total_null(self):
+        m = self.mesaj(self.lucreaza())
+        self.assertEqual((m['pasi'], m.get('pasi_total', 'lipsa')), ([], 'lipsa'))
+
+    def test_pasi_total_doar_la_lucreaza_si_durata_nu_la_lucreaza(self):
+        self.assertEqual(self.scrie_asistent(tip='raspuns', pasi_total=3).status_code, 400)
+        self.assertEqual(self.scrie_asistent(tip='lucreaza', text='x', durata_s=3).status_code, 400)
+        for v in (0, -1, 1.5, True, '3', 1001):
+            with self.subTest(v=v):
+                self.assertEqual(self.scrie_asistent(tip='lucreaza', text='x', pasi_total=v).status_code, 400)
+
+    def test_peste_30_de_pasi_400(self):
+        self.assertEqual(self.scrie_asistent(tip='lucreaza', text='x', pasi=self.PASI * 16).status_code, 400)
+
+    def test_editarea_pe_loc_pastreaza_pasii_cand_lipsesc_si_ii_inlocuieste_cand_vin(self):
+        id_ = self.lucreaza(pasi=self.PASI[:1], pasi_total=4)
+        self.assertEqual(self.edit(id_, {'text': 'Compar'}).status_code, 200)
+        m = self.mesaj(id_)
+        self.assertEqual((m['text'], m['pasi'], m['pasi_total']), ('Compar', self.PASI[:1], 4))
+        self.assertEqual(self.edit(id_, {'text': 'Compar', 'pasi': self.PASI}).status_code, 200)
+        self.assertEqual(self.mesaj(id_)['pasi'], self.PASI)
+        self.assertEqual(self.edit(id_, {'text': 'Compar', 'pasi_total': None}).status_code, 200)
+        self.assertNotIn('pasi_total', self.mesaj(id_))
+        self.assertEqual(self.edit(id_, {'text': 'Compar', 'pasi': []}).status_code, 200)
+        self.assertEqual(self.mesaj(id_)['pasi'], [])
+
+    def test_aceleasi_valori_nu_rescriu_firul(self):
+        id_ = self.lucreaza(pasi=self.PASI, pasi_total=5)
+        self.assertEqual(self.edit(id_, {'text': 'Caut', 'pasi': self.PASI, 'pasi_total': 5}).get_json()['actualizat'], None)
+        self.assertIsNotNone(self.edit(id_, {'text': 'Caut', 'pasi_total': 6}).get_json()['actualizat'])
+
+    def test_editarea_cu_pasi_invalizi_400(self):
+        id_ = self.lucreaza()
+        self.assertEqual(self.edit(id_, {'text': 'a', 'pasi': [{'unealta': 'x'}]}).status_code, 400)
+        self.assertEqual(self.edit(id_, {'text': 'a', 'pasi_total': 0}).status_code, 400)

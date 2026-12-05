@@ -813,6 +813,42 @@ expirarea la 15 minute cu o singură întrebare a lui Torq, cardul înghețat, `
 4. Din Torqa: Take over pe un site de probă, cel puțin o apăsare, Give back: în fir apare linia „I logged in”; apoi un Take over închis fără ca telefonul să se lege dă `mesaj: null`. 5. Se scoate adaptorul
 (`systemctl --user disable --now browser-preluare.service`, ștergerea fișierului unității și `daemon-reload`) și, în kit, `browser-preluare.service` din `systemd/` și din `browser-mcp.sh`. Neverificat pe server.
 
+## v1.16 (2026-12-05, aditiv): setările lui Torq (`GET` și `PUT /api/asistent/setari`)
+
+Settings › Torq (decizia Knowledge `references/decizii/2026-12-05-torq-definitiv.md`, principiul 7: fără interfață moartă) are două setări cu cititor real. Stau în `app_settings`
+(tabela există, fără schemă și fără migrare), cheile `asistent_reguli` și `asistent_liniste`.
+
+- `GET /api/asistent/setari` → `200 {"reguli": "fara"|"intreaba"|"lasa"|"niciodata", "liniste": "22:00-07:30" | ""}`. `""` înseamnă orele de liniște oprite.
+- `PUT /api/asistent/setari` cu unul sau ambele câmpuri (`{"reguli": "lasa"}`, `{"liniste": "23:00-06:30"}`, `{"liniste": ""}`); ce lipsește rămâne. `200` cu starea întreagă, ca la `GET`.
+  `400 {"error": ...}` la corp gol, câmp necunoscut, `reguli` în afara celor patru valori sau `liniste` care nu e `HH:MM-HH:MM` (început diferit de sfârșit, ore 0-23, minute 0-59) sau `""`.
+- Autentificare ca la restul rutelor asistentului pe care le citește Torqa: sesiune (cu CSRF la `PUT`) sau orice Bearer valid, inclusiv dispozitivul (telefonul își schimbă singur setările).
+- Implicit: `reguli` = `intreaba`; `liniste` = `ASISTENT_LINISTE` din mediu, altfel `22:00-07:30`. Valoarea stocată bate mediul (inclusiv `""`); fără rând stocat rămâne mediul.
+- Cititorii: `prioritate_cu_liniste` (push-ul `normal` pleacă `silent` în interval) citește valoarea stocată la fiecare notificare; nivelul `reguli` îl citește conducătorul din Knowledge
+  (`tools/asistent/reguli.py`) la începutul fiecărei ture și îl pune într-un rând de context. Nicio altă citire.
+- `capabilitati`: `setari`. Un Torqa fără capabilitatea ascunde Rules și Quiet hours.
+
+Rollback: `git revert`; rândurile din `app_settings` rămân inofensive.
+
+## v1.17 (2026-12-05, aditiv): pașii unei lucrări în curs (`pasi`, `pasi_total` pe `lucreaza`)
+
+Linia de lucru din chat (decizia Knowledge, „Linia de lucru”) arată pașii cât lucrarea încă rulează, nu doar la rezultat.
+
+- Mesajul `lucreaza` poate purta `pasi` (aceeași formă și validare ca la `raspuns`: cel mult 30 de `{unealta, eticheta}`) și `pasi_total` (întreg 1-1000, doar la `lucreaza`; 400 în rest). `durata_s` rămâne la `raspuns|info|rezultat` (400 la `lucreaza`).
+- `PUT /api/asistent/fir/<id>` (editarea pe loc a lui `lucreaza`) primește, pe lângă `text` și `titlu`, `pasi` (lipsă = rămân cei de pe disc, `[]` îi golește) și `pasi_total` (lipsă = rămâne, `null` îl șterge). Un `PUT` cu aceleași valori nu rescrie firul.
+- `GET` și `fir/noi` pun `pasi_total` pe mesaj doar când există (cheia lipsește în rest, ca `browser`); `pasi` rămâne mereu prezent (`[]` când lipsesc).
+- Serverul nu estimează `pasi_total`: îl pune producătorul, doar când lucrarea își știe totalul.
+- `capabilitati`: `pasi-lucru`.
+
+Exemplu, un `lucreaza` cu pași (corpul unui `POST /api/asistent/fir`):
+
+```json
+{"cine": "asistent", "tip": "lucreaza", "text": "Caut pe eMAG", "raspuns_la": "m_ab12cd34ef56",
+ "pasi": [{"unealta": "lucru", "eticheta": "Caut pe eMAG"}, {"unealta": "lucru", "eticheta": "Compar prețurile"}],
+ "pasi_total": 5}
+```
+
+Rollback: `git revert`; rândurile scrise rămân cu câmpurile în plus, ignorate.
+
 ## Ce nu intră
 
 - Web push în browser (desktop): nu; pagina se reîmprospătează la deschidere și la 60 s cât e vizibilă. (Web push-ul vechi, cu `pywebpush`,

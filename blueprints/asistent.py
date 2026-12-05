@@ -107,6 +107,10 @@
 # ramane `chat`. `GET /api/asistent?loc=chat,lucru` filtreaza fereastra de 100; plafonul de randuri e pe fiecare loc; push-ul ramane doar la cerere (`push` in corp).
 # `capabilitati`: `loc`. Coloana `asistent_fir.loc` (schema v50), completata pe randurile vechi la migrare.
 #
+# v1.16 (setarile lui Torq): `GET`/`PUT /api/asistent/setari` {reguli: fara|intreaba|lasa|niciodata, liniste: "HH:MM-HH:MM" | ""}, in `app_settings`; `prioritate_cu_liniste`
+# citeste valoarea stocata inaintea `ASISTENT_LINISTE`. `capabilitati`: `setari`. v1.17: `lucreaza` poate purta `pasi` si `pasi_total` (1-1000), pastrate la `PUT fir/<id>`;
+# `capabilitati`: `pasi-lucru`. Fara schema.
+#
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
 
@@ -142,7 +146,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 
 from blueprints import asistent_fir, asistent_loc, fcm
 from blueprints.sistem import EroareCorp, _corp_json as _corp_json_brut, _lista, _obiect, _text
-from utils import login_required, UPLOAD_FOLDER
+from utils import get_app_setting, login_required, set_app_setting, UPLOAD_FOLDER
 
 logger = logging.getLogger('pif_dashboard')
 
@@ -208,7 +212,8 @@ TIPURI_ASISTENT = ('brief', 'alerta', 'raspuns', 'lucreaza', 'rezultat', 'info',
 TIPURI_CU_OPTIUNI = asistent_fir.TIPURI_INTREBARE
 TIPURI_CU_SUGESTII = ('raspuns', 'info')            # v1.4: raspunsurile rapide (conversatia), nu deciziile (`optiuni`)
 MAX_SUGESTII, MAX_SUGESTIE = 3, 40
-TIPURI_CU_PASI = ('raspuns', 'info', 'rezultat')    # v1.7: pasii unui raspuns (cum a ajuns asistentul la el)
+TIPURI_CU_PASI = ('raspuns', 'info', 'rezultat', 'lucreaza')    # v1.7: pasii unui raspuns (cum a ajuns asistentul la el); v1.17: si ai unei lucrari in curs
+MAX_PASI_TOTAL = 1000                               # v1.17: `pasi_total` = cati pasi are lucrarea, cand ea il stie; o garda de tip, nu o regula de produs
 MAX_PASI, MAX_ETICHETA_PAS, MAX_DURATA_S = 30, 120, 86400
 TIPURI_CU_CARDURI = ('brief',)                       # v1.10: brieful viu
 MAX_CARDURI, MAX_CARD_ID, MAX_CARD_TITLU, MAX_CARD_TEXT = 5, 40, 80, 400
@@ -239,7 +244,7 @@ EXTENSII_DE_INLOCUIT = frozenset(EXTENSII_ATASAMENT.values()) | EXTENSII_REFUZAT
     'jpeg', 'jpe', 'jfif', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'xls', 'xlsm', 'xlsb', 'xltx', 'ods', 'doc', 'docm', 'dotx', 'odt', 'rtf', 'ppt',
     'pptm', 'ppsx', 'odp', 'markdown', 'text', 'log', 'tsv', 'json', 'xml', 'zip'))
 SEMNE_MARCAJ = (b'<!doctype html', b'<html', b'<head', b'<body', b'<script', b'<svg')   # un text care incepe asa e HTML/SVG, nu text (415)
-CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc')   # v1.7-v1.14: ce stie serverul; clientul se poarta dupa lista
+CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru')   # v1.7-v1.17: ce stie serverul; clientul se poarta dupa lista
 RANDURI_VOCE_PE_CERERE = 50                         # v1.8: transcrierea vocala
 RANDURI_VOCE_PE_ORA = 300
 MAX_TEXT_VOCE = 2000
@@ -291,7 +296,7 @@ CAMPURI_PICAT = frozenset(('nume', 'detaliu'))
 CAMPURI_ACTIUNE = frozenset(('item_id', 'actiune', 'zile', 'din'))
 CAMPURI_CONSUMAT = frozenset(('rezultat', 'mesaj'))
 CAMPURI_FIR_ASISTENT = frozenset(('cine', 'tip', 'text', 'titlu', 'item_id', 'task_id', 'link', 'butoane',
-                                  'raspuns_la', 'push', 'optiuni', 'masina', 'ref', 'detalii', 'sugestii', 'pasi', 'durata_s', 'carduri', 'atasamente', 'loc'))
+                                  'raspuns_la', 'push', 'optiuni', 'masina', 'ref', 'detalii', 'sugestii', 'pasi', 'pasi_total', 'durata_s', 'carduri', 'atasamente', 'loc'))
 CAMPURI_FIR_ION = frozenset(('cine', 'text', 'sursa', 'raspuns_la', 'ref', 'tinta', 'alegere', 'atasamente', 'loc'))   # `loc` de la Ion se ignora: mesajul lui e mereu `chat` (v1.14)
 CAMPURI_PAS = frozenset(('unealta', 'eticheta'))
 CAMPURI_CARD = frozenset(('id', 'titlu', 'text', 'propunere'))
@@ -307,7 +312,8 @@ CAMPURI_RESURSE = frozenset(('cpu', 'ram', 'swap', 'grele', 'coada', 'limita')) 
 MAX_MB = 16 * 1024 * 1024                         # v1.11: 16 TB in MB: o garda de tip, nu o regula de produs
 CAMPURI_PUSH = frozenset(('prioritate',))
 CAMPURI_DETALII = frozenset(('detalii',))
-CAMPURI_EDITARE = frozenset(('text', 'titlu'))                  # v1.5: PUT /api/asistent/fir/<id>
+CAMPURI_SETARI = frozenset(('reguli', 'liniste'))                # v1.16: PUT /api/asistent/setari
+CAMPURI_EDITARE = frozenset(('text', 'titlu', 'pasi', 'pasi_total'))   # v1.5: PUT /api/asistent/fir/<id>; v1.17: `pasi`, `pasi_total`
 CAMPURI_LIVE = frozenset(('text', 'unealta', 'gata'))
 CAMPURI_STARE = frozenset(('stare', 'task_id', 'mesaj'))
 CAMPURI_TOKEN = frozenset(('token', 'platforma', 'aplicatie', 'versiune'))
@@ -391,19 +397,51 @@ LINISTE_IMPLICITA = '22:00-07:30'                              # orele de linist
 FUS_ION = ZoneInfo('Europe/Bucharest')
 
 
-def _interval_liniste():
-    """`ASISTENT_LINISTE` (`HH:MM-HH:MM`, implicit 22:00-07:30) -> (minutul de inceput, minutul de sfarsit); gol sau gresit -> None."""
-    v = os.environ.get('ASISTENT_LINISTE', LINISTE_IMPLICITA).strip()
-    m = re.fullmatch(r'(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})', v)
-    if not m:
+def _parseaza_liniste(v):
+    """`HH:MM-HH:MM` -> (minutul de inceput, minutul de sfarsit); gol sau gresit -> None."""
+    m = re.fullmatch(r'(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})', v.strip())
+    if not m or int(m[2]) > 59 or int(m[4]) > 59:
         return None
     a, b = int(m[1]) * 60 + int(m[2]), int(m[3]) * 60 + int(m[4])
     return (a, b) if a != b and max(a, b) < 24 * 60 else None
 
 
+# v1.16: setarile lui Torq, in `app_settings` (tabela exista; fara migrare). Valoarea stocata bate mediul; lipsa ei lasa mediul.
+CHEIE_REGULI, CHEIE_LINISTE = 'asistent_reguli', 'asistent_liniste'
+REGULI = ('fara', 'intreaba', 'lasa', 'niciodata')
+REGULA_IMPLICITA = 'intreaba'
+
+
+def _setare_stocata(cheie):
+    """Valoarea din `app_settings` sau None (lipsa, sau baza nu raspunde: setarile nu strica niciodata o cerere)."""
+    try:
+        return get_app_setting(cheie)
+    except (sqlite3.Error, OSError):
+        logger.exception('Asistent: setarea %s nu se poate citi', cheie)
+        return None
+
+
+def _liniste_text():
+    """Orele de liniste in vigoare, ca text: valoarea stocata (`''` = oprite de Ion), altfel `ASISTENT_LINISTE`, altfel 22:00-07:30."""
+    stocata = _setare_stocata(CHEIE_LINISTE)
+    if stocata is not None:
+        return stocata.strip()
+    return os.environ.get('ASISTENT_LINISTE', LINISTE_IMPLICITA).strip()
+
+
+def _reguli_text():
+    stocata = _setare_stocata(CHEIE_REGULI)
+    return stocata if stocata in REGULI else REGULA_IMPLICITA
+
+
+def _interval_liniste():
+    """Orele de liniste in vigoare (`_liniste_text`) -> (minutul de inceput, minutul de sfarsit); gol sau gresit -> None."""
+    return _parseaza_liniste(_liniste_text())
+
+
 def prioritate_cu_liniste(prioritate, acum=None):
     """Orele de liniste (decizia Knowledge `references/decizii/2026-12-05-torq-definitiv.md`, principiul 8): in intervalul
-    `ASISTENT_LINISTE`, ora lui Ion, o notificare `normal` pleaca `silent` (vine fara sunet, pe canalul brieful-ui);
+    din setarile lui Torq (v1.16; altfel `ASISTENT_LINISTE`), ora lui Ion, o notificare `normal` pleaca `silent` (vine fara sunet, pe canalul brieful-ui);
     `urgent` si `silent` raman cum sunt. `ASISTENT_LINISTE=''` opreste regula."""
     interval = _interval_liniste() if prioritate == 'normal' else None
     if not interval:
@@ -1033,7 +1071,9 @@ def _mesaj(r, cu_detalii):
             'rev': _rev(r),
             'loc': r['loc'] if r.get('loc') in LOCURI else 'chat',             # v1.14: unde se arata mesajul (orice rand are `loc` dupa migrarea v50)
             # v1.12: doar cand mesajul le are (cardul inghetat al browserului, evenimentul de predare); celelalte mesaje isi pastreaza forma
-            **{c: r[c] for c in ('browser', 'eveniment') if isinstance(r.get(c), dict)}}
+            **{c: r[c] for c in ('browser', 'eveniment') if isinstance(r.get(c), dict)},
+            # v1.17: doar la `lucreaza` cand lucrarea isi stie totalul; celelalte mesaje isi pastreaza forma
+            **({'pasi_total': r['pasi_total']} if isinstance(r.get('pasi_total'), int) and not isinstance(r.get('pasi_total'), bool) else {})}
 
 
 # --------------------------------------------------------------------------- detalii (v1.2)
@@ -2248,6 +2288,10 @@ def put_mesaj(id_):
         schimba_titlu = 'titlu' in corp
         titlu = _nul_text(corp, 'titlu', 'corpul', MAX_TITLU_MESAJ)
         titlu = titlu.strip() if titlu is not None else None
+        schimba_pasi = corp.get('pasi') is not None            # v1.17: lipsa (sau null) = raman cei de pe disc; `[]` ii goleste
+        pasi = _pasi(corp, 'corpul') if schimba_pasi else None
+        schimba_total = 'pasi_total' in corp                   # v1.17: lipsa = ramane, `null` = se sterge
+        total = _intreg(corp, 'pasi_total', 'corpul', 1, MAX_PASI_TOTAL) if corp.get('pasi_total') is not None else None
     except EroareCorp as e:
         return _eroare(400, str(e))
     if not _RE_MSG.fullmatch(id_):
@@ -2259,10 +2303,18 @@ def put_mesaj(id_):
                 return _eroare(404, 'mesaj necunoscut')
             if rand.get('cine') != 'asistent' or rand.get('tip') != 'lucreaza':
                 return _eroare(409, 'doar mesajele asistentului de tip lucreaza se actualizeaza')
-            if rand.get('text') != text or (schimba_titlu and rand.get('titlu') != titlu):
+            if (rand.get('text') != text or (schimba_titlu and rand.get('titlu') != titlu)
+                    or (schimba_pasi and rand.get('pasi') != pasi) or (schimba_total and rand.get('pasi_total') != total)):
                 rand['text'] = text
                 if schimba_titlu:
                     rand['titlu'] = titlu
+                if schimba_pasi:
+                    rand['pasi'] = pasi
+                if schimba_total:
+                    if total is None:
+                        rand.pop('pasi_total', None)
+                    else:
+                        rand['pasi_total'] = total
                 rand['actualizat'] = _z(_acum())
                 fir.salveaza(rand)
             actualizat = rand.get('actualizat')
@@ -2495,6 +2547,50 @@ def _raspuns_cu_etag(corp, fara=()):
     raspuns.set_etag(amprenta, weak=True)
     raspuns.headers['Cache-Control'] = 'private, no-cache'
     return raspuns
+
+
+def _vedere_setari():
+    return {'reguli': _reguli_text(), 'liniste': _liniste_text() if _interval_liniste() else ''}
+
+
+@asistent_bp.route('/api/asistent/setari', methods=['GET'])
+@login_required
+def get_setari():
+    """v1.16: setarile lui Torq: {reguli: fara|intreaba|lasa|niciodata, liniste: "HH:MM-HH:MM" | ""} (`""` = orele de liniste oprite).
+    Sesiune sau orice Bearer valid (inclusiv dispozitivul: Torqa de pe telefon le citeste si le scrie). Implicit: `intreaba` si `ASISTENT_LINISTE` (altfel 22:00-07:30)."""
+    return jsonify(_vedere_setari())
+
+
+@asistent_bp.route('/api/asistent/setari', methods=['PUT'])
+@login_required
+def put_setari():
+    """v1.16: schimba una sau ambele setari: {reguli?, liniste?}; ce lipseste ramane. `liniste` `""` opreste orele de liniste, altfel
+    `HH:MM-HH:MM` cu inceputul diferit de sfarsit (400 altfel); corp gol sau camp necunoscut: 400. Raspuns 200: starea intreaga,
+    ca la GET. Idempotent."""
+    corp, eroare = _corp_json(MAX_CORP)
+    if eroare:
+        return eroare
+    try:
+        _obiect(corp, 'corpul', CAMPURI_SETARI)
+        if not corp:
+            raise EroareCorp('corpul: cel putin un camp (%s)' % ', '.join(sorted(CAMPURI_SETARI)))
+        reguli = _enum(corp, 'reguli', 'corpul', REGULI) if 'reguli' in corp else None
+        liniste = None
+        if 'liniste' in corp:
+            liniste = _text(corp, 'liniste', 'corpul', 11).strip()
+            if liniste and _parseaza_liniste(liniste) is None:
+                raise EroareCorp('corpul.liniste: HH:MM-HH:MM (inceput diferit de sfarsit) sau "" pentru oprit')
+    except EroareCorp as e:
+        return _eroare(400, str(e))
+    try:
+        if reguli is not None:
+            set_app_setting(CHEIE_REGULI, reguli)
+        if liniste is not None:
+            set_app_setting(CHEIE_LINISTE, liniste)
+    except sqlite3.Error:
+        logger.exception('Asistent: setarile nu se pot scrie')
+        return _eroare(500, 'Eroare la salvarea setarilor.')
+    return jsonify(_vedere_setari())
 
 
 @asistent_bp.route('/api/asistent/fir/<id_>/detalii', methods=['GET'])
@@ -2755,15 +2851,21 @@ def _fir_asistent(corp):
             if tip not in TIPURI_CU_SUGESTII:
                 raise EroareCorp('corpul.sugestii: doar la %s' % '|'.join(TIPURI_CU_SUGESTII))
             sugestii = _sugestii(corp, 'corpul')
-        pasi, durata_s = [], None
-        if corp.get('pasi') is not None or corp.get('durata_s') is not None:
+        pasi, durata_s, pasi_total = [], None, None
+        if corp.get('pasi') is not None or corp.get('durata_s') is not None or corp.get('pasi_total') is not None:
             for camp in ('pasi', 'durata_s'):
                 if corp.get(camp) is not None and tip not in TIPURI_CU_PASI:
                     raise EroareCorp('corpul.%s: doar la %s' % (camp, '|'.join(TIPURI_CU_PASI)))
+            if corp.get('durata_s') is not None and tip == 'lucreaza':
+                raise EroareCorp('corpul.durata_s: doar la %s' % '|'.join(t for t in TIPURI_CU_PASI if t != 'lucreaza'))
+            if corp.get('pasi_total') is not None and tip != 'lucreaza':
+                raise EroareCorp('corpul.pasi_total: doar la lucreaza')
             if corp.get('pasi') is not None:
                 pasi = _pasi(corp, 'corpul')
             if corp.get('durata_s') is not None:
                 durata_s = _intreg(corp, 'durata_s', 'corpul', 0, MAX_DURATA_S)
+            if corp.get('pasi_total') is not None:
+                pasi_total = _intreg(corp, 'pasi_total', 'corpul', 1, MAX_PASI_TOTAL)
         carduri = []
         if corp.get('carduri') is not None:
             if tip not in TIPURI_CU_CARDURI:
@@ -2789,6 +2891,8 @@ def _fir_asistent(corp):
                     'butoane': butoane, 'raspuns_la': raspuns_la, 'stare': None, 'stare_detaliu': None, 'via': None,
                     'optiuni': optiuni, 'masina': masina, 'ref': ref, 'raspuns': None, 'sugestii': sugestii,
                     'pasi': pasi, 'durata_s': durata_s}
+            if pasi_total is not None:                             # ca `carduri`: mesajele fara `pasi_total` isi pastreaza randul de pe disc
+                rand['pasi_total'] = pasi_total
             if loc is not None:                                    # fara `loc` in corp il hotaraste `fir.adauga`, dupa reguli
                 rand['loc'] = loc
             if carduri:
