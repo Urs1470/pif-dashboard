@@ -1,0 +1,10 @@
+/* Adaos Torqa (nu face parte din pdf.js): in modul `bridge=1` aplicatia isi deseneaza singura barele deasupra paginii, deci
+   viewerul isi ascunde bara de sus (cu cautarea, sectiunile si bara secundara) si lasa pagina pe tot cadrul. Clasa
+   `torqaBridge` o pune `torqa-bridge.js`, doar dupa ce `po` a trecut verificarea; fara ea, regulile de mai jos nu fac nimic. */
+html.torqaBridge .toolbar {
+  display: none;
+}
+
+html.torqaBridge #viewerContainer {
+  inset: 0;
+}

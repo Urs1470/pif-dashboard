@@ -35,9 +35,22 @@ MAI PUTIN lista de excluderi; pana azi citea doar notele din dosarele de proiect
    exclus pe calea reala (o legatura din `raw/` spre `raw/clienti/` dispare), iar un `dir` exclus da 403 inainte de 404. Masurat pe 3.000 de
    intrari, token de dispozitiv, prima cerere: 78 ms (SSD, test). Ambele raspunsuri au ETag/304.
 
+8. **Puntea postMessage a viewerului (adaos).** Pe Android aplicatia ruleaza pe `https://localhost`, iar viewerul e iframe pe `pif.iupif.org`:
+   parintele nu poate atinge `window`-ul iframe-ului, deci cautarea, pagina si atingerea trec prin mesaje. `vendor/pdfjs/web/torqa-bridge.js`
+   (modul, dupa `viewer.mjs`) si `torqa-bridge.css` le adauga; singura editare in fisierele pdf.js e cele doua linii din `viewer.html`.
+   Protocolul (v1) e in Torqa, `docs/torqa/vault-pdf-bridge.md`. Fara `?bridge=1` viewerul ramane cel obisnuit si nu trimite nimic. `po` (originea
+   parintelui) trebuie sa fie o origine pura din `cors.py` `ORIGINI` (`https://localhost`, `capacitor://localhost`) sau chiar originea viewerului
+   (Torqa web); altfel scriptul nu face nimic. Iese un singur `postMessage`, cu tinta `po` (sau `event.origin` al comenzii, aceeasi origine);
+   intra doar de la `window.parent` cu `event.origin === po`. Nu pleaca text din document, doar numere si `query`-ul trimis de aplicatie;
+   mesajul de eroare e fix, ca un URL semnat sa nu iasa din viewer. Doua puncte in care sursa pdf.js 6.5.438 difera de documentul Torqa: valorile
+   `FindState` sunt 0 gasit, 1 negasit, 2 trecut prin capat, 3 in curs (documentul le da cu 2 si 3 inversate; scriptul urmeaza sursa), iar
+   `pending` se raporteaza cat timp cautarea nu a vazut toate paginile, nu doar pana la primul rezultat. Originile de dezvoltare
+   (`http://localhost:*`, `http://127.0.0.1:*`) din documentul Torqa nu sunt in lista: Torqa dev ruleaza cu mock-ul din harness.
+
 ## Dupa deploy (neverificat pe serverul real)
 
 - `references/vault-exclude.txt` trebuie adaugat in vault inainte ca telefonul sa citeasca ceva in plus; pana atunci dispozitivul vede tot minus minimul.
 - Primul `/api/vault/search` construieste indexul `tools/.cache/vault-index.sqlite` in oglinda si poate depasi 25 s pe T450: rulat o data
   `python3 tools/vaultq.py --build` in `~/Projects/Knowledge`.
-- Torqa pe Android: viewerul e un iframe cross-origin (`https://localhost` -> `pif.iupif.org`).
+- Torqa pe Android: viewerul e un iframe cross-origin (`https://localhost` -> `pif.iupif.org`); puntea (punctul 8) s-a probat in Chromium cu
+  originile separate (`https://localhost` -> `https://pdf.test`), nu intr-un WebView Android.

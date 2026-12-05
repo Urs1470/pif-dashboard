@@ -15,6 +15,7 @@ Subprocesele (vaultq, kb.py, soffice) sunt simulate; `git` e real (un depozit de
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -895,6 +896,47 @@ class Pdfjs(CuAplicatia):
         self.assertIn("file origin does not match viewer's", mjs)
         self.assertIn('params.get("phrase") === "true"', mjs)
         self.assertIn('params.has("search")', mjs)
+
+    # ------------------------------------------------ puntea postMessage (vendor/pdfjs/web/torqa-bridge.js)
+
+    def test_viewer_html_incarca_puntea_dupa_viewer_mjs(self):
+        html = self.get('/pdfjs/web/viewer.html').get_data(as_text=True)
+        script = '<script src="torqa-bridge.js" type="module"></script>'
+        self.assertIn(script, html)
+        self.assertLess(html.index('src="viewer.mjs"'), html.index(script))  # modulele ruleaza in ordinea din document
+        self.assertLess(html.index('href="viewer.css"'), html.index('href="torqa-bridge.css"'))
+
+    def test_puntea_se_serveste_cu_tipul_si_politica_viewerului(self):
+        for cale, tip in (('web/torqa-bridge.js', 'text/javascript'), ('web/torqa-bridge.css', 'text/css')):
+            r = self.get('/pdfjs/' + cale)
+            self.assertEqual((r.status_code, r.headers['Content-Type'].split(';')[0]), (200, tip), cale)
+            self.assertEqual(r.headers['X-Content-Type-Options'], 'nosniff')
+            self.assertIn("script-src 'self'", r.headers['Content-Security-Policy'])
+            self.assertNotIn('Set-Cookie', r.headers)
+
+    def test_puntea_accepta_doar_originile_din_cors_py(self):
+        from cors import ORIGINI
+        js = self.get('/pdfjs/web/torqa-bridge.js').get_data(as_text=True)
+        lista = re.search(r"const ORIGINI_PERMISE = \[(.*?)\];", js).group(1)
+        self.assertEqual(set(re.findall(r"'([^']+)'", lista)), set(ORIGINI))
+        # aceleasi origini pot incadra viewerul (`frame-ancestors`): lista din JS si politica din server nu se despart
+        csp = self.get('/pdfjs/web/viewer.html').headers['Content-Security-Policy']
+        ancestors = re.search(r"frame-ancestors ([^;]+)", csp).group(1).split()
+        self.assertEqual(set(ancestors) - {"'self'"}, set(ORIGINI))
+
+    def test_puntea_verifica_sursa_si_originea_si_nu_posteaza_cu_stea(self):
+        js = self.get('/pdfjs/web/torqa-bridge.js').get_data(as_text=True)
+        self.assertIn('event.source !== window.parent || event.origin !== po', js)
+        self.assertIn("params.get('bridge') !== '1'", js)
+        self.assertNotRegex(js, r"postMessage\([^)]*['\"]\*['\"]")
+        self.assertEqual(len(re.findall(r"postMessage\(", js)), 1)  # o singura iesire, prin `trimite`, cu tinta explicita
+
+    def test_puntea_nu_ascunde_nimic_fara_clasa_pusa_de_script(self):
+        css = self.get('/pdfjs/web/torqa-bridge.css').get_data(as_text=True)
+        selectori = re.findall(r"^([^\s/}][^{]*)\{", css, re.M)
+        self.assertEqual(len(selectori), 2)
+        for selector in selectori:
+            self.assertTrue(selector.startswith('html.torqaBridge '), selector)
 
     def test_csp_torqa_are_frame_src_si_font_src(self):
         r = self.get('/torqa/nu-exista.js')

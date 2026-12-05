@@ -13,7 +13,12 @@ Ce s-a pastrat din zip (22 MB -> 8,5 MB, ~2,9 MB comprimat in git): `build/` (`p
 `images/`, `locale/locale.json` plus `en-US` si `ro`. S-au scos: toate `*.map`, `debugger.*`, `compressed.tracemonkey-pldi-09.pdf`
 (PDF-ul implicit al viewerului: fara `?file=` viewerul da eroare) si celelalte 112 de limbi (viewerul cade pe engleza incorporata).
 
-Fisierele nu se editeaza: se inlocuiesc cu un build nou, iar versiunea si hash-ul de mai sus se schimba odata cu ele.
+Fisierele pdf.js nu se editeaza: se inlocuiesc cu un build nou, iar versiunea si hash-ul de mai sus se schimba odata cu ele. Adaosuri Torqa
+(nu vin din zip): `web/torqa-bridge.js` si `web/torqa-bridge.css` (puntea postMessage catre aplicatie, vezi
+`docs/decizii/2026-12-05-cititor-vault.md` punctul 8) si cele doua linii care le incarca in `web/viewer.html`
+(`<link ... torqa-bridge.css>` dupa `viewer.css`, `<script ... torqa-bridge.js>` dupa `viewer.mjs`). La un build nou de pdf.js se pastreaza
+cele doua fisiere si se readauga cele doua linii; `teste/test_vault_cititor.py` (clasa `Pdfjs`) pica daca lipsesc. Scriptul foloseste
+`PDFViewerApplication.eventBus`, `findController._pageMatches` / `_dirtyMatch`, `passwordPrompt.open` si `FindState` (0..3): se reverifica la fiecare versiune.
 
-Deschidere: `/pdfjs/web/viewer.html?file=<url semnat din /api/vault/link>#page=N&search=termen&phrase=true`. `file=` trebuie
+Deschidere: `/pdfjs/web/viewer.html?file=<url semnat din /api/vault/link>[&bridge=1&po=<originea aplicatiei>]#page=N&search=termen&phrase=true`. `file=` trebuie
 sa fie pe aceeasi origine cu viewerul (`HOSTED_VIEWER_ORIGINS`, `viewer.mjs`: "file origin does not match viewer's").
