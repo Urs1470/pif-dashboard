@@ -51,7 +51,7 @@ blueprints/
   outlook.py        # PUT /api/outlook/calendar: snapshot-ul Outlook (fisier, nu tabela); il citeste /api/calendar
   actualizari.py    # butonul „Update now” din Torqa: POST /api/actualizari/<sursa> (materiale|mail) deschide o cerere (fisier uploads/actualizari/stare.json), PC-ul de job o preia (/<uid>/preluat, /<uid>/gata, doar masina), ruleaza jobul si raporteaza; expira la 10/40 min
   echipa.py         # planul echipei din Gantt-ul SRP (snapshot-fisier, /api/echipa, cheia `echipa` din /api/calendar); o data pe zi (L-V 08:00, POST /api/echipa/sincronizeaza) citeste si scrie Gantt-ul, doar pe etapele lui Ion
-  app_update.py     # versiunea si APK-ul aplicatiei Android (canale: pif, torqa)
+  app_update.py     # versiunea si APK-ul aplicatiei Android (canal torqa) si bundle-ul web OTA (upload-bundle, bundle, bundle.zip semnat)
   torqa_web.py      # Torqa web (build Angular) la /torqa/: urcare, versiuni, servire (fisierele publice, `.map` cu login)
   asistent.py       # /api/asistent/*: registrul asistentului, actiunile, firul de chat si tokenurile FCM, prezenta masinilor (fisiere sub uploads/asistent/; firul de chat din v49 in tabela `asistent_fir`)
   asistent_fir.py   # magazia firului asistentului in SQLite (tranzactii scurte `BEGIN IMMEDIATE`, `rev`, plafonul de 500); fara rute

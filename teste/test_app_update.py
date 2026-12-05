@@ -178,3 +178,62 @@ class CanalulTorqa(CuAplicatia):
 if __name__ == '__main__':
     import unittest
     unittest.main()
+
+
+def _zip(fisiere):
+    import zipfile
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, 'w') as zf:
+        for nume, continut in fisiere.items():
+            zf.writestr(nume, continut)
+    return b.getvalue()
+
+
+BUNDLE = _zip({'index.html': '<html></html>', 'main-abc.js': 'x'})
+
+
+class BundleulWeb(CuAplicatia):
+    """Bundle-ul OTA: masina urca, dispozitivul citeste meta + un URL semnat, zip-ul se da doar cu el."""
+
+    def setUp(self):
+        super().setUp()
+        self.dir_app = self.dir_temp()
+        self.patch(app_update, 'DIR_APP', self.dir_app)
+
+    def urca(self, bundle=BUNDLE, token=FULL, **camp):
+        date = {'bundle': (io.BytesIO(bundle), 'b.zip'), 'canal': 'torqa', 'versionCode': '1901010960',
+                'versionName': '19.1.0-torqa.1960', 'minNative': '1901010951', **camp}
+        return self.client.post('/api/app/upload-bundle', headers=self.bearer(token) if token else {},
+                                data=date, content_type='multipart/form-data')
+
+    def test_urca_citeste_si_descarca_cu_url_semnat(self):
+        r = self.urca()
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        v = self.client.get('/api/app/bundle?canal=torqa', headers=self.bearer(DEVICE)).get_json()
+        self.assertTrue(v['disponibil'])
+        self.assertEqual((v['versionCode'], v['minNative'], v['size']), (1901010960, 1901010951, len(BUNDLE)))
+        d = self.client.get(v['url'], buffered=True)
+        self.assertEqual(d.status_code, 200)
+        self.assertEqual(d.get_data(), BUNDLE)
+
+    def test_dispozitivul_nu_urca(self):
+        self.assertEqual(self.urca(token=DEVICE).status_code, 401)
+        self.assertEqual(os.listdir(self.dir_app), [])
+
+    def test_zip_fara_index_sau_care_nu_e_zip_e_refuzat(self):
+        self.assertEqual(self.urca(bundle=_zip({'a/index.html': 'x'})).status_code, 400)
+        self.assertEqual(self.urca(bundle=b'nu e zip').status_code, 400)
+        self.assertEqual(os.listdir(self.dir_app), [])
+
+    def test_fara_semnatura_sau_cu_alta_semnatura_nu_se_da(self):
+        self.urca()
+        v = self.client.get('/api/app/bundle?canal=torqa', headers=self.bearer(DEVICE)).get_json()
+        stricat = v['url'][:-4] + ('0000' if not v['url'].endswith('0000') else '1111')
+        self.assertEqual(self.client.get(stricat).status_code, 401)
+        self.assertEqual(self.client.get('/api/app/bundle.zip?canal=torqa').status_code, 401)
+        self.assertEqual(self.client.get('/api/app/bundle.zip?canal=torqa&exp=1&sig=x').status_code, 401)
+
+    def test_meta_fara_sesiune_e_refuzata_si_lipsa_spune_indisponibil(self):
+        self.assertEqual(self.client.get('/api/app/bundle?canal=torqa').status_code, 401)
+        v = self.client.get('/api/app/bundle?canal=torqa', headers=self.bearer(DEVICE)).get_json()
+        self.assertEqual(v, {'disponibil': False})

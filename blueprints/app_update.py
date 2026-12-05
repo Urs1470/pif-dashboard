@@ -192,3 +192,141 @@ def app_apk():
         download_name='%s-%s.apk' % (CANALE[canal][2], m.get('versionName') or 'latest'),
         conditional=True,
     )
+
+
+# ============ BUNDLE WEB (actualizare OTA) ============
+#
+# DE CE. O reparatie de interfata nu cere APK: aplicatia isi poate schimba singura fisierele
+# web (pluginul `@capawesome/capacitor-live-update` din Torqa). Livrarea urca aici zip-ul
+# build-ului web al aplicatiei Android (`dist/browser`, `index.html` la radacina), iar
+# aplicatia il descarca la pornire si la revenire, fara dialog de instalare.
+#
+# COMPATIBILITATEA cu carcasa nativa: `minNative` e versionCode-ul primului APK pe care merge
+# bundle-ul (ultimul APK cu cod nativ schimbat). Un telefon cu APK mai vechi nu-l aplica: ii
+# trebuie intai APK-ul. Dupa un APK nou, pluginul revine singur la fisierele din APK.
+#
+# DESCARCAREA nu poate trimite antetul Authorization (pluginul primeste doar un URL), deci
+# `GET /api/app/bundle` (sesiune sau token) da un URL semnat cu cheia aplicatiei, valabil
+# BUNDLE_URL_TTL secunde, legat de canal si de sha256-ul bundle-ului: altul nu se poate cere cu el.
+
+BUNDLE_FISIERE = {'torqa': ('torqa-bundle.zip', 'torqa-bundle-meta.json')}
+MAX_BUNDLE = 80 * 1024 * 1024
+BUNDLE_URL_TTL = 15 * 60
+
+
+def _cai_bundle(canal):
+    zip_, meta = BUNDLE_FISIERE[canal]
+    return os.path.join(DIR_APP, zip_), os.path.join(DIR_APP, meta)
+
+
+def _meta_bundle(canal):
+    try:
+        with open(_cai_bundle(canal)[1], encoding='utf-8') as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _semnatura_bundle(canal, sha, exp):
+    from flask import current_app
+    import hmac
+    cheie = current_app.secret_key
+    if isinstance(cheie, str):
+        cheie = cheie.encode('utf-8')
+    return hmac.new(cheie, ('bundle:%s:%s:%d' % (canal, sha, exp)).encode('ascii'), hashlib.sha256).hexdigest()
+
+
+@app_update_bp.route('/api/app/upload-bundle', methods=['POST'])
+def app_upload_bundle():
+    """Urca bundle-ul web al aplicatiei. Doar tokenul de masina (prefixul `/api/app/upload` din
+    DEVICE_TOKEN_DENIED il refuza dispozitivului). Campuri: canal, versionCode, versionName,
+    minNative, fisierul `bundle` (zip cu `index.html` la radacina)."""
+    import zipfile
+    if not _check_api_token():
+        return jsonify({'error': 'Unauthorized'}), 401
+    canal, eroare = _canal_cerut(request.form.get('canal'))
+    if eroare:
+        return eroare
+    f = request.files.get('bundle')
+    if f is None:
+        return jsonify({'error': 'Lipseste fisierul (camp `bundle`).'}), 400
+    cod = (request.form.get('versionCode') or '').strip()
+    minim = (request.form.get('minNative') or '').strip()
+    nume = (request.form.get('versionName') or '').strip()
+    if not cod.isdigit() or not minim.isdigit():
+        return jsonify({'error': 'versionCode si minNative trebuie sa fie numere.'}), 400
+    if not re.fullmatch(r'[0-9A-Za-z.\-_]{1,40}', nume or ''):
+        return jsonify({'error': 'versionName invalid.'}), 400
+
+    cale_zip, cale_meta = _cai_bundle(canal)
+    os.makedirs(DIR_APP, exist_ok=True)
+    tmp = cale_zip + '.nou'
+    f.save(tmp)
+    marime = os.path.getsize(tmp)
+    try:
+        if marime > MAX_BUNDLE:
+            raise ValueError(f'prea mare ({marime // 1024 // 1024} MB)')
+        try:
+            with zipfile.ZipFile(tmp) as zf:
+                if 'index.html' not in zf.namelist():
+                    raise ValueError('zip-ul nu are index.html la radacina')
+        except zipfile.BadZipFile:
+            raise ValueError('nu e un zip')
+        h = hashlib.sha256()
+        with open(tmp, 'rb') as fh:
+            for bloc in iter(lambda: fh.read(1 << 20), b''):
+                h.update(bloc)
+    except ValueError as e:
+        os.remove(tmp)
+        return jsonify({'error': str(e)}), 400
+
+    os.replace(tmp, cale_zip)
+    meta = {
+        'versionCode': int(cod),
+        'versionName': nume,
+        'minNative': int(minim),
+        'size': marime,
+        'sha256': h.hexdigest(),
+        'at': datetime.now().isoformat(timespec='seconds'),
+    }
+    with open(cale_meta, 'w', encoding='utf-8') as fh:
+        json.dump(meta, fh, ensure_ascii=False, indent=2)
+    logger.info('App bundle [%s]: urcat %s (%s, minNative %s), %d KB', canal, nume, cod, minim, marime // 1024)
+    return jsonify({'ok': True, **meta})
+
+
+@app_update_bp.route('/api/app/bundle', methods=['GET'])
+@login_required
+def app_bundle():
+    """Bundle-ul web disponibil, cu URL-ul semnat de descarcare. `?canal=torqa` obligatoriu."""
+    import time
+    canal, eroare = _canal_cerut(request.args.get('canal'))
+    if eroare:
+        return eroare
+    m = _meta_bundle(canal)
+    if not m or not os.path.isfile(_cai_bundle(canal)[0]):
+        return jsonify({'disponibil': False})
+    exp = int(time.time()) + BUNDLE_URL_TTL
+    url = '/api/app/bundle.zip?canal=%s&exp=%d&sig=%s' % (canal, exp, _semnatura_bundle(canal, m['sha256'], exp))
+    return jsonify({'disponibil': True, **m, 'url': url})
+
+
+@app_update_bp.route('/api/app/bundle.zip', methods=['GET'])
+def app_bundle_zip():
+    """Zip-ul bundle-ului, doar cu semnatura data de `GET /api/app/bundle` (fara sesiune)."""
+    import hmac
+    import time
+    # Semnatura e credentialul: lipsa ei, una gresita sau expirata dau 401, ca orice ruta de API
+    # fara login (garda din teste/test_retragere.py). Abia cu ea valida conteaza restul.
+    canal = _canal(request.args.get('canal') or '')
+    exp = request.args.get('exp', '')
+    sig = request.args.get('sig', '')
+    m = _meta_bundle(canal) if canal else None
+    if (not m or not exp.isdigit() or not time.time() <= int(exp) <= time.time() + BUNDLE_URL_TTL + 60
+            or not hmac.compare_digest(sig, _semnatura_bundle(canal, m['sha256'], int(exp)))):
+        return jsonify({'error': 'Unauthorized'}), 401
+    cale_zip = _cai_bundle(canal)[0]
+    if not os.path.isfile(cale_zip):
+        return jsonify({'error': 'Niciun bundle urcat.'}), 404
+    return send_file(cale_zip, mimetype='application/zip', as_attachment=False, conditional=True,
+                     max_age=0)
