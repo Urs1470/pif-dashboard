@@ -37,7 +37,7 @@ o data per clona: `git config core.hooksPath .githooks`.
 ```
 app.py              # intrare Flask, auth PIN, CSP (nonce, fara surse externe), rate limit pe IP-ul din
                     #   socket (CF-Connecting-IP doar de la proxy de incredere), webhook deploy; / duce la /torqa/
-database.py         # schema v49, migrari v1-v49 idempotente, WAL
+database.py         # schema v50, migrari v1-v50 idempotente, WAL
 utils.py            # login_required, UUID, app_settings, norm_date, tokenurile de masina/dispozitiv
 csrf.py labels.py   # CSRF double-submit; etichetele de status
 ratelimit.py        # limita de PIN pe fisier SQLite separat (comuna workerilor, peste redeploy)
@@ -54,7 +54,8 @@ blueprints/
   app_update.py     # versiunea si APK-ul aplicatiei Android (canal torqa) si bundle-ul web OTA (upload-bundle, bundle, bundle.zip semnat)
   torqa_web.py      # Torqa web (build Angular) la /torqa/: urcare, versiuni, servire (fisierele publice, `.map` cu login)
   asistent.py       # /api/asistent/*: registrul asistentului, actiunile, firul de chat si tokenurile FCM, prezenta masinilor (fisiere sub uploads/asistent/; firul de chat din v49 in tabela `asistent_fir`)
-  asistent_fir.py   # magazia firului asistentului in SQLite (tranzactii scurte `BEGIN IMMEDIATE`, `rev`, plafonul de 500); fara rute
+  asistent_fir.py   # magazia firului asistentului in SQLite (tranzactii scurte `BEGIN IMMEDIATE`, `rev`, plafonul pe `loc`: chat 500, restul 300); fara rute
+  asistent_loc.py   # `loc` al unui mesaj din fir (chat|lucru|activitate|sistem|idei): cele 9 reguli, completarea randurilor vechi la migrarea v50; nu importa nimic din proiect
   fcm.py            # transportul FCM HTTP v1 (JWT RS256 cu biblioteca standard), folosit de asistent.py; nu are rute
 
 templates/login.html  static/login.css   # singura pagina randata de server (PIN)

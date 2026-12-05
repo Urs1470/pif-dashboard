@@ -5,7 +5,7 @@ laptop-server), un fir de chat cu asistentul (mesajele lui Ion devin taskuri în
 vin înapoi în fir) și notificări push native prin FCM. pif-dashboard e doar **depozitul și poșta**: stochează
 registrul, acțiunile, firul și tokenurile și trimite push-ul. Nu rulează LLM și nu creează taskuri.
 Codul: `blueprints/asistent.py` (rutele), `blueprints/fcm.py` (transportul FCM, doar bibliotecă standard). v1.1 (aditiv: `ref`, `tinta`,
-`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”. v1.7 (aditiv: `pasi` și `durata_s` pe răspuns, butonul Stop, poze și PDF atașate la mesaj, `capabilitati` în `GET`): secțiunea „v1.7”. v1.8 (aditiv: conversația vocală cu Torq intră în același fir, `POST /api/asistent/fir/voce`, `sursa: voce`): secțiunea „v1.8”. v1.9 (aditiv, cu o schimbare de sens la `push`: `rev`, `?dupa=` și `ETag` pe `GET /api/asistent`, fluxul `GET /api/asistent/evenimente`, push-ul trimis din fundal): secțiunea „v1.9”. v1.10 (aditiv: `carduri` pe mesajul `brief`, `POST /api/asistent/fir/<id>/carduri/<card_id>` cu „da” / „nu”, `card` pe răspunsul lui Ion): secțiunea „v1.10”. v1.11 (aditiv: `resurse` în prezența mașinilor, cât de ocupat e fiecare PC, pentru plasarea lucrărilor cozii): secțiunea „v1.11”. v1.13 (aditiv: fișiere în fir în ambele sensuri, adică atașamentele cresc la GIF, xlsx, docx, pptx, md, csv, txt, își păstrează numele, se pot pune și pe mesajul asistentului, iar mesajele primesc `fisiere`): secțiunea „v1.13”.
+`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”. v1.7 (aditiv: `pasi` și `durata_s` pe răspuns, butonul Stop, poze și PDF atașate la mesaj, `capabilitati` în `GET`): secțiunea „v1.7”. v1.8 (aditiv: conversația vocală cu Torq intră în același fir, `POST /api/asistent/fir/voce`, `sursa: voce`): secțiunea „v1.8”. v1.9 (aditiv, cu o schimbare de sens la `push`: `rev`, `?dupa=` și `ETag` pe `GET /api/asistent`, fluxul `GET /api/asistent/evenimente`, push-ul trimis din fundal): secțiunea „v1.9”. v1.10 (aditiv: `carduri` pe mesajul `brief`, `POST /api/asistent/fir/<id>/carduri/<card_id>` cu „da” / „nu”, `card` pe răspunsul lui Ion): secțiunea „v1.10”. v1.11 (aditiv: `resurse` în prezența mașinilor, cât de ocupat e fiecare PC, pentru plasarea lucrărilor cozii): secțiunea „v1.11”. v1.13 (aditiv: fișiere în fir în ambele sensuri, adică atașamentele cresc la GIF, xlsx, docx, pptx, md, csv, txt, își păstrează numele, se pot pune și pe mesajul asistentului, iar mesajele primesc `fisiere`): secțiunea „v1.13”. v1.14 (aditiv, cu o coloană nouă în baza firului, schema v50: `loc` pe fiecare mesaj, adică în ce filă din Torqa se arată: `chat`, `lucru`, `activitate`, `sistem`, `idei`; chatul rămâne unul singur): secțiunea „v1.14”.
 
 Trei părți vorbesc prin pif-dashboard (fișiere ca `blueprints/sistem.py`, fără tabele, fără migrare):
 - **asistentul** de pe laptop-server (`tools/asistent/atentie.py` în Knowledge), cu tokenul de MAȘINĂ;
@@ -124,6 +124,7 @@ autentificării (sesiune cu PIN, token de dispozitiv, token de mașină); `null`
 `actualizat` (aditiv, v1.5): momentul ultimei editări (`PUT /api/asistent/fir/<id>`), `null` cât mesajul n-a fost editat.
 `pasi` (listă, `[]`), `durata_s` (întreg sau `null`), `oprire_ceruta` (ISO sau `null`) și `atasamente` (listă de id-uri, `[]`) (aditiv, v1.7): vezi secțiunea „v1.7”.
 `fisiere` (listă de `{id, nume, tip, marime}`, `[]`) (aditiv, v1.13): vezi secțiunea „v1.13”.
+`loc` (`chat|lucru|activitate|sistem|idei`, pe fiecare mesaj) (aditiv, v1.14): vezi secțiunea „v1.14”.
 
 ## Push FCM (în backend)
 
@@ -702,6 +703,71 @@ cunoaște extensiile noi), iar un mesaj cu `atasamente` pe rândul asistentului 
 - Cadrul înghețat din v1.12 (`_ataseaza_cadru_inghetat`) se scrie ca până acum, `a_<id>.jpg` fără `.json`; se găsește, se servește cu numele `<id>.jpg` și intră în numărătoarea pe oră ca până acum.
 
 Rollback: `git revert` al commitului v1.13. Fără schemă, fără migrare.
+
+## v1.14 (2026-12-05, aditiv): un singur chat, fiecare mesaj cu locul lui (`loc`)
+
+Ion, 2026-12-05: **„Da, chat unic”.** Firul lui Torq din Torqa devine un chat minimalist. Până acum fiecare mesaj ajungea în chat: în ultimele 8 zile, **310 din 499** de mesaje din fir erau
+ieșire de sistem (151 `info`, 73 `lucreaza`, 62 `rezultat`, 24 `alerta`). De acum fiecare mesaj are un LOC, hotărât de server, iar Torqa desenează în chat doar mesajele `chat`; restul merg în alte file.
+Torq păstrează un singur context: `loc` spune doar UNDE se arată un mesaj, nu cui aparține. Canalele (fire pe proiect, filtru în client) le scoate Torqa; serverul nu le-a avut niciodată.
+Numărul: contractul scris de coordonator îl numea v1.13, dar v1.13 era deja luat (fișierele în fir); `loc` e v1.14. Torqa detectează serverul doar prin capabilitatea `loc`, deci numărul e documentație.
+Codul: `blueprints/asistent_loc.py` (regulile, o singură dată), `blueprints/asistent_fir.py` (la scriere, plafonul), `blueprints/asistent.py` (câmpul, filtrul, capabilitatea), `database.py` (schema v50).
+
+**1. Locurile.**
+
+| `loc` | unde se arată | ce intră |
+|---|---|---|
+| `chat` | chatul | conversația: mesajele lui Ion, răspunsurile, întrebările, brieful, rezultatele cerute de Ion |
+| `lucru` | tabul Work | liniile de progres ale unei lucrări (`lucreaza`, `asteapta`), „Lucrarea … e terminată/oprită/eșuată. „Continuă” o reia…”, „Am reluat lucrarea…”, „Am mutat taskul pe Server…” |
+| `activitate` | System › Activity, listă liniștită, fără insemn | rezultate pe care nu le-a cerut nimeni în chat (joburi de noapte, muncă autonomă, „Noaptea trecută: …”), orice alt `info` fără legături |
+| `sistem` | System › Needs you | ce cere atenția lui Ion: orice `alerta`, „Claude e delogat pe X”, limita de utilizare atinsă, rezerva („rezerva”) pornită/oprită, schimbări ale regulilor de bază cu Undo |
+| `idei` | tabul Ideas | „Lotul de idei e publicat: Torqa …”, „Livrarea lotului de idei s-a oprit…” |
+
+**2. Regulile** (serverul le aplică la fiecare scriere, când corpul nu are `loc`; prima care se potrivește câștigă):
+1. `cine == 'ion'` → `chat`.
+2. `tip == 'brief'` → `chat`.
+3. `tip == 'alerta'` → `sistem`.
+4. `raspuns_la` arată un mesaj P care există în fir:
+   - P în `chat`: `lucreaza` și `asteapta` → `lucru`; `info` CU `task_id` → `lucru`; orice altceva (`raspuns`, `intrebare`, `rezultat`, `info` fără `task_id`) → `chat`;
+   - P în alt loc: mesajul ia locul lui P.
+5. Fără `raspuns_la` utilizabil (lipsește sau arată un mesaj care nu mai e în fir), dar cu `task_id`: se caută cel mai vechi mesaj anterior cu același `task_id`. Lucrarea e „cerută” dacă mesajul acela
+   (sau mesajul la care el răspunde) e în `chat`. Cerută: `rezultat` → `chat`, orice altceva → `lucru`. Necerută (sau fără mesaj anterior): `rezultat` → `activitate`, orice altceva → `lucru`.
+   (Mesajul lui Ion poartă `task_id` de când conducătorul îl trece pe `preluat`, deci rezultatul unei lucrări începute de Ion ajunge în chat.)
+6. `tip == 'rezultat'` → `activitate`.
+7. `lucreaza` sau `asteapta` → `lucru`.
+8. `info` → `activitate`.
+9. orice altceva (`raspuns`, `intrebare` fără legături) → `chat`.
+
+**3. `loc` explicit.** Mesajul asistentului (token de mașină) poate trimite `loc` în corp: una din cele 5 valori, altfel 400 `corpul.loc: una din chat|lucru|activitate|sistem|idei`, fără nicio scriere. Câștigă în fața regulilor;
+`null` = ca și cum n-ar fi trimis. Câmpul e acceptat și de la Ion (sesiune, token de dispozitiv sau de mașină cu `cine: ion`), dar valoarea lui se ignoră, oricare ar fi: mesajul lui Ion e mereu `chat` (nu se respinge). Mesajele pe care
+le scrie serverul trec prin aceleași reguli: întrebarea de la expirarea preluării și linia „I logged in…” sunt `chat`; cardul înghețat al browserului (`info`, v1.12) se scrie cu `loc: chat` explicit. Regula se aplică în magazia firului
+(`Tranzactie.adauga`), deci și importul din `fir.jsonl` și transcrierea vocală (v1.8) o primesc. `PUT /api/asistent/fir/<id>`, `.../detalii`, `.../stare`, răspunsul la întrebare și Stop nu schimbă `loc`.
+
+**4. Citirea.** Fiecare mesaj din `GET /api/asistent` (tot firul, `?dupa=`), `fir/noi` și fluxul SSE poartă `loc`. `GET /api/asistent?loc=chat,lucru` (listă separată prin virgulă; spațiile se taie, duplicatele se ignoră; o valoare
+necunoscută sau un element gol → 400): `fir` conține doar mesajele acelor locuri, ultimele 100 DINTRE ELE (nu ultimele 100 din tot firul, apoi filtrate), apoi, la `?dupa=`, cele cu `rev` mai mare. `fir_rev` rămâne cel al întregului fir (clientul
+cu filtru nu pierde nimic dacă schimbă filtrul). Fără parametru: tot firul, ca până acum. `capabilitati` primește `"loc"` (după `fisiere`, înaintea lui `preluare` când e permis).
+
+**5. Plafonul, pe fiecare loc.** Până acum firul ținea 500 de rânduri în total. Acum: `chat` 500, fiecare alt loc 300, cele mai vechi cad primele; un loc plin nu scoate mesaje din alt loc. Protecțiile rămân cum erau, pe fiecare loc: cad întâi mesajele terminate; nu cad
+mesajele lui Ion `nou`/`preluat`, întrebările fără răspuns (`deschisa`) și întrebarea la care s-a răspuns chiar acum; abia când tot locul e muncă deschisă cade cel mai vechi (ca înainte). Mesajul abia scris nu cade niciodată.
+
+**6. Push.** Neschimbat: serverul n-a avut niciodată valori implicite de push pe `tip`; un mesaj pleacă în notificare doar când corpul are `push` (`{prioritate}`), indiferent de `loc`. Deci `lucru`, `activitate` și `idei` nu trimit niciodată fără `push` explicit,
+iar `sistem` și `chat` se poartă cum se purtau (tot la cerere). Alegerea de a cere push pe un mesaj rămâne a conducătorului. Mesajele lui Ion și cele scrise de server nu trimit push.
+
+**7. Schema v50 și mesajele vechi.** `asistent_fir.loc TEXT` (la capătul tabelei, NULL-abilă) și `idx_asistent_fir_loc (loc, pos)`; `loc` stă și în documentul din `rand`. Migrarea v49→v50 (și self-heal-ul de la pornire, și magazia firului când baza e înlocuită
+cu `db-upload`) adaugă coloana și completează o singură dată fiecare rând fără `loc`, în ordinea firului (`pos`), cu aceleași reguli (un mesaj nou vede în reguli rândurile dinaintea lui, inclusiv cele completate acum). Idempotent: un rând care are deja
+`loc` nu se atinge (dar intră în context); un document care are `loc` și coloană goală își pune doar coloana; un document ilizibil primește `chat` doar în coloană. Rândurile completate primesc `rev` nou, în ordinea firului, ca un client cu `?dupa=` să
+afle `loc` și pe mesajele vechi. Pe o bază fără rânduri nu face nimic.
+Pe un fir cu doar tipurile din brief (60 Ion, 100 `raspuns`, 20 `intrebare`, 9 `brief`, 151 `info`, 73 `lucreaza`, 62 `rezultat`, 24 `alerta`, fără legături `raspuns_la`/`task_id`) completarea dă `chat` 189, `activitate` 213, `lucru` 73, `sistem` 24 (fixtură
+sintetică; legăturile reale mută o parte din `info`, `lucreaza` și `rezultat` spre `lucru` sau `chat`).
+
+**8. Alegeri unde contractul tace.**
+- Un `asteapta` sau o `intrebare` cu `task_id` și fără `raspuns_la` merge în `lucru` (regula 5: „orice altceva decât `rezultat`”), chiar dacă așteaptă răspunsul lui Ion; un `asteapta` fără nicio legătură (regula 7) la fel. Clientul care vrea să arate întrebările deschise
+  oriunde se află le poate cere cu `?loc=` pe toate locurile și le recunoaște după `optiuni` fără `raspuns`.
+- Căutarea celui mai vechi mesaj cu `task_id` scanează firul (`json_extract`, fără coloană): 0,18 ms pe un fir de 1500 de rânduri (măsurat), deci fără index nou.
+- Un `loc` din document care nu e una din cele 5 valori (nu se poate ajunge aici prin rute) se hotărăște din nou, ca la un mesaj nou.
+
+**9. Compatibilitate și rollback.** Aditiv pentru APK-ul instalat: un Torqa vechi ignoră `loc` și vede tot firul ca înainte (`?loc=` e opțional). Singura schimbare vizibilă fără clientul nou e plafonul: un fir poate ține acum, în total, până la 1 700 de rânduri
+(500 + 4 × 300) în loc de 500, iar `GET` dă tot ultimele 100 din tot firul. Rollback: `git revert`; coloana `loc` și `loc`-ul din documente rămân neutilizate, iar codul vechi (`INSERT` fără `loc`) merge pe tabela nouă; un `db-upload` al unei baze v49 peste cod v50 își
+primește coloana și completarea la pornire.
 
 ## Ce nu intră
 
