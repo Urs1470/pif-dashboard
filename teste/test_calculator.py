@@ -661,16 +661,15 @@ class Expirare(Calculator):
         self.assertEqual(len(self.intrebari()), 1)
 
 
-# --------------------------------------------------------------------------- `preluat_la` (ce a ramas din cardul inghetat, scos in v1.18)
+# --------------------------------------------------------------------------- sfarsitul turei (cardul inghetat si `preluat_la`, scoase in v1.18)
 
-class PreluatLa(Calculator):
+class SfarsitulTurei(Calculator):
 
-    def test_preluat_la_se_pune_cand_conducatorul_preia_mesajul(self):
+    def test_preluarea_nu_mai_scrie_preluat_la(self):
         id_ = self.scrie_ion(text='Fa ceva in browser').get_json()['id']
         self.assertEqual(self.stare(id_, 'preluat').status_code, 200)
         rand = [r for r in self.randuri('fir.jsonl') if r['id'] == id_][0]
-        self.assertEqual(rand['preluat_la'], '2026-11-22T08:00:00Z')
-        self.assertNotIn('preluat_la', [m for m in self.fir() if m['id'] == id_][0], 'campul nu iese in contract')
+        self.assertNotIn('preluat_la', rand, 'campul il citea doar cardul inghetat')
 
     def test_sfarsitul_turei_nu_ataseaza_cadrul_si_nu_pune_browser_pe_niciun_mesaj(self):
         """v1.18: cu un cadru mai nou decat tura, `gata` si `eroare` nu mai copiaza nimic si nu mai adauga mesaje."""

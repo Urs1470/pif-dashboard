@@ -860,7 +860,7 @@ Ce nu mai face:
 - **Cheia `browser` nu mai iese** în `GET /api/asistent`, `fir/noi` și fluxul SSE, nici pe rândurile vechi care o au pe disc; `eveniment` (predarea) rămâne.
 
 Ce rămâne neschimbat: `cadru.jpg` și `browser.json` (le scrie proxy-ul) se citesc în continuare, pentru `GET /api/asistent/calculator` (câmpul `browser` al acelui răspuns, alt câmp decât cel al mesajului) și
-`GET …/calculator/cadru`, adică pentru browserul viu din Torqa. `preluat_la` se scrie în continuare pe mesajul lui Ion (nu iese în `GET`), dar nu îl mai citește nimeni.
+`GET …/calculator/cadru`, adică pentru browserul viu din Torqa. Pleacă și `preluat_la`, pe care îl citea doar cardul: preluarea nu-l mai scrie (rândurile vechi îl păstrează, nu iese în `GET`).
 
 **Compatibilitate.** Scoatere de câmp, dar fără cititor: Torqa nu citea `browser` pe mesaj. Un Torqa vechi care l-ar fi citit arată rândul „My browser, as I left it.” doar pe mesajele deja scrise (nu mai apar altele).
 Capabilitățile nu se schimbă. Fără schemă, fără migrare: rândurile vechi își păstrează `browser` pe disc (inofensiv, nu se mai servește), iar atașamentele `a_<id>.jpg` rămân și se servesc.

@@ -90,9 +90,9 @@
 # v1.12 (calculatorul lui Torq si Take over; rutele sunt in `blueprints/calculator.py`): `GET /api/asistent/calculator` (ultimul cadru din browserul lui Torq si starea
 # preluarii), `.../calculator/cadru` (JPEG, ETag, 304), `POST .../calculator/preluare`, `.../preluare/bilet`, `.../predare` (Ion preia browserul de pe telefon si il da inapoi; refuza
 # tokenul de masina cu 403, 409 cat o tura ruleaza). Aici: `fir/noi` da `[]` cat preluarea e `pornire|activ` (conducatorul nu primeste mesaje cat Ion tasteaza in browser);
-# `preluat_la` pe mesajul lui Ion (cand l-a preluat conducatorul); `eveniment` (`{fel: predare, origine, la, parola_neimpartita}` pe mesajul lui Ion de la predare) apare in mesaj
+# `eveniment` (`{fel: predare, origine, la, parola_neimpartita}` pe mesajul lui Ion de la predare) apare in mesaj
 # doar cand exista (celelalte mesaje isi pastreaza forma). `capabilitati`: `calculator`. Fara schema, fara migrare. (v1.12 mai punea la sfarsitul turei un card inghetat,
-# `browser {cadru, url, titlu, urma}`, pe ultimul mesaj al lui Torq; a plecat in v1.18.)
+# `browser {cadru, url, titlu, urma}`, pe ultimul mesaj al lui Torq, si `preluat_la` pe al lui Ion, doar pentru card; au plecat in v1.18.)
 #
 # v1.13 (fisiere in fir, in ambele sensuri; decizia 2026-11-22-asistent-in-torqa.md, sectiunea v1.13): `POST /api/asistent/atasamente` primeste si GIF, xlsx, docx, pptx
 # (ZIP cu membrii potriviti, fara macro-uri), Markdown, CSV si text UTF-8 (tipul tot dupa octeti; numele conteaza doar la texte; HTML, SVG, executabile, ZIP necunoscut,
@@ -2207,8 +2207,6 @@ def post_stare(id_):
                 if stare not in TRANZITII.get(curenta, ()):
                     return _eroare(409, 'tranzitie nepermisa: %s -> %s' % (curenta, stare))
                 rand['stare'] = stare
-                if stare == 'preluat':
-                    rand['preluat_la'] = _z(_acum())          # v1.12: de cand ruleaza tura (preluarea browserului refuza cat dureaza)
                 if task_id is not None:
                     rand['task_id'] = task_id
                 if mesaj is not None:
