@@ -56,6 +56,18 @@ MAI PUTIN lista de excluderi; pana azi citea doar notele din dosarele de proiect
    (`Vary: Origin` pe toate raspunsurile, 404 inclus): un font dintr-un stylesheet de pe alta origine (aplicatia pe `https://localhost`, serverul
    pe `pif.iupif.org`) se incarca in mod CORS. Probat in Chromium (css + js + fonturi de pe alta origine, formule randate, diagrama randata).
 
+10. **Toate fisierele (2026-12-06; inlocuieste regula extensiilor din 2 si 7).** Ion vrea in cititor tot ce vedea in Obsidian. `files` din arbore e
+    orice fisier urmarit de git in afara de `.md` (orice extensie, si fara; fara componente ascunse). `raw/` se listeaza DIN DISC
+    (`_parcurge_raw`: fisiere obisnuite sub `realpath(oglinda/raw)`, fara componente ascunse, folderele-legatura nu se urmaresc, o legatura spre
+    fisier doar daca realpath-ul ei sta in oglinda sau in `raw/`, ca la `_rezolva_vault`), cel mult o data pe minut; manifestul doar adauga `pages`,
+    `doc`, `rev` (null daca lipsesc), deci un manifest lipsa nu mai da 503 si nu mai exista gratia de 60 s. ETag-ul lui `raw/` poarta si
+    marimea fiecarui fisier. `/api/vault/link` si `/vault-file/` nu mai dau 415: tipul vine din `EXT_PERMISE` (ca pana acum), din `EXT_TEXT`
+    (`text/plain; charset=utf-8`, inline; si html, js, xml se vad ca text) sau e `application/octet-stream` cu `attachment`; tot ce nu e imagine/PDF
+    sau Office primeste `Content-Security-Policy: sandbox`. Consecinta de stiut: tokenul de dispozitiv citeste acum orice fisier din oglinda care
+    nu e pe lista de excluderi (si `.json`, `.py`, `.ps1` din `references/`); ce nu trebuie sa vada telefonul se pune in `references/vault-exclude.txt`.
+    Masurat: 8.020 de fisiere intr-un arbore pe tmpfs se parcurg in 16 ms (pe Insync, neverificat); arborele cu 1.455 de fisiere non-`.md` din
+    vault-ul de lucru, 60 ms la prima cerere.
+
 ## Dupa deploy (neverificat pe serverul real)
 
 - `references/vault-exclude.txt` trebuie adaugat in vault inainte ca telefonul sa citeasca ceva in plus; pana atunci dispozitivul vede tot minus minimul.

@@ -163,8 +163,8 @@ caile din lista de excluderi, pe nicio ruta, iar scrierile (alt verb decat GET/H
 
 | ruta | auth | raspuns |
 |---|---|---|
-| `GET /api/vault/tree` | sesiune, masina, dispozitiv | `{commit, count, notes:[{path,title,size,mtime}], file_count, files:[{path,name,ext,size,mtime}]}`; `notes` = `.md` urmarite de git, `files` = pdf, imagini si Office urmarite de git (aceleasi excluderi); `ETag` (304) |
-| `GET /api/vault/raw?dir=` | idem | `{dir, count, folders:[{name,count}], files:[{path,name,ext,size,pages,doc,rev}]}`; din `references/data/raw-manifest.jsonl` (doar extensiile permise, doar ce exista pe disc, cache pe mtime+marime); `dir` relativ la `raw/`, gol = radacina; `files` = direct din `dir`, `folders` = subfoldere cu numarul recursiv, `count` = recursiv; `path` = `raw/...`; `ETag` (304); 503 `manifest_lipsa` |
+| `GET /api/vault/tree` | sesiune, masina, dispozitiv | `{commit, count, notes:[{path,title,size,mtime}], file_count, files:[{path,name,ext,size,mtime}]}`; `notes` = `.md` urmarite de git, `files` = orice alt fisier urmarit de git, cu orice extensie sau fara (`ext` = ''), fara componente ascunse (aceleasi excluderi); `ETag` (304) |
+| `GET /api/vault/raw?dir=` | idem | `{dir, count, folders:[{name,count}], files:[{path,name,ext,size,pages,doc,rev}]}`; lista vine DIN DISC (orice fisier obisnuit de sub `realpath(oglinda/raw)`, orice extensie, fara componente ascunse, folderele-legatura nu se urmaresc; parcurgere cel mult o data pe minut), `size` e de pe disc, iar `pages`/`doc`/`rev` din `references/data/raw-manifest.jsonl` sunt `null` unde manifestul nu are fisierul sau lipseste (lista nu depinde de el); `dir` relativ la `raw/`, gol = radacina; `files` = direct din `dir`, `folders` = subfoldere cu numarul recursiv, `count` = recursiv; `path` = `raw/...`; `ETag` (304; se schimba cu fisierele de pe disc si cu manifestul) |
 | `GET /api/vault/note?path=` | idem | `{path,title,content,mtime}`; `/api/obsidian/note` da acelasi lucru |
 | `GET /api/vault/search?q&kind&n` | idem | `{query,count,results:[{path,line,title,snippet,zone}]}`; `kind`: job, personal, notes, references, inbox; n 1-25 (8) |
 | `GET /api/vault/term?q&family&n` | idem | `{query,family,count,results:[{kind,pdf,page,snippet,verified,...}]}`; `family` obligatorie (cere `kb.py find`), `pdf` = `raw/...` |
@@ -173,8 +173,12 @@ caile din lista de excluderi, pe nicio ruta, iar scrierile (alt verb decat GET/H
 | `GET /pdfjs/<cale>` | publica (cod static, `vendor/pdfjs/`) | viewerul pdf.js 6.5.438; `?file=` pe aceeasi origine, `#page=N&search=termen&phrase=true`; `&bridge=1&po=<origine>` porneste puntea postMessage catre aplicatie (`po` doar din `cors.py` `ORIGINI` sau originea viewerului; protocol in Torqa `docs/torqa/vault-pdf-bridge.md`) |
 | `GET /katex/<cale>`, `GET /mermaid/<cale>` | publice (cod static, `vendor/katex/`, `vendor/mermaid/`) | KaTeX 0.19.1 (`katex.min.js|css`, `contrib/auto-render.min.js`, `fonts/*.woff2`) si Mermaid 12.4.1 (`mermaid.min.js`, seteaza `globalThis.mermaid`); `Access-Control-Allow-Origin` doar pentru `https://localhost` si `capacitor://localhost`, `Cache-Control: public, max-age=604800`, fara cookie |
 
-`/vault-file/`: extensii permise pdf, png, jpg, jpeg, gif, webp, svg (cu `CSP: sandbox`) si Office (doc, docx, odt, rtf, xls, xlsx, xlsm,
-ods, csv, ppt, pptx, odp; originalul vine `attachment`). `?f=pdf` da PDF-ul convertit al unui Office (LibreOffice headless, cache pe sha256 in
+`/vault-file/`: orice extensie, sau fara. pdf, png, jpg, jpeg, gif, webp, svg (cu `CSP: sandbox`) si Office (doc, docx, odt, rtf, xls, xlsx, xlsm,
+ods, csv, ppt, pptx, odp; originalul vine `attachment`) ca pana acum; txt, log, json, jsonl, ndjson, py, ps1, psm1, sh, bash, js, mjs, cjs, ts, cs, csproj, sln, xml,
+yaml, yml, toml, ini, cfg, conf, config, properties, bat, cmd, sql, css, html, htm, diff, patch, service, timer, opml, bas, vb, m, tex, srt si md
+iese `text/plain; charset=utf-8`, inline (un `.html` se vede ca text); orice altceva (exe, zip, dwg, fara extensie) iese `application/octet-stream`,
+`attachment`. Orice raspuns in afara de imagini/PDF si Office poarta `Content-Security-Policy: sandbox`; `nosniff` peste tot. `link` pentru ele: `converted: false`,
+`url == original_url`, `conversion_available: false`. `?f=pdf` da PDF-ul convertit al unui Office (LibreOffice headless, cache pe sha256 in
 `uploads/vault-cache/`, 501 fara `soffice`; o foaie de calcul iese o pagina cat tabelul, `SinglePageSheets`, iar una mai
 inalta de 4 ori decat lata se reface pe pagini obisnuite). `?src=asistent` = un atasament din firul asistentului (acces ca la
 `GET /api/asistent/atasamente/<id>`: si dispozitivul). Semnatura (HMAC pe o cheie derivata din `SECRET_KEY`) acopera scope-ul celui care a

@@ -20,7 +20,7 @@ toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
 ## 2026-12-05
 
-- [2026-12-05 Cititorul de vault din Torqa (server)](2026-12-05-cititor-vault.md) — `/api/vault/*` (arbore, nota, cautare, termen, link semnat), `/vault-file/` (Range 206, URL semnat 2 ore, Office -> PDF cu LibreOffice, atasamentele asistentului prin `?src=asistent`), `/pdfjs/` (pdf.js 6.5.438 in `vendor/pdfjs/`); tokenul de dispozitiv citeste tot vault-ul minus `references/vault-exclude.txt` (+ minimul din cod), pe cale reala si inainte de `isfile`; CSP-ul Torqa web primeste `frame-src` si `font-src`.
+- [2026-12-05 Cititorul de vault din Torqa (server)](2026-12-05-cititor-vault.md) — `/api/vault/*` (arbore, nota, cautare, termen, link semnat), `/vault-file/` (Range 206, URL semnat 2 ore, Office -> PDF cu LibreOffice, atasamentele asistentului prin `?src=asistent`), `/pdfjs/` (pdf.js 6.5.438 in `vendor/pdfjs/`); tokenul de dispozitiv citeste tot vault-ul minus `references/vault-exclude.txt` (+ minimul din cod), pe cale reala si inainte de `isfile`; CSP-ul Torqa web primeste `frame-src` si `font-src`. **2026-12-06:** cititorul arata toate fisierele (arborele: orice fisier urmarit, nu doar pdf/imagini/Office; `raw/` din disc, manifestul doar metadate; `/vault-file/` fara 415: text inline, restul `attachment`, `CSP: sandbox` pe tot ce nu e imagine/PDF/Office).
 
 ## 2026-11-29
 

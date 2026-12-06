@@ -32,6 +32,7 @@ from _baza import Test
 from blueprints import asistent, obsidian, vault
 
 PDF = b'%PDF-1.4\n' + bytes(range(256)) * 40 + b'\n%%EOF\n'          # 10 KB
+EXT_DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 DOCX = zip_cu(('[Content_Types].xml', '<Types/>'), ('word/document.xml', '<w:document/>'))
 LISTA = ('# lista de proba\n'
          '# folder\n'
@@ -68,15 +69,24 @@ NOTE = {
     'references/vault-exclude.txt': LISTA,
     'Sectiune-fara-slash/n.md': '# Sub un folder fara slash la regula\n',
     'tools/x.md': '# Tool\n',
+    'tools/script.py': 'print(1)\n',                                # minimul din cod exclude tools/ pentru dispozitiv
     '.claude/regula.md': '# Regula\n',
     'wiki/job/poza.png': b'\x89PNG\r\n\x1a\n' + b'0' * 100,
     'wiki/job/desen.svg': b'<svg xmlns="http://www.w3.org/2000/svg"/>',
     'wiki/job/raport.docx': DOCX,
-    'wiki/job/note.txt': 'nu e permis',
+    'wiki/job/note.txt': 'o nota text, nu .md\n',
+    'wiki/job/pagina.html': '<html><script>alert(1)</script></html>',
+    'wiki/job/program.exe': b'MZ\x90\x00' + b'3' * 20,
+    'wiki/job/arhiva.zip': b'PK\x03\x04' + b'4' * 20,
+    'wiki/job/Makefile': 'all:\n\ttrue\n',                         # fara extensie
+    'wiki/job/.ascuns.txt': 'ascuns',                               # componenta ascunsa: nu se listeaza si nu se serveste
+    'wiki/personal/jurnal.json': '{"secret": true}',                # un tip nou, in folderul exclus pentru dispozitiv
 }
 RAW = {                                     # folderul „Insync”, in afara oglinzii: `raw/` e o legatura spre el
     'manual.pdf': PDF, 'sub/foto.jpg': b'\xff\xd8\xff' + b'0' * 20, 'fam/a.pdf': PDF, 'fam/b.pdf': PDF, 'fam/sub/c.pdf': PDF,
     'desen.dwg': b'AC1015',
+    'mail-attachments/nou.xlsx': b'PK-nou',                         # pe disc, dar nu in manifest
+    'clienti/notite.txt': 'notite de client\n',                     # un tip nou, in folderul exclus pentru dispozitiv
     'sub/doc.pdf': PDF,
     'clienti/secret.pdf': PDF,
     'clienti/plan.docx': DOCX,
@@ -398,17 +408,23 @@ class Arbore(CuOglinda):
         self.assertGreater(note['wiki/job/a.md']['mtime'], 0)
         self.assertEqual(set(note['wiki/job/a.md']), {'path', 'title', 'size', 'mtime'})
 
-    def test_files_listeaza_pdf_imagini_si_office_urmarite_de_git(self):
+    def test_files_listeaza_orice_fisier_urmarit_de_git_in_afara_de_md(self):
         j = self.get('/api/vault/tree', token=FULL).get_json()
         fisiere = {f['path']: f for f in j['files']}
         self.assertEqual(j['file_count'], len(j['files']))
         self.assertEqual(set(fisiere), {'wiki/job/poza.png', 'wiki/job/desen.svg', 'wiki/job/raport.docx',
-                                         'wiki/personal/foto.png', 'tools/diagrama.png'})
+                                         'wiki/personal/foto.png', 'tools/diagrama.png', 'tools/script.py',
+                                         'wiki/job/note.txt', 'wiki/job/pagina.html', 'wiki/job/program.exe', 'wiki/job/arhiva.zip',
+                                         'wiki/job/Makefile', 'wiki/personal/jurnal.json',
+                                         'references/data/raw-manifest.jsonl', 'references/vault-exclude.txt'})
+        self.assertEqual((fisiere['wiki/job/Makefile']['ext'], fisiere['wiki/job/Makefile']['name']), ('', 'Makefile'), 'fara extensie')
+        self.assertEqual(fisiere['wiki/job/note.txt']['ext'], 'txt')
+        self.assertEqual(fisiere['wiki/job/note.txt']['size'], len(NOTE['wiki/job/note.txt']))
         self.assertEqual(set(fisiere['wiki/job/poza.png']), {'path', 'name', 'ext', 'size', 'mtime'})
         self.assertEqual((fisiere['wiki/job/raport.docx']['name'], fisiere['wiki/job/raport.docx']['ext'],
                           fisiere['wiki/job/raport.docx']['size']), ('raport.docx', 'docx', len(DOCX)))
         self.assertGreater(fisiere['wiki/job/poza.png']['mtime'], 0)
-        self.assertNotIn('wiki/job/note.txt', fisiere, 'extensie nepermisa')
+        self.assertNotIn('wiki/job/.ascuns.txt', fisiere, 'componenta ascunsa: ruta de fisier o refuza oricum')
         self.assertNotIn('wiki/job/scapa.pdf', fisiere, 'legatura simbolica neurmarita nu apare')
         # `notes` ramane ce era: doar .md
         self.assertTrue(all(n['path'].endswith('.md') for n in j['notes']))
@@ -416,7 +432,11 @@ class Arbore(CuOglinda):
 
     def test_files_pentru_dispozitiv_fara_ce_e_exclus(self):
         cai = {f['path'] for f in self.get('/api/vault/tree').get_json()['files']}
-        self.assertEqual(cai, {'wiki/job/poza.png', 'wiki/job/desen.svg', 'wiki/job/raport.docx'})
+        self.assertEqual(cai, {'wiki/job/poza.png', 'wiki/job/desen.svg', 'wiki/job/raport.docx', 'wiki/job/note.txt',
+                               'wiki/job/pagina.html', 'wiki/job/program.exe', 'wiki/job/arhiva.zip', 'wiki/job/Makefile',
+                               'references/data/raw-manifest.jsonl'})
+        self.assertNotIn('wiki/personal/jurnal.json', cai, 'un tip nou, in folderul exclus')
+        self.assertNotIn('references/vault-exclude.txt', cai, 'lista de excluderi: minimul din cod')
 
     def test_etag_tine_cont_si_de_files(self):
         r = self.get('/api/vault/tree', token=FULL)
@@ -436,7 +456,9 @@ class Arbore(CuOglinda):
         cai = {n['path'] for n in self.get('/api/vault/tree', token=FULL).get_json()['notes']}
         self.assertNotIn('wiki/job/neurmarita.md', cai)
         self.assertNotIn('wiki/job/poza.png', cai)
-        self.assertNotIn('wiki/job/note.txt', cai)
+        self.assertNotIn('wiki/job/note.txt', cai, 'un .txt e in `files`, nu in `notes`')
+        scrie(self.vault, 'wiki/job/neurmarit.txt', 'x')
+        self.assertNotIn('wiki/job/neurmarit.txt', {f['path'] for f in self.get('/api/vault/tree', token=FULL).get_json()['files']})
 
     def test_cache_pe_commit_si_reimprospatare(self):
         r1 = self.get('/api/vault/tree', token=FULL).get_json()
@@ -481,25 +503,40 @@ class Raw(CuOglinda):
     def test_radacina_are_foldere_cu_numar_si_fisiere_directe(self):
         j = self.raw().get_json()
         self.assertEqual(j['dir'], '')
-        self.assertEqual(j['folders'], [{'name': 'clienti', 'count': 2}, {'name': 'fam', 'count': 3}, {'name': 'sub', 'count': 2}])
-        self.assertEqual([f['path'] for f in j['files']], ['raw/legatura.pdf', 'raw/manual.pdf'])
-        self.assertEqual(j['count'], 9, 'toate cele permise, existente, vizibile: 2 + 3 + 2 + 2')
-        man = j['files'][1]
+        self.assertEqual(j['folders'], [{'name': 'clienti', 'count': 3}, {'name': 'fam', 'count': 3},
+                                        {'name': 'mail-attachments', 'count': 1}, {'name': 'sub', 'count': 2}])
+        self.assertEqual([f['path'] for f in j['files']], ['raw/desen.dwg', 'raw/legatura.pdf', 'raw/manual.pdf'])
+        self.assertEqual(j['count'], 12, 'tot ce e pe disc si vizibil: 3 + 3 + 1 + 2 + 3')
+        man = j['files'][2]
         self.assertEqual(man, {'path': 'raw/manual.pdf', 'name': 'manual.pdf', 'ext': 'pdf', 'size': len(PDF), 'pages': 14,
                                'doc': '3AUA0000231852', 'rev': 'F'})
 
-    def test_nu_apar_ascunse_inexistente_si_extensii_nepermise(self):
-        cai = set()
+    def test_lista_vine_de_pe_disc_nu_din_manifest(self):
+        cai = {}
 
         def aduna(dir_=''):
             j = self.raw(dir=dir_).get_json()
-            cai.update(f['path'] for f in j['files'])
+            cai.update((f['path'], f) for f in j['files'])
             for fo in j['folders']:
                 aduna((dir_ + '/' if dir_ else '') + fo['name'])
         aduna()
-        self.assertEqual(len(cai), 9)
-        for lipsa in ('raw/.ascuns/x.pdf', 'raw/lipsa.pdf', 'raw/desen.dwg'):
-            self.assertNotIn(lipsa, cai)
+        self.assertEqual(len(cai), 12)
+        for lipsa in ('raw/.ascuns/x.pdf', 'raw/lipsa.pdf'):
+            self.assertNotIn(lipsa, cai, 'ascuns sau doar in manifest')
+        # o extensie pe care manifestul de azi o ignora, cu rand in manifest dar fara pagini
+        self.assertEqual(cai['raw/desen.dwg'], {'path': 'raw/desen.dwg', 'name': 'desen.dwg', 'ext': 'dwg', 'size': 6,
+                                                 'pages': None, 'doc': None, 'rev': None})
+        # un fisier de pe disc fara rand in manifest: metadate null, marimea de pe disc
+        self.assertEqual(cai['raw/mail-attachments/nou.xlsx'], {'path': 'raw/mail-attachments/nou.xlsx', 'name': 'nou.xlsx', 'ext': 'xlsx',
+                                                                  'size': 6, 'pages': None, 'doc': None, 'rev': None})
+        self.assertEqual(cai['raw/clienti/notite.txt']['ext'], 'txt')
+        self.assertEqual(cai['raw/manual.pdf']['size'], len(PDF), 'marimea e a discului')
+
+    def test_marimea_din_manifest_nu_conteaza(self):
+        scrie(self.vault, 'references/data/raw-manifest.jsonl',
+              json.dumps(rand_manifest('manual.pdf', size=999999, pages=14)) + '\n')
+        f = self.raw().get_json()['files'][2]
+        self.assertEqual((f['name'], f['size'], f['pages']), ('manual.pdf', len(PDF), 14))
 
     def test_un_subfolder(self):
         j = self.raw(dir='fam').get_json()
@@ -511,12 +548,14 @@ class Raw(CuOglinda):
 
     def test_dispozitivul_nu_vede_excluderile_nici_pe_cale_reala(self):
         j = self.raw(token=DEVICE).get_json()
-        self.assertEqual([f['name'] for f in j['folders']], ['fam', 'sub'])
-        self.assertEqual([f['path'] for f in j['files']], ['raw/manual.pdf'], 'legatura.pdf duce in raw/clienti/: exclusa')
-        self.assertEqual(j['count'], 6)
+        self.assertEqual([f['name'] for f in j['folders']], ['fam', 'mail-attachments', 'sub'])
+        self.assertEqual([f['path'] for f in j['files']], ['raw/desen.dwg', 'raw/manual.pdf'], 'legatura.pdf duce in raw/clienti/: exclusa')
+        self.assertEqual(j['count'], 8)
         self.assertEqual(self.raw(token=DEVICE, dir='clienti').status_code, 403)
         self.assertEqual(self.raw(token=DEVICE, dir='clienti/nu-exista').status_code, 403, '403 inainte de 404')
         self.assertEqual(self.raw(dir='clienti').status_code, 200)
+        cai = {f['path'] for f in self.raw(token=FULL, dir='clienti').get_json()['files']}
+        self.assertIn('raw/clienti/notite.txt', cai, 'sesiunea vede si un tip nou')
 
     def test_cai_gresite(self):
         self.assertEqual(self.raw(dir='nu-exista').status_code, 404)
@@ -533,55 +572,107 @@ class Raw(CuOglinda):
         self.assertNotEqual(self.raw(token=DEVICE).headers['ETag'], etag)
         self.assertNotEqual(self.raw(dir='fam').headers['ETag'], etag)
 
-    def test_cache_pe_mtime_si_marime_si_reverificarea_existentei(self):
+    def test_cache_pe_mtime_si_marime_si_reverificarea_discului(self):
         self.raw()
-        randuri = vault._manifest_cache['randuri']
-        self.raw()
-        self.assertIs(vault._manifest_cache['randuri'], randuri, 'manifest neschimbat: din cache')
-        os.remove(os.path.join(self.insync, 'fam', 'b.pdf'))
-        self.assertEqual(self.raw(dir='fam').get_json()['count'], 3, 'existenta se reverifica doar dupa un minut')
-        vault._manifest_cache['verificat'] -= vault.VERIFICARE_DISC_S + 1
-        self.assertEqual(self.raw(dir='fam').get_json()['count'], 2)
-        scrie(self.vault, 'references/data/raw-manifest.jsonl', MANIFEST + json.dumps(rand_manifest('fam/d.pdf')) + '\n')
-        scrie(self.insync, 'fam/d.pdf', PDF)
-        self.assertEqual(self.raw(dir='fam').get_json()['count'], 3, 'manifest schimbat: recitit')
-        self.assertIsNot(vault._manifest_cache['randuri'], randuri)
+        meta = vault._manifest_cache['meta']
+        with mock.patch.object(vault, '_parcurge_raw', wraps=vault._parcurge_raw) as parcurge:
+            self.raw()
+            self.assertIs(vault._manifest_cache['meta'], meta, 'manifest neschimbat: din cache')
+            self.assertEqual(parcurge.call_count, 0, 'discul nu se parcurge a doua oara in acelasi minut')
+            os.remove(os.path.join(self.insync, 'fam', 'b.pdf'))
+            scrie(self.insync, 'fam/d.pdf', PDF)
+            self.assertEqual(self.raw(dir='fam').get_json()['count'], 3, 'discul se reverifica doar dupa un minut')
+            vault._manifest_cache['verificat'] -= vault.VERIFICARE_DISC_S + 1
+            j = self.raw(dir='fam').get_json()
+            self.assertEqual(parcurge.call_count, 1)
+            self.assertEqual([f['name'] for f in j['files']], ['a.pdf', 'd.pdf'])
+            self.assertEqual([f['pages'] for f in j['files']], [10, None])
+        # manifest schimbat: metadatele se refac pe loc, fara o noua parcurgere a discului
+        with mock.patch.object(vault, '_parcurge_raw', wraps=vault._parcurge_raw) as parcurge:
+            scrie(self.vault, 'references/data/raw-manifest.jsonl', MANIFEST + json.dumps(rand_manifest('fam/d.pdf', pages=7)) + '\n')
+            j = self.raw(dir='fam').get_json()
+            self.assertEqual([f['pages'] for f in j['files']], [10, 7])
+            self.assertEqual(parcurge.call_count, 0)
+        self.assertIsNot(vault._manifest_cache['meta'], meta)
 
-    def test_manifest_lipsa_da_503(self):
+    def test_manifest_lipsa_nu_strica_lista(self):
         os.remove(os.path.join(self.vault, 'references', 'data', 'raw-manifest.jsonl'))
         r = self.raw()
-        self.assertEqual((r.status_code, r.get_json()['code']), (503, 'manifest_lipsa'))
+        self.assertEqual(r.status_code, 200)
+        j = r.get_json()
+        self.assertEqual(j['count'], 12)
+        manual = j['files'][2]
+        self.assertEqual((manual['path'], manual['size'], manual['pages'], manual['doc'], manual['rev']),
+                         ('raw/manual.pdf', len(PDF), None, None, None))
+        self.assertEqual(self.raw(token=DEVICE).get_json()['count'], 8)
 
-    def test_manifest_disparut_o_clipa_se_serveste_din_ultimul_bun(self):
-        # `git reset --hard` in fundal poate scoate fisierul pentru cateva milisecunde
+    def test_manifest_disparut_o_clipa_si_revenit(self):
+        # `git reset --hard` in fundal poate scoate fisierul pentru cateva milisecunde: fisierele raman, metadatele se intorc cu manifestul
         cale = os.path.join(self.vault, 'references', 'data', 'raw-manifest.jsonl')
         bun = self.raw(dir='fam').get_json()
         copie = cale + '.bak'
         os.rename(cale, copie)
-        self.assertEqual(self.raw(dir='fam').get_json(), bun)
-        vault._manifest_cache['visto'] -= vault.MANIFEST_GRATIE_S + 1
-        r = self.raw(dir='fam')
-        self.assertEqual((r.status_code, r.get_json()['code']), (503, 'manifest_lipsa'), 'dupa gratie: 503')
+        j = self.raw(dir='fam').get_json()
+        self.assertEqual((j['count'], [(f['name'], f['pages']) for f in j['files']]), (3, [('a.pdf', None), ('b.pdf', None)]))
         os.rename(copie, cale)
         self.assertEqual(self.raw(dir='fam').get_json(), bun)
 
-    def test_manifest_ilizibil_o_clipa_se_serveste_din_ultimul_bun(self):
-        cale = os.path.join(self.vault, 'references', 'data', 'raw-manifest.jsonl')
+    def test_manifest_ilizibil_nu_strica_lista_si_se_reciteste(self):
         bun = self.raw(dir='fam').get_json()
         scrie(self.vault, 'references/data/raw-manifest.jsonl', MANIFEST + '\n')      # alta marime: se vrea recitit
         with mock.patch.object(vault, '_citeste_manifest', side_effect=OSError('busy')):
-            self.assertEqual(self.raw(dir='fam').get_json(), bun)
-            vault._manifest_cache['visto'] -= vault.MANIFEST_GRATIE_S + 1
-            self.assertEqual(self.raw(dir='fam').status_code, 503)
-        self.assertEqual(os.path.isfile(cale), True)
+            r = self.raw(dir='fam')
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual([(f['name'], f['pages']) for f in r.get_json()['files']], [('a.pdf', None), ('b.pdf', None)])
+        self.assertEqual(self.raw(dir='fam').get_json(), bun, 'la urmatoarea cerere manifestul se citeste din nou')
 
-    def test_aceeasi_cale_scrisa_diferit_se_listeaza_o_data(self):
+    def test_etag_se_schimba_cand_se_schimba_discul(self):
+        etag = self.raw(dir='fam').headers['ETag']
+        conditional = lambda: self.get('/api/vault/raw', token=FULL, headers={'If-None-Match': etag}, query_string={'dir': 'fam'})
+        scrie(self.insync, 'fam/e.txt', 'x')
+        self.assertEqual(conditional().status_code, 304, 'inainte de reverificarea discului lista e cea veche')
+        vault._manifest_cache['verificat'] -= vault.VERIFICARE_DISC_S + 1
+        r = conditional()
+        self.assertEqual(r.status_code, 200)
+        self.assertNotEqual(r.headers['ETag'], etag)
+        self.assertIn('raw/fam/e.txt', {f['path'] for f in r.get_json()['files']})
+        etag = r.headers['ETag']
+        scrie(self.insync, 'fam/e.txt', 'xxxxx')                                  # aceeasi cale, alta marime
+        vault._manifest_cache['verificat'] -= vault.VERIFICARE_DISC_S + 1
+        self.assertEqual(conditional().status_code, 200)
+
+    def test_legaturi_si_nume_pe_care_ruta_de_fisier_le_refuza_nu_apar(self):
+        afara = os.path.join(self.radacina, 'afara', 'scapa.pdf')
+        try:
+            os.symlink(afara, os.path.join(self.insync, 'scapa-leg.pdf'))                             # iese din oglinda si din raw
+            os.symlink(os.path.join(self.vault, 'wiki', 'job', 'a.md'), os.path.join(self.insync, 'spre-nota.md'))   # ramane in oglinda
+            os.symlink(os.path.join(self.insync, 'fam'), os.path.join(self.insync, 'folder-leg'))     # folder-legatura: nu se urmareste
+            os.symlink(os.path.join(self.insync, 'nu-exista.pdf'), os.path.join(self.insync, 'rupta.pdf'))
+            os.symlink(os.path.join(self.vault, '.claude', 'regula.md'), os.path.join(self.insync, 'spre-ascuns.md'))
+        except (OSError, NotImplementedError):
+            self.skipTest('legaturile simbolice cer drepturi pe masina asta')
+        scrie(self.insync, 'cu\ttab.txt', 'x')
+        try:
+            scrie(self.insync, 'a\udcffb.txt', 'x')                                         # nume care nu e UTF-8 valid
+        except (OSError, UnicodeError):
+            pass                                                                           # sistem de fisiere care nu primeste numele
+        vault._manifest_cache['verificat'] -= vault.VERIFICARE_DISC_S + 1
+        cai = {f['path'] for f in self.raw().get_json()['files']}
+        self.assertIn('raw/spre-nota.md', cai)
+        for lipsa in ('raw/scapa-leg.pdf', 'raw/rupta.pdf', 'raw/spre-ascuns.md', 'raw/folder-leg', 'raw/cu\ttab.txt'):
+            self.assertNotIn(lipsa, cai, lipsa)
+        self.assertEqual(self.raw(dir='folder-leg').status_code, 404, 'continutul unui folder-legatura nu se listeaza')
+        self.assertTrue(all('\udcff' not in c for c in cai))
+        self.assertEqual(self.get('/vault-file/raw/scapa-leg.pdf', token=FULL).status_code, 403, 'aceeasi regula ca la ruta de fisier')
+        self.assertEqual(self.get('/vault-file/raw/spre-nota.md', token=FULL).status_code, 200)
+
+    def test_aceeasi_cale_scrisa_diferit_in_manifest_da_o_singura_linie_de_metadate(self):
         scrie(self.vault, 'references/data/raw-manifest.jsonl',
-              MANIFEST + json.dumps(rand_manifest('fam//a.pdf', pages=99)) + '\n' + json.dumps(rand_manifest('fam\\b.pdf')) + '\n')
+              MANIFEST + json.dumps(rand_manifest('fam//a.pdf', pages=99)) + '\n' + json.dumps(rand_manifest('fam\\b.pdf', pages=77)) + '\n')
         j = self.raw(dir='fam').get_json()
         self.assertEqual(j['count'], 3)
         self.assertEqual([(f['path'], f['pages']) for f in j['files']], [('raw/fam/a.pdf', 10), ('raw/fam/b.pdf', 20)], 'primul rand ramane')
-        self.assertEqual(self.raw().get_json()['count'], 9)
+        self.assertEqual(self.raw().get_json()['count'], 12)
 
     def test_lista_filtrata_pentru_dispozitiv_se_tine_in_cache(self):
         with mock.patch.object(vault, '_exclus_real', wraps=vault._exclus_real) as real:
@@ -598,7 +689,7 @@ class Raw(CuOglinda):
         # alte reguli de excludere -> alta cheie, deci alt rezultat (nu cel din cache)
         scrie(self.vault, 'references/vault-exclude.txt', 'raw/clienti/\nraw/fam/\n')
         j = self.raw(token=DEVICE).get_json()
-        self.assertEqual([f['name'] for f in j['folders']], ['sub'])
+        self.assertEqual([f['name'] for f in j['folders']], ['mail-attachments', 'sub'])
 
     def test_trei_mii_de_intrari_pentru_dispozitiv(self):
         linii = [MANIFEST]
@@ -782,6 +873,88 @@ class LinkSiFisier(CuOglinda):
         self.assertTrue(r.headers['Content-Type'].startswith('image/svg+xml'))
         self.assertEqual(r.headers['Content-Security-Policy'], 'sandbox')
 
+    def test_un_text_se_serveste_ca_text_inline_cu_sandbox(self):
+        j = self.url('wiki/job/note.txt')
+        self.assertEqual((j['url'], j['converted'], j['conversion_available'], j['ext'], j['name']),
+                         (j['original_url'], False, False, 'txt', 'note.txt'))
+        r = self.get(j['url'], token=None)
+        self.assertEqual((r.status_code, r.data), (200, NOTE['wiki/job/note.txt'].encode()))
+        self.assertEqual(r.headers['Content-Type'], 'text/plain; charset=utf-8')
+        self.assertEqual(r.headers['Content-Disposition'], "inline; filename*=UTF-8''note.txt")
+        self.assertEqual(r.headers['Content-Security-Policy'], 'sandbox')
+        self.assertEqual(r.headers['X-Content-Type-Options'], 'nosniff')
+        self.assertEqual(self.get(j['url'], token=None, headers={'Range': 'bytes=0-3'}).status_code, 206)
+        for rel in ('wiki/job/a.md', 'references/data/raw-manifest.jsonl', 'raw/clienti/notite.txt'):
+            with self.subTest(rel=rel):
+                r = self.get(self.url(rel)['url'], token=None)
+                self.assertEqual((r.status_code, r.headers['Content-Type']), (200, 'text/plain; charset=utf-8'))
+                self.assertEqual(r.headers['Content-Security-Policy'], 'sandbox')
+
+    def test_html_nu_se_randeaza_pe_originea_serverului(self):
+        j = self.url('wiki/job/pagina.html')
+        r = self.get(j['url'], token=None)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers['Content-Type'], 'text/plain; charset=utf-8')
+        self.assertNotIn('html', r.headers['Content-Type'])
+        self.assertTrue(r.headers['Content-Disposition'].startswith('inline'))
+        self.assertEqual((r.headers['Content-Security-Policy'], r.headers['X-Content-Type-Options']), ('sandbox', 'nosniff'))
+        self.assertEqual(r.data, NOTE['wiki/job/pagina.html'].encode())
+
+    def test_extensiile_din_lista_de_text_si_tipul_celorlalte(self):
+        for ext in vault.EXT_TEXT:
+            self.assertEqual(vault._tip_fisier(ext), 'text/plain; charset=utf-8', ext)
+        for ext in ('exe', 'zip', 'dwg', 'gz', 'msg', 'heic', 'dump', 'dcparamsbak', 'gdc', ''):
+            self.assertEqual(vault._tip_fisier(ext), 'application/octet-stream', ext)
+        for ext, tip in vault.EXT_PERMISE.items():
+            self.assertEqual(vault._tip_fisier(ext), tip, 'tipurile de azi nu se schimba')
+        self.assertTrue({'txt', 'json', 'py', 'ps1', 'sh', 'xml', 'yml', 'html', 'md', 'bas'} <= set(vault.EXT_TEXT))
+        self.assertFalse(set(vault.EXT_TEXT) & set(vault.EXT_PERMISE), 'csv si svg raman cu tipul si regulile lor')
+
+    def test_binarele_se_descarca_si_nu_se_randeaza(self):
+        for rel, nume, ext in (('wiki/job/program.exe', 'program.exe', 'exe'), ('wiki/job/arhiva.zip', 'arhiva.zip', 'zip'),
+                               ('raw/desen.dwg', 'desen.dwg', 'dwg'), ('wiki/job/Makefile', 'Makefile', '')):
+            with self.subTest(rel=rel):
+                j = self.url(rel)
+                self.assertEqual((j['ext'], j['name'], j['converted'], j['conversion_available'], j['url']),
+                                 (ext, nume, False, False, j['original_url']))
+                r = self.get(j['url'], token=None)
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual(r.headers['Content-Type'], 'application/octet-stream')
+                self.assertEqual(r.headers['Content-Disposition'], "attachment; filename*=UTF-8''%s" % nume)
+                self.assertEqual(r.headers['Content-Security-Policy'], 'sandbox')
+                self.assertEqual(r.headers['X-Content-Type-Options'], 'nosniff')
+        self.assertEqual(self.get('/vault-file/wiki/job/program.exe', token=FULL, query_string={'f': 'pdf'}).status_code, 400,
+                         'doar Office se converteste')
+
+    def test_tipurile_vechi_isi_pastreaza_antetele(self):
+        # fara `sandbox`: aplicatia pune propria politica implicita pe orice raspuns, iar pdf.js si <img> merg cu ea
+        for rel, tip, dispozitie, sandbox in (('raw/manual.pdf', 'application/pdf', 'inline', False),
+                                              ('wiki/job/poza.png', 'image/png', 'inline', False),
+                                              ('wiki/job/desen.svg', 'image/svg+xml', 'inline', True),
+                                              ('wiki/job/raport.docx', EXT_DOCX, 'attachment', False)):
+            with self.subTest(rel=rel):
+                r = self.get(self.url(rel)['original_url'], token=None)
+                self.assertEqual(r.status_code, 200)
+                self.assertTrue(r.headers['Content-Type'].startswith(tip))
+                self.assertTrue(r.headers['Content-Disposition'].startswith(dispozitie))
+                self.assertEqual(r.headers.get('Content-Security-Policy') == 'sandbox', sandbox)
+                self.assertEqual(r.headers['X-Content-Type-Options'], 'nosniff')
+
+    def test_dispozitivul_nu_citeste_un_fisier_exclus_de_un_tip_nou(self):
+        for rel in ('wiki/personal/jurnal.json', 'raw/clienti/notite.txt', 'tools/script.py', 'references/vault-exclude.txt'):
+            with self.subTest(rel=rel):
+                self.assertEqual(self.link(rel).status_code, 403)
+                self.assertEqual(self.get('/vault-file/' + rel).status_code, 403)
+                self.assertEqual(self.link(rel, token=FULL).status_code, 200)
+        exp = int(time.time()) + 600
+        with self.app_module.app.app_context():
+            s_d = vault._semneaza('d', 'vault', '', exp, 'wiki/personal/jurnal.json')
+            s_f = vault._semneaza('f', 'vault', '', exp, 'wiki/personal/jurnal.json')
+        self.assertEqual(self.get('/vault-file/wiki/personal/jurnal.json', token=None, query_string={'e': exp, 's': s_d}).status_code, 403)
+        r = self.get('/vault-file/wiki/personal/jurnal.json', token=None, query_string={'e': exp, 's': s_f})
+        self.assertEqual((r.status_code, r.data), (200, NOTE['wiki/personal/jurnal.json'].encode()))
+        self.assertNotIn(b'secret', self.get('/vault-file/wiki/personal/jurnal.json').data)
+
     def test_semnatura_expirata(self):
         j = self.url('raw/manual.pdf')
         real = time.time
@@ -849,11 +1022,16 @@ class LinkSiFisier(CuOglinda):
         self.assertEqual(self.get(cale, token=None).status_code, 200)
 
     def test_cai_refuzate(self):
-        # `..`, componente ascunse, extensii, iesire din oglinda/raw, legaturi: (status dispozitiv, status sesiune/masina)
+        # `..`, componente ascunse, orice extensie, iesire din oglinda/raw, legaturi: (status dispozitiv, status sesiune/masina)
         tabel = (('raw/../../afara/scapa.pdf', 403, 403), ('raw/../oglinda/wiki/job/a.pdf', 403, 403),
-                 ('raw/.ascuns/x.pdf', 403, 403), ('wiki/job/.x.pdf', 403, 403), ('wiki/job/note.txt', 415, 415),
-                 ('raw/manual.exe', 415, 415), ('wiki/job/scapa.pdf', 403, 403), ('.git/config.pdf', 403, 403),
-                 ('tools/a.pdf', 403, 404), ('raw//manual.pdf', 200, 200), ('raw/nu-exista.pdf', 404, 404))
+                 ('raw/.ascuns/x.pdf', 403, 403), ('wiki/job/.x.pdf', 403, 403), ('wiki/job/note.txt', 200, 200),
+                 ('wiki/job/.ascuns.txt', 403, 403), ('raw/manual.exe', 404, 404), ('wiki/job/program.exe', 200, 200),
+                 ('wiki/job/Makefile', 200, 200), ('raw/desen.dwg', 200, 200), ('wiki/job/a.md', 200, 200),
+                 ('wiki/personal/jurnal.json', 403, 200), ('raw/clienti/notite.txt', 403, 200), ('raw/clienti/nu-exista.txt', 403, 404),
+                 ('tools/script.py', 403, 200), ('.git/config', 403, 403), ('.claude/regula.md', 403, 403),
+                 ('wiki/job/scapa.pdf', 403, 403), ('.git/config.pdf', 403, 403),
+                 ('tools/a.pdf', 403, 404), ('raw//manual.pdf', 200, 200), ('raw/nu-exista.pdf', 404, 404),
+                 ('wiki/job', 404, 404))
         for rel, dispozitiv, masina in tabel:
             for token, asteptat in ((DEVICE, dispozitiv), (FULL, masina)):
                 with self.subTest(rel=rel, token=token):
@@ -1682,7 +1860,7 @@ class Atasamente(CuOglinda):
             self.assertEqual(self.get(cale, token=token, query_string={'src': 'asistent'}).status_code, 200)
         self.assertEqual(self.link_as(id_, token=None).status_code, 401)
         # fara `src` e calea unui fisier din vault, nu un atasament
-        self.assertEqual(self.get(cale, token=FULL).status_code, 415)
+        self.assertEqual(self.get(cale, token=FULL).status_code, 404)
 
     def test_id_necunoscut_sau_cu_forma_gresita(self):
         for id_ in ('a_000000000000', 'a_zz', '../x', 'a_0123456789abc', ''):

@@ -212,16 +212,16 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| GET | `/api/vault/search` | `vault_search` | 227 |
-| GET | `/api/vault/term` | `vault_term` | 274 |
-| GET | `/api/vault/tree` | `vault_tree` | 424 |
-| GET | `/api/vault/raw` | `vault_raw` | 542 |
-| GET | `/api/vault/note` | `vault_note` | 591 |
-| GET | `/api/vault/link` | `vault_link` | 1051 |
-| GET | `/vault-file/<path:rel>` | `vault_file` | 1105 |
-| GET | `/pdfjs/<path:rel>` | `pdfjs` | 1197 |
-| GET | `/katex/<path:rel>` | `katex` | 1216 |
-| GET | `/mermaid/<path:rel>` | `mermaid` | 1223 |
+| GET | `/api/vault/search` | `vault_search` | 239 |
+| GET | `/api/vault/term` | `vault_term` | 286 |
+| GET | `/api/vault/tree` | `vault_tree` | 438 |
+| GET | `/api/vault/raw` | `vault_raw` | 591 |
+| GET | `/api/vault/note` | `vault_note` | 643 |
+| GET | `/api/vault/link` | `vault_link` | 1108 |
+| GET | `/vault-file/<path:rel>` | `vault_file` | 1162 |
+| GET | `/pdfjs/<path:rel>` | `pdfjs` | 1254 |
+| GET | `/katex/<path:rel>` | `katex` | 1273 |
+| GET | `/mermaid/<path:rel>` | `mermaid` | 1280 |
 
 ## app.py (7 rute)
 

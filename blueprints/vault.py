@@ -1,19 +1,20 @@
-# Cititorul de vault din Torqa: arborele notelor, o nota, cautarea, termenii din manuale si fisierele binare
-# (PDF-uri din `raw/`, imagini, documente Office, atasamentele din firul asistentului).
+# Cititorul de vault din Torqa: arborele notelor, o nota, cautarea, termenii din manuale si ORICE fisier al vault-ului
+# (PDF-uri din `raw/`, imagini, documente Office, texte, arhive, atasamentele din firul asistentului), ca in Obsidian.
 #
 # Sursa e oglinda git a vault-ului Knowledge de pe server (`~/Projects/Knowledge`, `obsidian_vault_path`; vezi
 # `blueprints/obsidian.py`). `raw/` din oglinda e o LEGATURA spre folderul Insync (18 GB de manuale): realpath-ul unui fisier
 # de acolo iese din radacina oglinzii, deci o cale e buna daca realpath-ul ei sta in radacina SAU in `realpath(oglinda/raw)`.
 #
 # Rute (toate GET; scope-ul fiecareia in `docs/decizii/2026-12-05-cititor-vault.md` si in SCHEMA_REFERENCE.md):
-#   /api/vault/tree               fisierele .md urmarite de git, {path, title, size, mtime} (`notes`), plus `files` (pdf, imagini,
-#                                 Office urmarite de git); cache pe commit-ul HEAD
-#   /api/vault/raw?dir=           raw/ dupa manifest: foldere cu numar de fisiere si fisiere cu pagini, doc, rev
+#   /api/vault/tree               fisierele .md urmarite de git, {path, title, size, mtime} (`notes`), plus `files` (orice alt fisier
+#                                 urmarit de git, cu orice extensie sau fara, fara componente ascunse); cache pe commit-ul HEAD
+#   /api/vault/raw?dir=           raw/ dupa DISC: foldere cu numar de fisiere si fisiere cu size de pe disc; manifestul
+#                                 (references/data/raw-manifest.jsonl) doar adauga pagini, doc, rev (null daca lipsesc)
 #   /api/vault/note?path=         o nota (ca /api/obsidian/note, plus `mtime`)
 #   /api/vault/search?q&kind&n    `tools/vaultq.py` din oglinda, parsat
 #   /api/vault/term?q&family&n    `tools/kb.py find --json` din oglinda: claims, noduri de cuprins, pagini din manuale
 #   /api/vault/link?path=         URL semnat (2 ore) pentru un fisier din oglinda; `?src=asistent&id=a_...` pentru un atasament
-#   /vault-file/<cale>            fisierul, cu Range (206); in afara lui /api/, deci fara limita de cereri (pdf.js face multe)
+#   /vault-file/<cale>            fisierul (orice extensiune), cu Range (206); in afara lui /api/, deci fara limita de cereri
 #   /pdfjs/<cale>                 viewerul pdf.js vendorizat (`vendor/pdfjs/`), cod static, public
 #   /katex/<cale>, /mermaid/<cale>  KaTeX si Mermaid vendorizate (`vendor/katex/`, `vendor/mermaid/`), publice, cu CORS pentru originile din cors.py
 #
@@ -22,6 +23,10 @@
 # Dispozitivul doar citeste (`utils.DEVICE_TOKEN_READ_ONLY_PREFIX`). `/vault-file/` accepta, in ordinea asta: o semnatura valida
 # (emisa de /api/vault/link, poarta scope-ul celui care a cerut-o), sesiunea, un Bearer valid. O semnatura prezenta dar gresita
 # sau expirata da 403 fara sa incerce restul.
+#
+# Tipul servit: EXT_PERMISE (pdf, imagini, Office) ca pana acum; extensiile din EXT_TEXT si `md` ies `text/plain; charset=utf-8`, inline
+# (HTML si scripturile se vad ca text, nu se executa); orice altceva (exe, zip, dwg, fara extensie) iese `application/octet-stream`,
+# `Content-Disposition: attachment`. Orice raspuns care nu e imagine/PDF sau Office primeste `Content-Security-Policy: sandbox`; `nosniff` peste tot.
 #
 # Documentele Office (doc, docx, odt, rtf, xls, xlsx, xlsm, ods, csv, ppt, pptx, odp) se deschid in viewer ca PDF, convertit
 # cu LibreOffice headless la prima cerere (`?f=pdf` in URL-ul semnat), cache pe sha256 in `uploads/vault-cache/`. Originalul
@@ -88,7 +93,14 @@ EXT_OFFICE = {
     'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     'odp': 'application/vnd.oasis.opendocument.presentation',
 }
-EXT_PERMISE = {**EXT_DIRECTE, **EXT_OFFICE}      # lista permisa DOAR pentru rutele de fisier ale cititorului
+EXT_PERMISE = {**EXT_DIRECTE, **EXT_OFFICE}      # extensiile cu tip propriu; restul: text (EXT_TEXT) sau octet-stream
+# Se servesc ca `text/plain; charset=utf-8`, inline: orice se citeste ca text, nimic nu se executa pe originea serverului (html, js, xml).
+EXT_TEXT = frozenset((
+    'md', 'txt', 'log', 'json', 'jsonl', 'ndjson', 'py', 'ps1', 'psm1', 'sh', 'bash', 'js', 'mjs', 'cjs', 'ts', 'cs', 'csproj', 'sln',
+    'xml', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'config', 'properties', 'bat', 'cmd', 'sql', 'css', 'html', 'htm', 'diff',
+    'patch', 'service', 'timer', 'opml', 'bas', 'vb', 'm', 'tex', 'srt'))
+TIP_TEXT = 'text/plain; charset=utf-8'
+TIP_BINAR = 'application/octet-stream'
 SURSE = ('vault', 'asistent')
 
 DIR_VENDOR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'vendor')
@@ -377,8 +389,9 @@ def _titlu(cale, implicit):
 
 def _arbore(vault):
     """(commit HEAD, note, fisiere) pentru ce urmareste git, fara legaturi simbolice. `note`: [{path, title, size, mtime}] pentru
-    `.md`; `fisiere`: [{path, name, ext, size, mtime}] pentru extensiile din EXT_PERMISE (pdf, imagini, Office). Cache pe commit;
-    titlurile se pastreaza si peste commit-uri cat fisierul are aceeasi data si marime."""
+    `.md`; `fisiere`: [{path, name, ext, size, mtime}] pentru orice alt fisier (orice extensie, si fara; `ext` e '' fara), in afara celor
+    cu o componenta ascunsa (`/vault-file/` le refuza oricum). Cache pe commit; titlurile se pastreaza si peste commit-uri cat fisierul
+    are aceeasi data si marime."""
     commit = _git_octeti(vault, ['rev-parse', 'HEAD']).decode('ascii', 'replace').strip()
     with _tree_lock:
         c = _tree_cache
@@ -396,7 +409,8 @@ def _arbore(vault):
             except UnicodeDecodeError:
                 continue
             ext = _extensie(rel)
-            if not (ext == 'md' or ext in EXT_PERMISE):
+            if ext != 'md' and (any(p.startswith('.') for p in rel.split('/')) or len(rel) > MAX_CALE
+                                or any(ord(ch) < 32 for ch in rel)):       # caile pe care `/vault-file/` le-ar refuza
                 continue
             cale = os.path.join(vault, *rel.split('/'))
             try:
@@ -444,58 +458,61 @@ def vault_tree():
     return raspuns.make_conditional(request)
 
 
-# --------------------------------------------------------------------------- raw/ (manuale) dupa manifest
+# --------------------------------------------------------------------------- raw/ dupa disc
 
 MANIFEST_RAW = 'references/data/raw-manifest.jsonl'     # un rand pe fisier din raw/: path (relativ la raw/), size, kind, pages, doc, rev
-VERIFICARE_DISC_S = 60                                 # cat tine lista „exista pe disc" inainte sa fie verificata din nou
+VERIFICARE_DISC_S = 60                                 # cat tine lista „exista pe disc" inainte sa fie parcursa din nou
 _manifest_lock = threading.Lock()
-_manifest_cache = {'vault': None, 'sig': None, 'randuri': None, 'existente': None, 'verificat': 0.0, 'visto': 0.0}
+# `disc`: fisierele de pe disc, fara metadate; `meta`: {'raw/<cale>': {pages, doc, rev}} din manifest; `existente`: cele doua unite
+_manifest_cache = {'vault': None, 'sig': None, 'meta': None, 'disc': None, 'existente': None, 'verificat': 0.0}
 _filtrat_cache = {'cheie': None, 'lista': None}        # lista filtrata pentru dispozitiv: (vault, sig, verificat, reguli) -> randuri
-MANIFEST_GRATIE_S = 60      # cat se serveste ultimul manifest bun daca fisierul dispare (un `git reset --hard` in fundal il scoate o clipa)
 
 
-def _manifest_raw(vault):
-    """Fisierele din `raw/` din manifest, doar extensiile din EXT_PERMISE si doar cele care exista pe disc, ca
-    [{path: 'raw/<cale>', name, ext, size, pages, doc, rev}]; intoarce (sig, existente, verificat). Manifestul se reciteste cand i se
-    schimba (mtime, marime); existenta pe disc se reverifica cel mult o data pe minut (4760 de randuri, ~2900 permise: cateva zeci de ms).
-    Daca manifestul dispare sau nu se poate citi, ultimul bun se serveste `MANIFEST_GRATIE_S` secunde; dupa aceea 503."""
-    cale = os.path.join(vault, *MANIFEST_RAW.split('/'))
-    acum = time.monotonic()
-    try:
-        st = os.stat(cale)
-        real = os.path.realpath(cale)
-        radacina = os.path.realpath(vault)
-        if not real.startswith(radacina + os.sep):
-            raise OSError('in afara oglinzii')
-        sig = (st.st_mtime_ns, st.st_size)
-    except OSError:
-        real = sig = None
-    with _manifest_lock:
-        c = _manifest_cache
-        proaspat = c['randuri'] is not None and c['vault'] == vault
-        gratie = proaspat and acum - c['visto'] < MANIFEST_GRATIE_S
-        if sig is None:
-            if not gratie:
-                raise Refuz(503, 'manifest_lipsa', 'Manifestul raw/ lipseste din oglinda vault-ului')
-        elif c['vault'] != vault or c['sig'] != sig:
+def _parcurge_raw(vault):
+    """Fisierele de sub `realpath(oglinda/raw)` DE PE DISC, ca [{path: 'raw/<cale>', name, ext, size}]: orice fisier obisnuit, orice
+    extensie, fara componente ascunse si fara nume pe care `/vault-file/` nu le-ar accepta (caractere de control, peste MAX_CALE, ce nu
+    se scrie in UTF-8). Folderele-legatura nu se urmaresc. O legatura spre un FISIER intra doar daca realpath-ul ei sta in oglinda sau in
+    `raw/` si fara componente ascunse, adica exact regula lui `_rezolva_vault`; marimea e a tintei. Nu citeste continutul niciunui fisier."""
+    raiz = os.path.realpath(os.path.join(vault, 'raw'))
+    iesire = []
+    stiva = [(raiz, '')]
+    while stiva:
+        dir_, prefix = stiva.pop()
+        try:
+            intrari = list(os.scandir(dir_))
+        except OSError:
+            continue
+        for e in intrari:
+            nume = e.name
+            if nume.startswith('.') or any(ord(ch) < 32 for ch in nume):
+                continue
+            rel = prefix + nume
+            if len('raw/' + rel) > MAX_CALE:
+                continue
             try:
-                randuri = _citeste_manifest(real)
-            except OSError:
-                if not gratie:
-                    raise Refuz(503, 'manifest_lipsa', 'Manifestul raw/ nu se poate citi') from None
-            else:
-                c.update({'vault': vault, 'sig': sig, 'randuri': randuri, 'existente': None, 'verificat': 0.0, 'visto': acum})
-        else:
-            c['visto'] = acum
-        if c['existente'] is None or acum - c['verificat'] > VERIFICARE_DISC_S:
-            raw = os.path.realpath(os.path.join(vault, 'raw'))
-            c['existente'] = [e for e in c['randuri'] if os.path.isfile(os.path.join(raw, *e['path'][4:].split('/')))]
-            c['verificat'] = acum
-        return c['sig'], c['existente'], c['verificat']
+                rel.encode('utf-8')
+                if e.is_symlink():
+                    real = os.path.realpath(e.path)
+                    rel_real = _rel_oglinda(vault, real)
+                    if rel_real is None or any(p.startswith('.') for p in rel_real.split('/')) or not os.path.isfile(real):
+                        continue
+                    marime = os.stat(real).st_size
+                elif e.is_dir(follow_symlinks=False):
+                    stiva.append((e.path, rel + '/'))
+                    continue
+                elif e.is_file(follow_symlinks=False):
+                    marime = e.stat(follow_symlinks=False).st_size
+                else:
+                    continue
+            except (OSError, UnicodeEncodeError):
+                continue
+            iesire.append({'path': 'raw/' + rel, 'name': nume, 'ext': _extensie(nume), 'size': marime})
+    return iesire
 
 
 def _citeste_manifest(real):
-    randuri, vazute = [], set()
+    """{'raw/<cale normalizata>': {pages, doc, rev}}; primul rand al unei cai ramane (`fam//a.pdf` si `fam/a.pdf` sunt acelasi fisier)."""
+    meta = {}
     with open(real, 'r', encoding='utf-8', errors='replace') as fh:
         for linie in fh:
             try:
@@ -505,30 +522,62 @@ def _citeste_manifest(real):
             p = r.get('path') if isinstance(r, dict) else None
             if not isinstance(p, str):
                 continue
-            p = p.replace('\\', '/')
-            parti = [x for x in p.split('/') if x]
-            ext = _extensie(p)
-            if (not parti or p.startswith('/') or any(x.startswith('.') for x in parti)
-                    or any(ord(ch) < 32 for ch in p) or ext not in EXT_PERMISE):
-                continue
+            parti = [x for x in p.replace('\\', '/').split('/') if x]
             norm = 'raw/' + '/'.join(parti)
-            if norm in vazute:                      # `fam//a.pdf` si `fam/a.pdf` sunt acelasi fisier: o singura data
+            if not parti or norm in meta:
                 continue
-            vazute.add(norm)
             pagini = r.get('pages')
-            marime = r.get('size')
-            randuri.append({
-                'path': norm, 'name': parti[-1], 'ext': ext,
-                'size': marime if isinstance(marime, int) else None,
-                'pages': pagini if isinstance(pagini, int) else None,
-                'doc': r.get('doc') if isinstance(r.get('doc'), str) else None,
-                'rev': r.get('rev') if isinstance(r.get('rev'), str) else None})
-    return randuri
+            meta[norm] = {'pages': pagini if isinstance(pagini, int) else None,
+                          'doc': r.get('doc') if isinstance(r.get('doc'), str) else None,
+                          'rev': r.get('rev') if isinstance(r.get('rev'), str) else None}
+    return meta
+
+
+def _semnatura_manifest(vault):
+    """(sig, cale reala) a manifestului din oglinda, sau (None, None) daca lipseste, iese din oglinda sau nu se poate citi."""
+    cale = os.path.join(vault, *MANIFEST_RAW.split('/'))
+    try:
+        st = os.stat(cale)
+        real = os.path.realpath(cale)
+        if not real.startswith(os.path.realpath(vault) + os.sep):
+            raise OSError('in afara oglinzii')
+        return (st.st_mtime_ns, st.st_size), real
+    except OSError:
+        return None, None
+
+
+_NULL_META = {'pages': None, 'doc': None, 'rev': None}
+
+
+def _manifest_raw(vault):
+    """Fisierele din `raw/` de pe disc, cu paginile, documentul si revizia din manifest unde exista (altfel null), ca
+    [{path: 'raw/<cale>', name, ext, size, pages, doc, rev}]; intoarce (sig, existente, verificat), `sig` fiind semnatura manifestului.
+    Lista vine DIN DISC (`_parcurge_raw`), cel mult o data la VERIFICARE_DISC_S; manifestul se reciteste cand i se schimba (mtime,
+    marime). Un manifest lipsa sau ilizibil nu strica lista: fisierele raman, cu metadate null."""
+    sig, real = _semnatura_manifest(vault)
+    acum = time.monotonic()
+    with _manifest_lock:
+        c = _manifest_cache
+        if c['vault'] != vault:
+            c.update(vault=vault, sig=None, meta=None, disc=None, existente=None, verificat=0.0)
+        if c['meta'] is None or sig != c['sig']:
+            meta = {}
+            if sig is not None:
+                try:
+                    meta = _citeste_manifest(real)
+                except OSError:
+                    sig = None
+            c.update(sig=sig, meta=meta, existente=None)
+        if c['disc'] is None or acum - c['verificat'] > VERIFICARE_DISC_S:
+            c.update(disc=_parcurge_raw(vault), verificat=acum, existente=None)
+        if c['existente'] is None:
+            c['existente'] = [{**e, **c['meta'].get(e['path'], _NULL_META)} for e in c['disc']]
+        return c['sig'], c['existente'], c['verificat']
 
 
 def _manifest_pentru_dispozitiv(vault, exclus, sig, verificat, existente):
     """`existente` fara ce e exclus pe calea reala. Un realpath pe rand e ~64 ms la 3.000 de randuri, deci rezultatul se tine pana
-    se schimba manifestul, regulile de excludere sau trece reverificarea existentei (aceeasi cadenta ca `existente`)."""
+    se schimba manifestul, regulile de excludere sau trece reverificarea discului (aceeasi cadenta ca `existente`)."""
     cheie = (vault, sig, verificat, exclus.reguli)
     with _manifest_lock:
         if _filtrat_cache['cheie'] == cheie:
@@ -542,10 +591,11 @@ def _manifest_pentru_dispozitiv(vault, exclus, sig, verificat, existente):
 @vault_bp.route('/api/vault/raw', methods=['GET'])
 @login_required
 def vault_raw():
-    """Continutul lui `raw/` dupa manifest: `{dir, count, folders:[{name,count}], files:[{path,name,ext,size,pages,doc,rev}]}`.
-    `dir` = subfolder relativ la raw/ (gol = radacina). `files` = fisierele DIRECT din `dir`; `folders` = subfolderele lui imediate, cu
-    numarul de fisiere de sub ele (recursiv); `count` = toate fisierele de sub `dir` (recursiv). Dispozitivul nu vede ce e pe lista
-    de excluderi, pe calea reala; un `dir` exclus da 403 (inainte de 404)."""
+    """Continutul lui `raw/` dupa disc: `{dir, count, folders:[{name,count}], files:[{path,name,ext,size,pages,doc,rev}]}`; `pages`, `doc`,
+    `rev` vin din manifest si sunt null cand manifestul nu are fisierul (sau lipseste). `dir` = subfolder relativ la raw/ (gol = radacina).
+    `files` = fisierele DIRECT din `dir`; `folders` = subfolderele lui imediate, cu numarul de fisiere de sub ele (recursiv); `count` =
+    toate fisierele de sub `dir` (recursiv). Dispozitivul nu vede ce e pe lista de excluderi, pe calea reala; un `dir` exclus da 403
+    (inainte de 404)."""
     try:
         vault = _vault_sau_eroare()
         d = (request.args.get('dir') or '').replace('\\', '/').strip()
@@ -582,7 +632,9 @@ def vault_raw():
     raspuns = jsonify({'dir': d, 'count': len(intrari),
                        'folders': [{'name': n, 'count': foldere[n]} for n in sorted(foldere, key=str.lower)],
                        'files': fisiere})
-    amprenta = hashlib.sha256(('%s|%s|%s|' % (sig, dispozitiv, d) + '\0'.join(e['path'] for e in intrari)).encode('utf-8')).hexdigest()[:24]
+    # ETag = manifestul (metadatele) + cine cere + folderul + fisierele de sub el cu marimea lor: 304 doar daca discul e la fel.
+    amprenta = hashlib.sha256(('%s|%s|%s|' % (sig, dispozitiv, d) + '\0'.join('%s:%s' % (e['path'], e['size']) for e in intrari)
+                               ).encode('utf-8')).hexdigest()[:24]
     raspuns.set_etag(amprenta)
     raspuns.headers['Cache-Control'] = 'private, no-cache'
     return raspuns.make_conditional(request)
@@ -630,14 +682,19 @@ class Fisier:
         self.cale, self.nume, self.ext, self.tip, self.sursa, self.tip_exact = cale, nume, ext, tip, sursa, tip_exact
 
 
+def _tip_fisier(ext):
+    """Tipul servit pentru o extensiune (goala = fara extensie): cel din EXT_PERMISE, text pentru EXT_TEXT, altfel binar."""
+    if ext in EXT_PERMISE:
+        return EXT_PERMISE[ext]
+    return TIP_TEXT if ext in EXT_TEXT else TIP_BINAR
+
+
 def _rezolva_vault(vault, rel, dispozitiv):
-    """Fisierul din oglinda (inclusiv de sub `raw/`) cerut ca `rel`. Ordinea: forma caii (400/403), extensia (415), realpath in
-    oglinda sau in `realpath(oglinda/raw)` (403), componente ascunse in calea reala (403), lista de excluderi pentru dispozitiv
+    """Fisierul din oglinda (inclusiv de sub `raw/`) cerut ca `rel`, cu orice extensie sau fara. Ordinea: forma caii (400/403), realpath
+    in oglinda sau in `realpath(oglinda/raw)` (403), componente ascunse in calea reala (403), lista de excluderi pentru dispozitiv
     (403) si abia apoi existenta (404): 403 si 404 nu arata ce fisiere exista."""
     rn = _normalizeaza(rel)
     ext = _extensie(rn)
-    if ext not in EXT_PERMISE:
-        raise Refuz(415, 'extensie_nepermisa', 'extensie nepermisa')
     real = os.path.realpath(os.path.join(os.path.realpath(vault), *rn.split('/')))
     rel_real = _rel_oglinda(vault, real)
     if rel_real is None or any(p.startswith('.') for p in rel_real.split('/')):
@@ -648,7 +705,7 @@ def _rezolva_vault(vault, rel, dispozitiv):
             raise Refuz(403, 'exclus', 'fisierul nu se da tokenului de dispozitiv')
     if not os.path.isfile(real):
         raise Refuz(404, 'nu_exista', 'fisier necunoscut')
-    return Fisier(real, posixpath.basename(rn), ext, EXT_PERMISE[ext], 'vault'), rn
+    return Fisier(real, posixpath.basename(rn), ext, _tip_fisier(ext), 'vault'), rn
 
 
 def _rezolva_atasament(id_):
@@ -1090,15 +1147,15 @@ def _autentifica(sursa, varianta, cheie_fisier):
 
 
 def _trimite(fisier, cale, tip, nume, ca_atasament, tip_antet=None):
-    r = send_file(cale, mimetype=tip, conditional=True, etag=True, max_age=None)
-    if tip_antet:
-        r.headers['Content-Type'] = tip_antet
+    r = send_file(cale, mimetype=tip.split(';')[0], conditional=True, etag=True, max_age=None)
+    if tip_antet or ';' in tip:                  # werkzeug adauga singur `charset` la text/*: tipul complet se pune dupa, o singura data
+        r.headers['Content-Type'] = tip_antet or tip
     r.headers['Cache-Control'] = CACHE_FISIER
     r.headers['X-Content-Type-Options'] = 'nosniff'
     r.headers['Content-Disposition'] = "%s; filename*=UTF-8''%s" % ('attachment' if ca_atasament else 'inline',
                                                                    urllib.parse.quote(nume, safe=''))
-    if fisier.ext == 'svg':
-        r.headers['Content-Security-Policy'] = 'sandbox'
+    if fisier.ext == 'svg' or (fisier.ext not in EXT_DIRECTE and not _este_office(fisier.ext)):
+        r.headers['Content-Security-Policy'] = 'sandbox'          # text, binar, atasament text: nimic nu se randeaza pe originea serverului
     return r
 
 
@@ -1134,7 +1191,7 @@ def vault_file(rel):
     if varianta == 'pdf':
         stem = posixpath.splitext(fisier.nume)[0] or 'document'
         return _trimite(fisier, pdf, 'application/pdf', stem + '.pdf', False)
-    return _trimite(fisier, fisier.cale, fisier.tip, fisier.nume, _este_office(fisier.ext), fisier.tip_exact)
+    return _trimite(fisier, fisier.cale, fisier.tip, fisier.nume, _este_office(fisier.ext) or fisier.tip == TIP_BINAR, fisier.tip_exact)
 
 
 # --------------------------------------------------------------------------- viewerul pdf.js
