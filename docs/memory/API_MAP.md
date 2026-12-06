@@ -217,11 +217,11 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 | GET | `/api/vault/tree` | `vault_tree` | 438 |
 | GET | `/api/vault/raw` | `vault_raw` | 591 |
 | GET | `/api/vault/note` | `vault_note` | 643 |
-| GET | `/api/vault/link` | `vault_link` | 1108 |
-| GET | `/vault-file/<path:rel>` | `vault_file` | 1162 |
-| GET | `/pdfjs/<path:rel>` | `pdfjs` | 1254 |
-| GET | `/katex/<path:rel>` | `katex` | 1273 |
-| GET | `/mermaid/<path:rel>` | `mermaid` | 1280 |
+| GET | `/api/vault/link` | `vault_link` | 1114 |
+| GET | `/vault-file/<path:rel>` | `vault_file` | 1168 |
+| GET | `/pdfjs/<path:rel>` | `pdfjs` | 1260 |
+| GET | `/katex/<path:rel>` | `katex` | 1279 |
+| GET | `/mermaid/<path:rel>` | `mermaid` | 1286 |
 
 ## app.py (7 rute)
 
