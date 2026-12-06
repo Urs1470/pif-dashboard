@@ -166,6 +166,13 @@ async function porneste(po) {
     trimite({ type: 'ready', pages: pagini(), page: app.page });
   };
   bus.on('pagesinit', pregatit);
+  // scara, pentru butoanele de zoom ale panoului de pe desktop: `fit` spune ca e o potrivire (page-width, page-fit, auto), nu un
+  // zoom ales (2026-12-06)
+  bus.on('scalechanging', e => {
+    if (gata && Number.isFinite(e.scale)) {
+      trimite({ type: 'scale-changed', scale: Math.round(e.scale * 100) / 100, fit: typeof e.presetValue === 'string' });
+    }
+  });
   bus.on('pagechanging', () => {
     if (gata && !cadruPagina) {
       cadruPagina = requestAnimationFrame(trimitePagina);
@@ -416,6 +423,12 @@ async function porneste(po) {
     fit(msg) {
       if (msg.mode === 'page-width' || msg.mode === 'page-fit') {
         app.pdfViewer.currentScaleValue = msg.mode;
+      }
+    },
+    // un pas al zoomului din pdf.js (x1,1, rotunjit la zecimi), ca butoanele - si + ale panoului
+    zoom(msg) {
+      if (msg.steps === 1 || msg.steps === -1) {
+        app.updateZoom(msg.steps);
       }
     },
     // Pe ecranul telefonului, Torqa muta cadrul in jos sub bara de sus, iar bara degetului pluteste peste pagina: fara spatiu la
