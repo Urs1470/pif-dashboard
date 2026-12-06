@@ -9,6 +9,7 @@
 // - intra doar de la `window.parent`, cu `event.origin === po`, cu `source: 'torqa-pdf'` si `v: 1`; orice altceva se ignora;
 // - raspunsurile la comenzi merg la `event.origin` al comenzii (aceeasi origine ca `po`);
 // - `key`: doar Esc, Ctrl/Cmd+F si Ctrl/Cmd+J apasate in PDF (tasta si modificatorii, nimic din pagina).
+// - `error` cu `code: 'engine'`: pdf.js n-a pornit in acest browser (motor prea vechi); nimic din pagina.
 
 const ORIGINI_PERMISE = ['https://localhost', 'capacitor://localhost'];
 const FRAGMENT_MAX = 120;
@@ -82,7 +83,10 @@ const MESAJE_EROARE = {
   password: 'The PDF is password protected.',
   invalid: 'Invalid or corrupted PDF file.',
   missing: 'Missing PDF file.',
+  engine: 'This browser cannot run the PDF viewer.',
 };
+// O eroare necaptata inainte ca pdf.js sa porneasca, urmata de atata timp fara pornire, inseamna un motor prea vechi.
+const PORNIRE_MAX_MS = 8000;
 // FindState din pdf.js 6.5.438 (viewer.mjs, pdf_find_controller): 0 gasit, 1 negasit, 2 trecut prin capat, 3 in curs.
 const STARI_CAUTARE = ['found', 'not-found', 'wrapped', 'pending'];
 
@@ -109,6 +113,15 @@ function origineParinte() {
   return ORIGINI_PERMISE.includes(po) || po === window.location.origin ? po : null;
 }
 
+// Singura iesire a scriptului: catre parinte, cu tinta explicita (`po` sau originea unei comenzi verificate).
+function posteaza(mesaj, tinta) {
+  try {
+    window.parent.postMessage({ source: SURSA, v: VERSIUNE, ...mesaj }, tinta);
+  } catch {
+    // parintele a disparut: nu e nimic de facut
+  }
+}
+
 async function porneste(po) {
   const app = window.PDFViewerApplication;
   if (!app) {
@@ -118,13 +131,7 @@ async function porneste(po) {
   const bus = app.eventBus;
   document.documentElement.classList.add('torqaBridge');
 
-  const trimite = (mesaj, tinta = po) => {
-    try {
-      window.parent.postMessage({ source: SURSA, v: VERSIUNE, ...mesaj }, tinta);
-    } catch {
-      // parintele a disparut: nu e nimic de facut
-    }
-  };
+  const trimite = (mesaj, tinta = po) => posteaza(mesaj, tinta);
 
   // ---- pagina si pregatirea ----
   let gata = false;
@@ -487,7 +494,47 @@ async function porneste(po) {
   });
 }
 
+// ---- pornirea care nu reuseste ----
+// pdf.js 6.5.438 cere un motor recent (de ex. Map.prototype.getOrInsertComputed, absent in WebView 133): pe unul vechi
+// viewer.mjs arunca la pornire, initializedPromise nu se rezolva, puntea nu raspunde nici la `ping`, iar aplicatia
+// ramanea cu un viewer gri. O eroare necaptata inainte de pornire, urmata de PORNIRE_MAX_MS fara pornire, sau un viewer
+// care lipseste de tot, se spune o data, ca `error` cu `code: 'engine'` (aplicatiile mai vechi ignora codul).
+function pazestePornirea(po) {
+  const app = window.PDFViewerApplication;
+  let pornit = false;
+  let spus = false;
+  let ceas = 0;
+  const spune = () => {
+    if (pornit || spus) {
+      return;
+    }
+    spus = true;
+    posteaza({ type: 'error', code: 'engine', message: MESAJE_EROARE.engine }, po);
+  };
+  const laEroare = () => {
+    if (!pornit && !ceas) {
+      ceas = setTimeout(spune, PORNIRE_MAX_MS);
+    }
+  };
+  if (!app || !app.initializedPromise) {
+    spune();
+    return;
+  }
+  window.addEventListener('error', laEroare);
+  window.addEventListener('unhandledrejection', laEroare);
+  app.initializedPromise.then(
+    () => {
+      pornit = true;
+      clearTimeout(ceas);
+      window.removeEventListener('error', laEroare);
+      window.removeEventListener('unhandledrejection', laEroare);
+    },
+    spune,
+  );
+}
+
 const parinte = origineParinte();
 if (parinte) {
+  pazestePornirea(parinte);
   porneste(parinte);
 }

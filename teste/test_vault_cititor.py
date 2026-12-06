@@ -1137,6 +1137,19 @@ console.log(JSON.stringify(vm.runInContext(`({
         self.assertIn("type: 'key'", bloc)
         self.assertNotIn('target', bloc)  # nimic din pagina, doar tasta si modificatorii
 
+    def test_puntea_spune_cand_pdfjs_nu_porneste_in_browser(self):
+        js = self.get('/pdfjs/web/torqa-bridge.js').get_data(as_text=True)
+        bloc = js[js.index('// ---- pornirea care nu reuseste ----'):js.index('const parinte = origineParinte();')]
+        self.assertIn("window.addEventListener('error', laEroare)", bloc)
+        self.assertIn("window.addEventListener('unhandledrejection', laEroare)", bloc)
+        self.assertIn('setTimeout(spune, PORNIRE_MAX_MS)', bloc)
+        self.assertIn("posteaza({ type: 'error', code: 'engine', message: MESAJE_EROARE.engine }, po)", bloc)
+        self.assertIn('if (!app || !app.initializedPromise)', bloc)  # un viewer.mjs care n-a rulat deloc
+        self.assertIn('clearTimeout(ceas)', bloc)  # pornirea reusita anuleaza asteptarea
+        self.assertNotIn('event.', bloc)  # nimic din eroare sau din pagina nu pleaca spre aplicatie
+        intrare = js[js.index('const parinte = origineParinte();'):]
+        self.assertLess(intrare.index('pazestePornirea(parinte)'), intrare.index('porneste(parinte)'))
+
     def test_puntea_verifica_sursa_si_originea_si_nu_posteaza_cu_stea(self):
         js = self.get('/pdfjs/web/torqa-bridge.js').get_data(as_text=True)
         self.assertIn('event.source !== window.parent || event.origin !== po', js)
