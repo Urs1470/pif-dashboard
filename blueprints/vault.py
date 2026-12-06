@@ -818,8 +818,14 @@ RAPORT_FOAIE_MAX = 4
 _RE_MEDIABOX = re.compile(rb'/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]')
 
 
+# Fonturile serverului intra in PDF. Cand se schimba, PDF-urile vechi nu se mai servesc: numele din cache poarta generatia lor.
+# 2 (2026-12-06): Selawik in locul lui Segoe UI (kitul office-convert.sh). Cu Noto Sans, mai lat, antetul PV-urilor Electroglobal
+# isi rupea randurile in caseta de text cu inaltime fixa si pierdea IBAN-urile si numarul de la Registrul Comertului.
+GENERATIE_FONTURI = 2
+
+
 def _nume_cache(sha, ext):
-    return '%s-%s%s.pdf' % (sha, ext, '-foaie' if ext in EXT_FOAIE else '')
+    return '%s-g%d-%s%s.pdf' % (sha, GENERATIE_FONTURI, ext, '-foaie' if ext in EXT_FOAIE else '')
 
 
 def _pagina_prea_lunga(cale):

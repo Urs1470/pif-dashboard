@@ -1606,8 +1606,8 @@ class Office(CuOglinda):
             with open(cale, 'wb') as fh:
                 fh.write(b'%PDF-1.7\n' + cutie)
             self.assertEqual(vault._pagina_prea_lunga(cale), lunga, nume)
-        self.assertEqual(vault._nume_cache('ab', 'docx'), 'ab-docx.pdf')
-        self.assertEqual(vault._nume_cache('ab', 'ods'), 'ab-ods-foaie.pdf')
+        self.assertEqual(vault._nume_cache('ab', 'docx'), 'ab-g2-docx.pdf')
+        self.assertEqual(vault._nume_cache('ab', 'ods'), 'ab-g2-ods-foaie.pdf')
 
     def test_cache_pe_sha256(self):
         fals, stare = soffice_fals()
@@ -1752,7 +1752,7 @@ class Office(CuOglinda):
         self.assertEqual(self.get(j['url'], token=None).status_code, 200)
         sha_vechi, sha_nou = (hashlib.sha256(c).hexdigest() for c in (vechi_cont, nou_cont))
         pdfuri = sorted(n for n in os.listdir(self.cache) if n.endswith('.pdf'))
-        self.assertEqual(pdfuri, ['%s-docx.pdf' % sha_nou], 'doar sub hash-ul continutului convertit, nu al celui vechi')
+        self.assertEqual(pdfuri, [vault._nume_cache(sha_nou, 'docx')], 'doar sub hash-ul continutului convertit, nu al celui vechi')
         self.assertNotIn(sha_vechi, ' '.join(os.listdir(self.cache)))
         with open(os.path.join(self.cache, pdfuri[0]), 'rb') as fh:
             self.assertTrue(fh.read().startswith(b'%PDF-'))
