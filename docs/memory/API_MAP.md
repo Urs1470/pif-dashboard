@@ -42,43 +42,43 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| PUT | `/api/asistent/registru` | `put_registru` | 2064 |
-| GET | `/api/asistent/actiuni` | `get_actiuni` | 2090 |
-| POST | `/api/asistent/actiuni/<uid>/consumat` | `post_consumat` | 2105 |
-| GET | `/api/asistent/fir/noi` | `get_fir_noi` | 2138 |
-| GET | `/api/asistent/fir/<id_>/oprire` | `get_oprire` | 2156 |
-| POST | `/api/asistent/fir/<id_>/stare` | `post_stare` | 2179 |
-| PUT | `/api/asistent/fir/<id_>` | `put_mesaj` | 2221 |
-| PUT | `/api/asistent/fir/<id_>/detalii` | `put_detalii` | 2278 |
-| PUT | `/api/asistent/fir/<id_>/live` | `put_live` | 2322 |
-| PUT | `/api/asistent/prezenta/<masina>` | `put_prezenta` | 2375 |
-| GET | `/api/asistent` | `get_asistent` | 2428 |
-| GET | `/api/asistent/setari` | `get_setari` | 2507 |
-| PUT | `/api/asistent/setari` | `put_setari` | 2515 |
-| GET | `/api/asistent/fir/<id_>/detalii` | `get_detalii` | 2547 |
-| GET | `/api/asistent/fir/<id_>/live` | `get_live` | 2572 |
-| GET | `/api/asistent/fir/<id_>/live/flux` | `get_live_flux` | 2601 |
-| GET | `/api/asistent/evenimente` | `get_evenimente` | 2627 |
-| POST | `/api/asistent/actiune` | `post_actiune` | 2653 |
-| POST | `/api/asistent/fir` | `post_fir` | 2894 |
-| POST | `/api/asistent/fir/<id_>/carduri/<card_id>` | `post_card` | 2922 |
-| POST | `/api/asistent/fir/<id_>/oprire` | `post_oprire` | 2983 |
-| POST | `/api/asistent/fir/voce` | `post_voce` | 3037 |
-| POST | `/api/asistent/atasamente` | `post_atasament` | 3085 |
-| GET | `/api/asistent/atasamente/<id_>` | `get_atasament` | 3150 |
-| GET | `/api/asistent/atasamente/<id_>/info` | `get_atasament_info` | 3171 |
-| POST | `/api/asistent/push/token` | `post_token` | 3207 |
-| DELETE | `/api/asistent/push/token` | `sterge_token` | 3243 |
+| PUT | `/api/asistent/registru` | `put_registru` | 2065 |
+| GET | `/api/asistent/actiuni` | `get_actiuni` | 2091 |
+| POST | `/api/asistent/actiuni/<uid>/consumat` | `post_consumat` | 2106 |
+| GET | `/api/asistent/fir/noi` | `get_fir_noi` | 2139 |
+| GET | `/api/asistent/fir/<id_>/oprire` | `get_oprire` | 2157 |
+| POST | `/api/asistent/fir/<id_>/stare` | `post_stare` | 2180 |
+| PUT | `/api/asistent/fir/<id_>` | `put_mesaj` | 2222 |
+| PUT | `/api/asistent/fir/<id_>/detalii` | `put_detalii` | 2279 |
+| PUT | `/api/asistent/fir/<id_>/live` | `put_live` | 2323 |
+| PUT | `/api/asistent/prezenta/<masina>` | `put_prezenta` | 2376 |
+| GET | `/api/asistent` | `get_asistent` | 2429 |
+| GET | `/api/asistent/setari` | `get_setari` | 2508 |
+| PUT | `/api/asistent/setari` | `put_setari` | 2516 |
+| GET | `/api/asistent/fir/<id_>/detalii` | `get_detalii` | 2548 |
+| GET | `/api/asistent/fir/<id_>/live` | `get_live` | 2573 |
+| GET | `/api/asistent/fir/<id_>/live/flux` | `get_live_flux` | 2602 |
+| GET | `/api/asistent/evenimente` | `get_evenimente` | 2628 |
+| POST | `/api/asistent/actiune` | `post_actiune` | 2654 |
+| POST | `/api/asistent/fir` | `post_fir` | 2895 |
+| POST | `/api/asistent/fir/<id_>/carduri/<card_id>` | `post_card` | 2923 |
+| POST | `/api/asistent/fir/<id_>/oprire` | `post_oprire` | 2984 |
+| POST | `/api/asistent/fir/voce` | `post_voce` | 3038 |
+| POST | `/api/asistent/atasamente` | `post_atasament` | 3086 |
+| GET | `/api/asistent/atasamente/<id_>` | `get_atasament` | 3151 |
+| GET | `/api/asistent/atasamente/<id_>/info` | `get_atasament_info` | 3172 |
+| POST | `/api/asistent/push/token` | `post_token` | 3208 |
+| DELETE | `/api/asistent/push/token` | `sterge_token` | 3244 |
 
 ## blueprints/calculator.py (5 rute)
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| GET | `/api/asistent/calculator` | `get_calculator` | 476 |
-| GET | `/api/asistent/calculator/cadru` | `get_cadru` | 487 |
-| POST | `/api/asistent/calculator/preluare` | `post_preluare` | 509 |
-| POST | `/api/asistent/calculator/preluare/bilet` | `post_bilet` | 542 |
-| POST | `/api/asistent/calculator/predare` | `post_predare` | 580 |
+| GET | `/api/asistent/calculator` | `get_calculator` | 466 |
+| GET | `/api/asistent/calculator/cadru` | `get_cadru` | 477 |
+| POST | `/api/asistent/calculator/preluare` | `post_preluare` | 499 |
+| POST | `/api/asistent/calculator/preluare/bilet` | `post_bilet` | 531 |
+| POST | `/api/asistent/calculator/predare` | `post_predare` | 568 |
 
 ## blueprints/echipa.py (5 rute)
 
