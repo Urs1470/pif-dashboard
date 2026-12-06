@@ -280,13 +280,13 @@ class Excluderi(CuOglinda):
     def test_nota_exclusa_da_403_dispozitivului_si_200_celorlalti(self):
         for rel in ('wiki/personal/secret.md', 'references/privat.md', 'Sectiune-fara-slash/n.md', 'tools/x.md',
                     '.claude/regula.md'):
-            for ruta in ('/api/vault/note', '/api/obsidian/note'):
-                with self.subTest(rel=rel, ruta=ruta):
-                    r = self.get(ruta, query_string={'path': rel})
-                    self.assertEqual(r.status_code, 403, r.get_data(as_text=True))
-                    self.assertNotIn('SECRET-CONTINUT', r.get_data(as_text=True))
-                    self.assertEqual(r.get_json()['code'], 'exclus')
-                    self.assertEqual(self.get(ruta, token=FULL, query_string={'path': rel}).status_code, 200)
+            ruta = '/api/vault/note'
+            with self.subTest(rel=rel, ruta=ruta):
+                r = self.get(ruta, query_string={'path': rel})
+                self.assertEqual(r.status_code, 403, r.get_data(as_text=True))
+                self.assertNotIn('SECRET-CONTINUT', r.get_data(as_text=True))
+                self.assertEqual(r.get_json()['code'], 'exclus')
+                self.assertEqual(self.get(ruta, token=FULL, query_string={'path': rel}).status_code, 200)
 
     def test_sesiunea_citeste_tot_nefiltrat(self):
         self.assertEqual(self.login().status_code, 200)
@@ -721,12 +721,12 @@ class Nota(CuOglinda):
         self.assertEqual(self.get('/api/vault/note', query_string={'path': 'wiki/job/note.txt'}).status_code, 404, 'nu e .md')
 
     def test_caractere_de_control_in_cale_dau_400_nu_500(self):
-        for ruta in ('/api/vault/note', '/api/obsidian/note'):
-            for token in (DEVICE, FULL):
-                for rau in ('wiki/job/a.md\x00.png', 'wiki/job/a.md\x00', 'wiki/job/\x01a.md', 'wiki/job/a.md\n'):
-                    with self.subTest(ruta=ruta, rau=rau, token=token):
-                        r = self.get(ruta, token=token, query_string={'path': rau})
-                        self.assertEqual((r.status_code, r.get_json()['code']), (400, 'cale_invalida'))
+        ruta = '/api/vault/note'
+        for token in (DEVICE, FULL):
+            for rau in ('wiki/job/a.md\x00.png', 'wiki/job/a.md\x00', 'wiki/job/\x01a.md', 'wiki/job/a.md\n'):
+                with self.subTest(ruta=ruta, rau=rau, token=token):
+                    r = self.get(ruta, token=token, query_string={'path': rau})
+                    self.assertEqual((r.status_code, r.get_json()['code']), (400, 'cale_invalida'))
         self.assertEqual(self.get('/api/vault/note', query_string={'path': 'wiki/job/a.md'}).status_code, 200)
 
     def test_vault_neconfigurat(self):

@@ -82,9 +82,9 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `41:_zi`, `51:zile_lucratoare_dupa`, `61:id_stabil`, `70:_dm`, `74:_dmy`, `78:_unice`, `88:_bifat`, `97:alerte_start`, `144:alerte_proiect`, `226:task_pentru`, `260:perioada_urmatoare`, `274:creeaza_taskuri`, `303:calculeaza`
 
-## blueprints/obsidian.py (677 linii)
+## blueprints/obsidian.py (668 linii)
 
-`42:_obsidian_vault`, `50:_obsidian_safe_path`, `71:_obsidian_walk`, `96:_obsidian_index`, `116:_obsidian_config_dict`, `169:_forma`, `173:_parseaza_reguli`, `205:_reguli_excludere`, `237:_filtru_exclus`, `256:_exclus`, `267:_este_dispozitiv`, `273:_rel_oglinda`, `285:_nota_raspuns`, `320:obsidian_note_get`, `341:_scrub_secrets`, `346:_git_env`, `357:_git`, `363:_default_vault_repo`, `368:_maybe_refresh_vault`, `406:_dashboard_git_credentials`, `422:obsidian_vault_key`, `448:_ref_git_valid`, `459:obsidian_vault_sync`, `525:_obsidian_safe_dir`, `541:project_wiki_notes`, `601:sync_project_frontmatter`
+`42:_obsidian_vault`, `50:_obsidian_safe_path`, `71:_obsidian_walk`, `96:_obsidian_index`, `116:_obsidian_config_dict`, `169:_forma`, `173:_parseaza_reguli`, `205:_reguli_excludere`, `237:_filtru_exclus`, `256:_exclus`, `267:_este_dispozitiv`, `273:_rel_oglinda`, `285:_nota_raspuns`, `332:_scrub_secrets`, `337:_git_env`, `348:_git`, `354:_default_vault_repo`, `359:_maybe_refresh_vault`, `397:_dashboard_git_credentials`, `413:obsidian_vault_key`, `439:_ref_git_valid`, `450:obsidian_vault_sync`, `516:_obsidian_safe_dir`, `532:project_wiki_notes`, `592:sync_project_frontmatter`
 
 ## blueprints/outlook.py (277 linii)
 

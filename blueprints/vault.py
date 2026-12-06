@@ -10,7 +10,7 @@
 #                                 urmarit de git, cu orice extensie sau fara, fara componente ascunse); cache pe commit-ul HEAD
 #   /api/vault/raw?dir=           raw/ dupa DISC: foldere cu numar de fisiere si fisiere cu size de pe disc; manifestul
 #                                 (references/data/raw-manifest.jsonl) doar adauga pagini, doc, rev (null daca lipsesc)
-#   /api/vault/note?path=         o nota (ca /api/obsidian/note, plus `mtime`)
+#   /api/vault/note?path=         o nota: {path, title, content, mtime}
 #   /api/vault/search?q&kind&n    `tools/vaultq.py` din oglinda, parsat
 #   /api/vault/term?q&family&n    `tools/kb.py find --json` din oglinda: claims, noduri de cuprins, pagini din manuale
 #   /api/vault/link?path=         URL semnat (2 ore) pentru un fisier din oglinda; `?src=asistent&id=a_...` pentru un atasament

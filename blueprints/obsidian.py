@@ -6,7 +6,7 @@
 #   - le citeste pe toate pentru cititorul de vault din Torqa (`blueprints/vault.py`): tokenul de dispozitiv
 #     vede tot ce nu e pe lista de excluderi (`_exclus`, mai jos), sesiunea si tokenul de masina vad tot;
 #   - scrie inapoi frontmatter-ul README-ului unui proiect (statusul), cu commit + push;
-#   - NU mai rescrie note: `PUT /api/obsidian/note` a plecat pe 2026-10-03 (notele se editeaza in Obsidian).
+#   - NU mai rescrie note: `PUT /api/obsidian/note` a plecat pe 2026-10-03, iar `GET /api/obsidian/note` (alias al lui `/api/vault/note`) pe 2026-12-06.
 # Oglinda se reimprospateaza din git (fetch + reset --hard), deci repo-ul ramane sursa adevarului.
 
 import logging
@@ -283,7 +283,7 @@ def _rel_oglinda(vault, real):
 
 
 def _nota_raspuns(vault, rel):
-    """Raspunsul `GET` al unei note (`/api/obsidian/note` si `/api/vault/note`): {path, title, content, mtime}.
+    """Raspunsul `GET /api/vault/note` (in `blueprints/vault.py`): {path, title, content, mtime}.
 
     Dispozitivul citeste doar ce nu e exclus. Verificarea vine INAINTE de `isfile`, ca 403 vs 404 sa nu arate dispozitivului ce
     fisiere exista; se cearca atat calea ceruta (normalizata), cat si calea reala (o legatura simbolica nu scoate o nota din lista)."""
@@ -313,15 +313,6 @@ def _nota_raspuns(vault, rel):
         'content': content,
         'mtime': mtime,
     })
-
-
-@obsidian_bp.route('/api/obsidian/note', methods=['GET'])
-@login_required
-def obsidian_note_get():
-    vault = _obsidian_vault()
-    if not vault:
-        return jsonify({'error': 'Vault Obsidian neconfigurat'}), 400
-    return _nota_raspuns(vault, request.args.get('path', ''))
 
 
 # ---------------------------------------------------------------------------
@@ -541,7 +532,7 @@ def _obsidian_safe_dir(vault, rel):
 def project_wiki_notes(project_id):
     """List the .md notes in the project's linked vault folder (proiecte.vault_folder,
     e.g. 'wiki/job/projects/imsat-biochem-podari'). Content is fetched per-note via
-    the existing GET /api/obsidian/note?path=<rel>. Bypasses the top-level folder
+    GET /api/vault/note?path=<rel>. Bypasses the top-level folder
     filter (that filter is for the study-notes browser, not for project wikis)."""
     conn = get_db()
     cursor = conn.cursor()
@@ -674,4 +665,4 @@ def sync_project_frontmatter(vault_folder, fields):
 
 # `PUT /api/obsidian/note` (editarea unei note din vault, cu commit si push in Knowledge) a plecat
 # pe 2026-10-03: nu-l mai chema nimic dupa retragerea interfetei vechi, iar Torqa doar citeste
-# wiki-ul. Notele se editeaza in Obsidian.
+# wiki-ul. Din 2026-12-06 pleaca si `GET /api/obsidian/note`: nota se citeste doar prin `GET /api/vault/note` (`blueprints/vault.py`).

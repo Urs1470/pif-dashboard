@@ -180,9 +180,12 @@ class RuteleFaraApelantScoaseDupaRetragere(CuAplicatia):
         # A doua curatenie, tot pe 2026-10-03 (inventarul functiilor, alegerea lui Ion): importul
         # de debrief, deploy-ul cu token si redirectul vechi de sanatate.
         ('post', '/api/import/debrief'), ('post', '/api/deploy'), ('get', '/api/health'),
+        # 2026-12-06: aliasul Obsidian al lui `/api/vault/note` (Torqa citeste prin `/api/vault/note`), cu orice verb.
+        ('get', '/api/obsidian/note'), ('put', '/api/obsidian/note'), ('post', '/api/obsidian/note'),
+        ('delete', '/api/obsidian/note'), ('patch', '/api/obsidian/note'),
     )
     # Ce ramane viu din vecinatatea lor: le tine un apelant (Cowork, un skill, Torqa, un script).
-    RAMASE = ('/api/stats', '/api/obsidian/vault-key', '/api/obsidian/vault-sync', '/api/obsidian/note',
+    RAMASE = ('/api/stats', '/api/obsidian/vault-key', '/api/obsidian/vault-sync', '/api/vault/note',
               '/api/healthz', '/api/sync/snapshot', '/api/calendar', '/api/proiecte/<project_id>/snapshot',
               '/api/backup', '/api/restore')
 
@@ -208,8 +211,11 @@ class RuteleFaraApelantScoaseDupaRetragere(CuAplicatia):
         self.assertEqual(self.client.get('/api/healthz').status_code, 200)
 
     def test_nota_din_vault_nu_se_mai_scrie_prin_server(self):
-        # `PUT /api/obsidian/note` a plecat; `GET` ramane (butonul Wiki din Torqa).
+        # `PUT /api/obsidian/note` a plecat pe 2026-10-03 si ruta intreaga pe 2026-12-06 (404); `/api/vault/note`
+        # (butonul Wiki din Torqa) ramane doar GET, deci o scriere da 405.
         r = self.client.put('/api/obsidian/note', json={'path': 'a.md', 'content': 'x'}, headers=self.bearer())
+        self.assertEqual(r.status_code, 404)
+        r = self.client.put('/api/vault/note', json={'path': 'a.md', 'content': 'x'}, headers=self.bearer())
         self.assertEqual(r.status_code, 405)
 
     def test_snapshotul_proiectului_fara_client_si_calcule(self):

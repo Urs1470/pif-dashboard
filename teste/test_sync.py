@@ -130,8 +130,8 @@ class ImagineaSiTokenul(CuBazaNoua):
                              ('POST', '/api/obsidian/vault-sync'),
                              # Nota din vault se SCRIE doar cu tokenul de masina (sau PIN): regula
                              # depinde de metoda, nu doar de cale.
-                             ('PUT', '/api/obsidian/note'), ('POST', '/api/obsidian/note'),
-                             ('DELETE', '/api/obsidian/note'), ('PATCH', '/api/obsidian/note')]:
+                             ('PUT', '/api/vault/note'), ('POST', '/api/vault/note'),
+                             ('DELETE', '/api/vault/note'), ('PATCH', '/api/vault/note')]:
             for token, asteptat in ((DEVICE, False), (FULL, True)):
                 with app_module.app.test_request_context(
                         ruta, method=metoda, headers={'Authorization': f'Bearer {token}'}):
@@ -144,12 +144,12 @@ class ImagineaSiTokenul(CuBazaNoua):
         from utils import _check_api_token, device_token_denied
         for metoda in ('GET', 'HEAD', 'OPTIONS'):
             with app_module.app.test_request_context(
-                    '/api/obsidian/note?path=a.md', method=metoda,
+                    '/api/vault/note?path=a.md', method=metoda,
                     headers={'Authorization': f'Bearer {DEVICE}'}):
                 self.assertIs(_check_api_token(), True, metoda)
         for metoda in ('PUT', 'POST', 'DELETE', 'PATCH'):
-            self.assertTrue(device_token_denied(metoda, '/api/obsidian/note'), metoda)
-        self.assertFalse(device_token_denied('GET', '/api/obsidian/note'))
+            self.assertTrue(device_token_denied(metoda, '/api/vault/note'), metoda)
+        self.assertFalse(device_token_denied('GET', '/api/vault/note'))
         # Lista notelor unui proiect si restul API-ului de lucru nu sunt atinse de regula.
         for metoda, ruta in (('GET', '/api/proiecte/p-des/wiki'), ('PUT', '/api/proiecte/p-des'),
                              ('PUT', '/api/tasks/t1')):
@@ -323,7 +323,7 @@ AFARA = 'wiki/personal/Tehnologie/Secrete.md'
 
 
 class NoteleDinVaultSiDispozitivul(CuAplicatia):
-    """`GET /api/obsidian/note` cu tokenul de dispozitiv: orice nota care nu e pe lista de excluderi
+    """`GET /api/vault/note` cu tokenul de dispozitiv: orice nota care nu e pe lista de excluderi
     (aici `wiki/personal/Tehnologie/`, plus minimul din cod: `tools/`, `.claude/`, fisierele ascunse), deci
     si ce deschide butonul Wiki din Torqa (lista vine de la `/api/proiecte/<id>/wiki`). O nota exclusa da 403
     — la fel pentru una care exista si pentru una care nu, ca dispozitivul sa nu poata deduce ce fisiere are
@@ -355,10 +355,10 @@ class NoteleDinVaultSiDispozitivul(CuAplicatia):
         obsidian._exclude_cache.update(vault=None, sig=None, reguli=(), vazut=0.0)
 
     def nota(self, path, token=DEVICE):
-        return self.client.get('/api/obsidian/note', query_string={'path': path}, headers=self.bearer(token))
+        return self.client.get('/api/vault/note', query_string={'path': path}, headers=self.bearer(token))
 
     def scrie(self, path, continut='SCRIS', token=DEVICE):
-        return self.client.put('/api/obsidian/note', json={'path': path, 'content': continut},
+        return self.client.put('/api/vault/note', json={'path': path, 'content': continut},
                                headers=self.bearer(token))
 
     def pe_disc(self, rel):
@@ -462,13 +462,13 @@ class NoteleDinVaultSiDispozitivul(CuAplicatia):
         self.assertEqual(self.login().status_code, 200)
         for path in (INAUNTRU, AFARA, 'README.md'):
             with self.subTest(cale=path):
-                r = self.client.get('/api/obsidian/note', query_string={'path': path})
+                r = self.client.get('/api/vault/note', query_string={'path': path})
                 self.assertEqual(r.status_code, 200)
 
     # ---------------------------------------------------------------- scrierea (PUT)
 
     def test_nimeni_nu_mai_scrie_nota_prin_server(self):
-        # `PUT /api/obsidian/note` a plecat pe 2026-10-03: 405 cu orice credentiala; nimic scris.
+        # Nota nu se scrie prin server (`PUT /api/obsidian/note` a plecat pe 2026-10-03; `/api/vault/note` e doar GET): 405 cu orice credentiala; nimic scris.
         for path in (INAUNTRU, AFARA, 'wiki/job/projects/acme/pompa/nu-exista.md'):
             for token in (DEVICE, FULL):
                 with self.subTest(cale=path, token=token):
@@ -481,7 +481,7 @@ class NoteleDinVaultSiDispozitivul(CuAplicatia):
     def test_dispozitivul_nu_scrie_nici_cu_alta_metoda(self):
         for metoda in ('post', 'delete', 'patch'):
             with self.subTest(metoda=metoda):
-                r = getattr(self.client, metoda)('/api/obsidian/note', json={'path': INAUNTRU, 'content': 'x'},
+                r = getattr(self.client, metoda)('/api/vault/note', json={'path': INAUNTRU, 'content': 'x'},
                                                  headers=self.bearer(DEVICE))
                 self.assertIn(r.status_code, (401, 405))
         self.assertEqual(self.pe_disc(INAUNTRU), 'Pompa: README')
@@ -490,7 +490,7 @@ class NoteleDinVaultSiDispozitivul(CuAplicatia):
         self.assertEqual(self.login().status_code, 200)
         self.client.get('/api/stats')                       # cookie-ul csrf apare pe un raspuns autentificat
         token = self.client.get_cookie('csrf_token').value
-        r = self.client.put('/api/obsidian/note', json={'path': INAUNTRU, 'content': 'Pompa: din sesiune'},
+        r = self.client.put('/api/vault/note', json={'path': INAUNTRU, 'content': 'Pompa: din sesiune'},
                             headers={'X-CSRF-Token': token})
         self.assertEqual(r.status_code, 405)
         self.assertEqual(self.pe_disc(INAUNTRU), 'Pompa: README')

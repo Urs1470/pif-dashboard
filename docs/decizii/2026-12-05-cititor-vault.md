@@ -68,6 +68,13 @@ MAI PUTIN lista de excluderi; pana azi citea doar notele din dosarele de proiect
     Masurat: 8.020 de fisiere intr-un arbore pe tmpfs se parcurg in 16 ms (pe Insync, neverificat); arborele cu 1.455 de fisiere non-`.md` din
     vault-ul de lucru, 60 ms la prima cerere.
 
+## Schimbari ulterioare
+
+- 2026-12-06: `GET /api/obsidian/note` a plecat. Era aliasul lui `/api/vault/note` din vremea in care vault-ul se edita in Obsidian
+  (retras); aceeasi functie (`_nota_raspuns`), iar singurul client, Torqa, citeste acum prin `/api/vault/note` (care cere si `path`
+  valid si reimprospateaza oglinda). Acum da 404 `{"error": "Endpoint inexistent"}`; testele de dispozitiv (excluderi, 403 inainte de 404,
+  doar citire) au trecut pe `/api/vault/note`. Neschimbat: `/api/obsidian/vault-key`, `vault-sync` si `/api/proiecte/<id>/wiki`.
+
 ## Dupa deploy (neverificat pe serverul real)
 
 - `references/vault-exclude.txt` trebuie adaugat in vault inainte ca telefonul sa citeasca ceva in plus; pana atunci dispozitivul vede tot minus minimul.
