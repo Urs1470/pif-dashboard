@@ -54,9 +54,9 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `23:clasifica`, `68:loc_in_baza`, `76:primul_task_in_baza`, `85:clasifica_in_baza`, `92:completeaza`
 
-## blueprints/calculator.py (623 linii)
+## blueprints/calculator.py (636 linii)
 
-`92:preluare_permisa`, `106:_acum`, `110:_z`, `114:_moment`, `124:_eroare`, `133:_eroare_stocare`, `140:_cale`, `144:_dir`, `148:_scrie_atomic`, `165:_scrie_json`, `169:_citeste_json`, `190:_sterge`, `199:_blocat`, `224:releu_ascultat`, `235:_cadre_livrate`, `246:_fara_preluare`, `250:_incarca`, `266:_activa`, `270:_expirata`, `274:_vedere_preluare`, `281:_bilet_folosit`, `286:_scrie_preluare`, `290:_intrebarea_expirarii`, `305:_vedere`, `337:aplica_expirarea`, `349:_text_curat`, `356:_stat_cadru`, `363:_citeste_browser`, `389:_citeste_cadru_brut`, `405:_bilet_nou`, `419:_raspuns_bilet`, `429:_corp`, `441:_origine`, `460:_host`, `468:get_calculator`, `479:get_cadru`, `501:post_preluare`, `533:post_bilet`, `550:_raspuns_predare`, `559:_mesaj_dupa_id`, `570:post_predare`, `617:_repetare_predare`
+`93:preluare_permisa`, `107:_acum`, `111:_z`, `115:_moment`, `125:_eroare`, `134:_eroare_stocare`, `141:_cale`, `145:_dir`, `149:_scrie_atomic`, `166:_scrie_json`, `170:_citeste_json`, `191:_sterge`, `200:_blocat`, `225:releu_ascultat`, `236:_livrat_de_releu`, `246:_cadre_livrate`, `251:_sesiuni_predate`, `259:_fara_preluare`, `263:_incarca`, `279:_activa`, `283:_expirata`, `287:_vedere_preluare`, `294:_bilet_folosit`, `299:_scrie_preluare`, `303:_intrebarea_expirarii`, `318:_vedere`, `350:aplica_expirarea`, `362:_text_curat`, `369:_stat_cadru`, `376:_citeste_browser`, `402:_citeste_cadru_brut`, `418:_bilet_nou`, `432:_raspuns_bilet`, `442:_corp`, `454:_origine`, `473:_host`, `481:get_calculator`, `492:get_cadru`, `514:post_preluare`, `546:post_bilet`, `563:_raspuns_predare`, `572:_mesaj_dupa_id`, `583:post_predare`, `630:_repetare_predare`
 
 ## blueprints/echipa.py (1231 linii)
 

@@ -74,11 +74,11 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| GET | `/api/asistent/calculator` | `get_calculator` | 466 |
-| GET | `/api/asistent/calculator/cadru` | `get_cadru` | 477 |
-| POST | `/api/asistent/calculator/preluare` | `post_preluare` | 499 |
-| POST | `/api/asistent/calculator/preluare/bilet` | `post_bilet` | 531 |
-| POST | `/api/asistent/calculator/predare` | `post_predare` | 568 |
+| GET | `/api/asistent/calculator` | `get_calculator` | 479 |
+| GET | `/api/asistent/calculator/cadru` | `get_cadru` | 490 |
+| POST | `/api/asistent/calculator/preluare` | `post_preluare` | 512 |
+| POST | `/api/asistent/calculator/preluare/bilet` | `post_bilet` | 544 |
+| POST | `/api/asistent/calculator/predare` | `post_predare` | 581 |
 
 ## blueprints/echipa.py (5 rute)
 
