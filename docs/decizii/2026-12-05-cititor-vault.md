@@ -74,6 +74,10 @@ MAI PUTIN lista de excluderi; pana azi citea doar notele din dosarele de proiect
   (retras); aceeasi functie (`_nota_raspuns`), iar singurul client, Torqa, citeste acum prin `/api/vault/note` (care cere si `path`
   valid si reimprospateaza oglinda). Acum da 404 `{"error": "Endpoint inexistent"}`; testele de dispozitiv (excluderi, 403 inainte de 404,
   doar citire) au trecut pe `/api/vault/note`. Neschimbat: `/api/obsidian/vault-key`, `vault-sync` si `/api/proiecte/<id>/wiki`.
+- 2026-12-06: Office ramane PDF convertit pe server, nu randat pe telefon (Ion: „lasa asa cum e”). Cantarite: LibreOffice WebAssembly
+  (ZetaOffice, beta, 32 MB binar + 15 MB date, cere SharedArrayBuffer, nedovedit in WebView-ul Capacitor), docx-preview (fara paginare,
+  fara campuri, doar fonturile incorporate: antetul PV-urilor ar cadea pe Roboto) si SheetJS CE (fara formatare conditionala). Un export
+  pe care LibreOffice 24.2 il pica se reia o data prin ODF (`RUTA_ODF`, commitul „Retry a failed Office export through its ODF format”).
 
 ## Dupa deploy (neverificat pe serverul real)
 
