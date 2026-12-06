@@ -815,7 +815,12 @@ EXT_FOAIE = frozenset({'xls', 'xlsx', 'xlsm', 'ods', 'csv'})
 # (pe A4) sa nu mai fie servite.
 FILTRU_FOAIE = 'pdf:calc_pdf_Export:{"SinglePageSheets":{"type":"boolean","value":"true"}}'
 RAPORT_FOAIE_MAX = 4
-_RE_MEDIABOX = re.compile(rb'/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]')
+# Un document Office pe care LibreOffice nu-l poate exporta direct se reia o data prin formatul lui ODF: intai `--convert-to ods`
+# (odt, odp), apoi PDF-ul din fisierul ODF, cu acelasi filtru. LibreOffice 24.2.7 (Ubuntu 24.04, serverul) moare cu SIGABRT la
+# exportul PDF al unei foi Excel cu formatare conditionata `K4=TRUE` pe celule bifa (TRUE/FALSE); acelasi document trecut prin
+# .ods se exporta (Montaj_GSM3_26_230.xlsx, 2026-12-06). Formatele ODF si csv n-au alta ruta.
+RUTA_ODF = {'doc': 'odt', 'docx': 'odt', 'rtf': 'odt', 'xls': 'ods', 'xlsx': 'ods', 'xlsm': 'ods', 'ppt': 'odp', 'pptx': 'odp'}
+_RE_MEDIABOX =re.compile(rb'/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]')
 
 
 # Fonturile serverului intra in PDF. Cand se schimba, PDF-urile vechi nu se mai servesc: numele din cache poarta generatia lor.
@@ -1085,12 +1090,26 @@ def _pdf_convertit(fisier):
             try:
                 iesire = os.path.join(lucru, 'in.pdf')
                 filtru = FILTRU_FOAIE if fisier.ext in EXT_FOAIE else 'pdf'
-                cod, err = _ruleaza_conversie(soffice, profil_uri, lucru, intrare, env, sd, timeout_bin, filtru)
-                ok = _pdf_scris(cod, iesire)
-                if ok and filtru != 'pdf' and _pagina_prea_lunga(iesire):
-                    os.remove(iesire)                        # foaie lunga: pe pagini obisnuite
-                    cod, err = _ruleaza_conversie(soffice, profil_uri, lucru, intrare, env, sd, timeout_bin, 'pdf')
+
+                def in_pdf(sursa):
+                    cod, err = _ruleaza_conversie(soffice, profil_uri, lucru, sursa, env, sd, timeout_bin, filtru)
                     ok = _pdf_scris(cod, iesire)
+                    if ok and filtru != 'pdf' and _pagina_prea_lunga(iesire):
+                        os.remove(iesire)                    # foaie lunga: pe pagini obisnuite
+                        cod, err = _ruleaza_conversie(soffice, profil_uri, lucru, sursa, env, sd, timeout_bin, 'pdf')
+                        ok = _pdf_scris(cod, iesire)
+                    return ok, cod, err
+
+                ok, cod, err = in_pdf(intrare)
+                odf = RUTA_ODF.get(fisier.ext)
+                if not ok and odf:
+                    logger.warning('vault: exportul direct a esuat (cod %s): %s; reiau prin .%s', cod, err.strip()[-200:], odf)
+                    if os.path.exists(iesire):
+                        os.remove(iesire)
+                    cod, err = _ruleaza_conversie(soffice, profil_uri, lucru, intrare, env, sd, timeout_bin, odf)
+                    intrare_odf = os.path.join(lucru, 'in.' + odf)
+                    if cod == 0 and os.path.isfile(intrare_odf) and os.path.getsize(intrare_odf) > 0:
+                        ok, cod, err = in_pdf(intrare_odf)
                 if not ok:
                     logger.warning('vault: conversia a esuat (cod %s): %s', cod, err.strip()[-200:])
                     raise Refuz(502, 'conversie_esuata', 'conversia documentului a esuat')

@@ -180,7 +180,8 @@ iese `text/plain; charset=utf-8`, inline (un `.html` se vede ca text); orice alt
 `attachment`. Orice raspuns in afara de imagini/PDF si Office poarta `Content-Security-Policy: sandbox`; `nosniff` peste tot. `link` pentru ele: `converted: false`,
 `url == original_url`, `conversion_available: false`. `?f=pdf` da PDF-ul convertit al unui Office (LibreOffice headless, cache pe sha256 in
 `uploads/vault-cache/`, 501 fara `soffice`; o foaie de calcul iese o pagina cat tabelul, `SinglePageSheets`, iar una mai
-inalta de 4 ori decat lata se reface pe pagini obisnuite). `?src=asistent` = un atasament din firul asistentului (acces ca la
+inalta de 4 ori decat lata se reface pe pagini obisnuite; un document pe care exportul direct il pica se reia o data prin formatul lui
+ODF, `RUTA_ODF`: xlsx → ods → PDF). `?src=asistent` = un atasament din firul asistentului (acces ca la
 `GET /api/asistent/atasamente/<id>`: si dispozitivul). Semnatura (HMAC pe o cheie derivata din `SECRET_KEY`) acopera scope-ul celui care a
 cerut linkul, sursa, varianta, expirarea si calea. Decizia: `docs/decizii/2026-12-05-cititor-vault.md`.
 

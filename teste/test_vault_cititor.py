@@ -1619,6 +1619,82 @@ class Office(CuOglinda):
         self.assertEqual(apeluri, [vault.FILTRU_FOAIE, 'pdf'])
         self.assertIn(b'841.9', r.data)
 
+    def soffice_care_moare_direct(self, odf_bun=True, pdf_din_odf_bun=True):
+        """soffice care moare (134, fara PDF) la exportul direct al originalului `in.<ext>`; `--convert-to ods|odt|odp` scrie
+        `in.<odf>` (odf_bun), iar exportul din fisierul ODF scrie PDF-ul (pdf_din_odf_bun). Intoarce (fals, apeluri)."""
+        apeluri = []
+
+        def fals(cmd, cwd, env, timeout):
+            filtru, sursa = cmd[cmd.index('--convert-to') + 1], os.path.basename(cmd[-1])
+            outdir = cmd[cmd.index('--outdir') + 1]
+            apeluri.append((filtru, sursa))
+            if filtru in ('ods', 'odt', 'odp'):
+                if not odf_bun:
+                    return 134, 'Fatal exception: Signal 6'
+                with open(os.path.join(outdir, 'in.' + filtru), 'wb') as fh:
+                    fh.write(b'PK odf')
+                return 0, ''
+            if sursa.split('.')[-1] in ('ods', 'odt', 'odp') and pdf_din_odf_bun:
+                with open(os.path.join(outdir, 'in.pdf'), 'wb') as fh:
+                    fh.write(b'%PDF-1.7\ndin ' + sursa.encode())
+                return 0, ''
+            with open(os.path.join(outdir, '.~lock.in.pdf#'), 'wb') as fh:      # ce lasa un soffice mort
+                fh.write(b'lock')
+            return 134, 'Fatal exception: Signal 6'
+        return fals, apeluri
+
+    def test_foaia_pe_care_soffice_moare_direct_se_converteste_prin_ods(self):
+        fals, apeluri = self.soffice_care_moare_direct()
+        self.conversie(fals)
+        scrie(self.insync, 'clienti/bife.xlsx', b'PK bife')
+        r = self.get(self.url_pdf('raw/clienti/bife.xlsx')['url'], token=None)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertIn(b'din in.ods', r.data)
+        self.assertEqual(apeluri, [(vault.FILTRU_FOAIE, 'in.xlsx'), ('ods', 'in.xlsx'), (vault.FILTRU_FOAIE, 'in.ods')])
+        self.assertEqual([n for n in os.listdir(self.cache) if n.endswith('.pdf')][0][-15:], '-xlsx-foaie.pdf')
+        self.assertEqual([n for n in os.listdir(self.cache) if n.endswith('.fail') or n.startswith('.conv-')], [])
+
+    def test_ruta_odf_pe_fiecare_familie_si_niciuna_pentru_odf_si_csv(self):
+        for nume, asteptat in (('raport.docx', [('pdf', 'in.docx'), ('odt', 'in.docx'), ('pdf', 'in.odt')]),
+                               ('vechi.doc', [('pdf', 'in.doc'), ('odt', 'in.doc'), ('pdf', 'in.odt')]),
+                               ('slide.pptx', [('pdf', 'in.pptx'), ('odp', 'in.pptx'), ('pdf', 'in.odp')]),
+                               ('lista.ods', [(vault.FILTRU_FOAIE, 'in.ods')]),
+                               ('text.odt', [('pdf', 'in.odt')]),
+                               ('tabel.csv', [(vault.FILTRU_FOAIE, 'in.csv')])):
+            with self.subTest(nume=nume):
+                fals, apeluri = self.soffice_care_moare_direct()
+                self.conversie(fals)
+                scrie(self.insync, 'clienti/' + nume, b'PK ' + nume.encode())
+                r = self.get(self.url_pdf('raw/clienti/' + nume)['url'], token=None)
+                self.assertEqual(apeluri, asteptat)     # ODF-ul si csv-ul: un singur apel, fara ruta a doua
+                if len(asteptat) == 3:
+                    self.assertEqual(r.status_code, 200)
+                elif nume.endswith('.csv'):
+                    self.assertEqual((r.status_code, r.get_json()['code']), (502, 'conversie_esuata'))
+
+    def test_ruta_odf_care_pica_lasa_502_si_marcajul(self):
+        for kw, nr in (({'odf_bun': False}, 2), ({'pdf_din_odf_bun': False}, 3)):
+            with self.subTest(kw=kw):
+                fals, apeluri = self.soffice_care_moare_direct(**kw)
+                self.conversie(fals)
+                nume = 'clienti/rau-%d.xlsx' % nr
+                scrie(self.insync, nume, b'PK rau ' + str(kw).encode())
+                url = self.url_pdf('raw/' + nume)['url']
+                r = self.get(url, token=None)
+                self.assertEqual((r.status_code, r.get_json()['code']), (502, 'conversie_esuata'))
+                self.assertEqual(len(apeluri), nr)
+                self.assertEqual(self.get(url, token=None).status_code, 502)
+                self.assertEqual(len(apeluri), nr, 'marcajul tine si ruta ODF: nici soffice, nici lock')
+        self.assertEqual([n for n in os.listdir(self.cache) if n.endswith('.pdf') or n.startswith('.conv-')], [])
+
+    def test_timeoutul_direct_nu_incearca_ruta_odf(self):
+        fals, stare = soffice_fals(urma=subprocess.TimeoutExpired('soffice', 60))
+        self.conversie(fals)
+        scrie(self.insync, 'clienti/lent.xlsx', b'PK lent')
+        r = self.get(self.url_pdf('raw/clienti/lent.xlsx')['url'], token=None)
+        self.assertEqual((r.status_code, r.get_json()['code']), (504, 'conversie_timeout'))
+        self.assertEqual(len(stare['apeluri']), 1)
+
     def test_documentul_word_ramane_pe_pagini_si_raportul_paginii(self):
         d = self.dir_temp()
         for nume, cutie, lunga in (('lat.pdf', b'/MediaBox[0 0 444 255]', False), ('a4.pdf', b'/MediaBox [ 0 0 595.3 841.9 ]', False),
@@ -1715,13 +1791,13 @@ class Office(CuOglinda):
         url = self.url_pdf()['url']
         r = self.get(url, token=None)
         self.assertEqual((r.status_code, r.get_json()['code']), (502, 'conversie_esuata'))
-        self.assertEqual(len(stare['apeluri']), 1)
+        self.assertEqual(len(stare['apeluri']), 2, 'exportul direct si .odt-ul (RUTA_ODF), ambele cu codul 1')
         marcaje = [n for n in os.listdir(self.cache) if n.endswith('.fail')]
         self.assertEqual(len(marcaje), 1)
         for _ in range(3):
             r = self.get(url, token=None)
             self.assertEqual((r.status_code, r.get_json()['code']), (502, 'conversie_esuata'))
-        self.assertEqual(len(stare['apeluri']), 1, 'marcajul proaspat: nici soffice, nici lock')
+        self.assertEqual(len(stare['apeluri']), 2, 'marcajul proaspat: nici soffice, nici lock')
         # alt continut: alt hash, alt rezultat
         scrie(self.insync, 'clienti/bun.docx', DOCX + b'bun')
         ok, stare2 = soffice_fals()
