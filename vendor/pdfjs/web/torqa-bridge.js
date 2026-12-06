@@ -76,6 +76,9 @@ const QUERY_MAX = 500;
 const PRAG_TAP_PX = 8;
 const TAP_MAX_MS = 500;
 const DEBOUNCE_TAP_MS = 250;
+// Dublu-tap pe telefon: din potrivirea pe latime (textul unui manual A4 are ~6-7 px pe un ecran de 370 px) la 2,2x in jurul
+// degetului (~14 px, cat textul aplicatiei), iar inca un dublu-tap inapoi la latimea paginii (2026-12-06, poarta UI).
+const ZOOM_DUBLU_TAP = 2.2;
 const POLL_MS = 200;
 // Cel mai mare spatiu de la capatul documentului pe care il accepta `end-space` (px): barele Torqa plus zona sigura a ecranului.
 const SPATIU_FINAL_MAX_PX = 600;
@@ -498,9 +501,13 @@ async function porneste(po) {
       return;
     }
     if (intarziere) {
-      // al doilea tap in fereastra de 250 ms e un dublu-tap (zoom): nu comuta barele nici o data
+      // al doilea tap in fereastra de 250 ms e un dublu-tap: nu comuta barele, ci mareste (doar la atingere: pe desktop dublul
+      // clic selecteaza un cuvant)
       clearTimeout(intarziere);
       intarziere = 0;
+      if (e.pointerType === 'touch') {
+        zoomDubluTap(app, e.clientX, e.clientY);
+      }
       return;
     }
     const cadru = zona.getBoundingClientRect();
@@ -512,6 +519,20 @@ async function porneste(po) {
       trimite({ type: 'tap', page: app.page, x, y });
     }, DEBOUNCE_TAP_MS);
   });
+}
+
+// Din potrivire (page-width, page-fit, auto: valori cu nume) se mareste in jurul degetului; dintr-un zoom (ciupit sau dublu-tap,
+// o valoare numerica) se revine la latimea paginii.
+function zoomDubluTap(app, x, y) {
+  const viewer = app.pdfViewer;
+  if (!viewer || !app.pdfDocument) {
+    return;
+  }
+  if (/^(page-width|page-fit|auto)$/.test(String(viewer.currentScaleValue))) {
+    app.updateZoom(null, ZOOM_DUBLU_TAP, [x, y]);
+  } else {
+    viewer.currentScaleValue = 'page-width';
+  }
 }
 
 // ---- pornirea care nu reuseste ----
