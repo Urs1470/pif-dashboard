@@ -623,7 +623,7 @@ Pe disc, sub `CALC_DIR` = `PIF_CALCULATOR_DIR` (implicit `~/.local/state/asisten
   `browser: {cadru, url, titlu, urma: [cel mult 6]}`; fără un asemenea mesaj intră un mesaj `info` („My browser, as I left it.”, `raspuns_la` = mesajul lui Ion) care poartă doar `browser`. Cheile `browser` și
   `eveniment` apar în mesaj doar când există (celelalte mesaje își păstrează forma). `preluat_la` stă pe rândul mesajului lui Ion și nu iese în `GET`.
 - **Acces**: toate rutele cer autentificare (401 altfel). `preluare`, `preluare/bilet` și `predare` refuză tokenul de mașină (`PIF_API_TOKEN`) cu **403** `doar_ion`, ca conducătorul să nu poată porni singur o preluare
-  (regula 2); sesiunea (cu CSRF) și tokenul de dispozitiv trec. Erorile au forma depozitului `{"error": text}` plus `"eroare": <cod stabil>` (`torq_lucreaza`, `deja_activ`, `releu_indisponibil`, `nu_e_preluare`, `doar_ion`,
+  (regula 2); sesiunea (cu CSRF) și tokenul de dispozitiv trec. *(Din 2026-12-06 trece și tokenul de mașină, iar `doar_ion` nu mai există: telefonul lui Ion îl trimite; `2026-12-06-preluare-cu-tokenul-de-masina.md`.)* Erorile au forma depozitului `{"error": text}` plus `"eroare": <cod stabil>` (`torq_lucreaza`, `deja_activ`, `releu_indisponibil`, `nu_e_preluare`, `doar_ion`,
   `fara_cadru`, `corp_invalid`, `stocare`); fiecare cerere eșuată lasă un rând în log (metodă, cale, status, cod; niciodată corpul sau biletul).
 - **Unitatea**: `calculator._unitate('start'|'stop')` rulează `systemctl --user <start|stop> --no-block browser-preluare.service`, fără shell, cu plafon de 10 s, cu mediul redus la `PATH`, `XDG_RUNTIME_DIR=/run/user/<uid>` și
   `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/<uid>/bus` (procesul gunicorn nu are sesiune de login). Testele o înlocuiesc; nicio probă nu cheamă systemctl.
@@ -798,7 +798,7 @@ Ce se adaugă:
   `preluare_id` și `cadre` ≥ 1; altfel `gata` se poartă ca `renunt`: preluarea se închide, `mesaj: null`, conducătorul nu e trezit (Ion n-a văzut nimic, n-are ce să fi făcut). Un fișier lipsă, ilizibil, cu alt
   `preluare_id` sau cu `cadre` nenumeric înseamnă 0. Releul vede `preluare.json` trecut pe `oprit` în cel mult o secundă și închide clientul cu 1001, deci predarea nu mai așteaptă oprirea unei unități.
 
-Neschimbat: regula tokenului (tokenul de mașină primește 403 `doar_ion` pe cele trei rute de scriere; sesiunea cu CSRF și tokenul de dispozitiv trec), biletul (43 de caractere, 60 s, doar sha256 pe disc),
+Neschimbat: regula tokenului (tokenul de mașină primește 403 `doar_ion` pe cele trei rute de scriere; sesiunea cu CSRF și tokenul de dispozitiv trec; *scoasă pe 2026-12-06, `2026-12-06-preluare-cu-tokenul-de-masina.md`*), biletul (43 de caractere, 60 s, doar sha256 pe disc),
 expirarea la 15 minute cu o singură întrebare a lui Torq, `PIF_CALCULATOR_PRELUARE=1` ca întrerupător (rutele dau 503 `preluare_oprita` și `capabilitati` fără `preluare` cât lipsește),
 `PIF_CALCULATOR_RELEU_VERIFICAT` nelăsat setat, regula 1 (serverul nu primește și nu ține cadre de preluare).
 

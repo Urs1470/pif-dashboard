@@ -14,6 +14,10 @@ Unde aceeași decizie a fost scrisă de două ori (o dată în `CLAUDE.md`, o da
 din `CLAUDE.md`; un fișier de aici poate descrie o stare depășită (multe chiar o fac — vezi
 toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
+## 2026-12-06
+
+- [2026-12-06 Take over primește și tokenul de mașină (403 `doar_ion` scos)](2026-12-06-preluare-cu-tokenul-de-masina.md) — `POST /api/asistent/calculator/preluare`, `/preluare/bilet` și `/predare` nu mai refuză tokenul de mașină (`full`) cu 403 `doar_ion`: telefonul lui Ion (Torqa) îl trimite și Take over nu pornea; decoratorul `_doar_ion` a plecat, rutele cer doar autentificare (fără ea 401), `predare` cu `gata` scrie `via: masina`; regula 2 a contractului P6 nu se mai impune pe server, la alegerea lui Ion (m_03d085); nicio unealtă a conducătorului nu cheamă rutele; întoarcerea are sens doar cu Torqa pe tokenul de dispozitiv.
+
 ## 2026-12-05
 
 - [2026-12-05 Cititorul de vault din Torqa (server)](2026-12-05-cititor-vault.md) — `/api/vault/*` (arbore, nota, cautare, termen, link semnat), `/vault-file/` (Range 206, URL semnat 2 ore, Office -> PDF cu LibreOffice, atasamentele asistentului prin `?src=asistent`), `/pdfjs/` (pdf.js 6.5.438 in `vendor/pdfjs/`); tokenul de dispozitiv citeste tot vault-ul minus `references/vault-exclude.txt` (+ minimul din cod), pe cale reala si inainte de `isfile`; CSP-ul Torqa web primeste `frame-src` si `font-src`.

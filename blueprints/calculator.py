@@ -13,8 +13,10 @@
 #   releu.json      {preluare_id, stare: conectat|incheiat, cadre, la} (scris de releu; aici doar citit): cate cadre a primit telefonul in preluarea aceea
 #   calculator.lock blocarea (fcntl) a scrierilor de mai sus: 2 workeri gunicorn x 16 de fire
 #
-# Cine are voie: toate rutele cer autentificare (sesiune sau Bearer). Rutele care pornesc, prelungesc sau opresc preluarea refuza tokenul de
-# MASINA (`full`) cu 403: conducatorul nu poate porni singur o preluare (regula 2). Tokenul de dispozitiv (Torqa) si sesiunea trec.
+# Cine are voie: toate rutele cer autentificare (sesiune sau Bearer valid; fara ea 401, prin `login_required`). Din 2026-12-06 rutele care pornesc, prelungesc
+# sau opresc preluarea primesc si tokenul de MASINA (`full`), nu doar sesiunea si tokenul de dispozitiv: telefonul lui Ion (Torqa) trimite tokenul `full`, iar
+# 403 `doar_ion` oprea Take over. Regula 2 a contractului (conducatorul nu poate porni singur o preluare) nu se mai impune aici, la alegerea lui Ion (decizia
+# `docs/decizii/2026-12-06-preluare-cu-tokenul-de-masina.md`). Nicio unealta a conducatorului nu cheama aceste rute.
 # Erorile au forma depozitului, `{"error": text}`, plus `"eroare": <cod stabil>` (contractul numeste codurile: deja_activ, releu_indisponibil, ...).
 #
 # Retrimiterea: `preluare` a doua oara = 409 deja_activ (biletul pierdut se cere cu `preluare/bilet`); `preluare/bilet` mereu bilet nou, iar cel
@@ -34,7 +36,6 @@ import secrets
 import socket
 import threading
 from datetime import datetime, timedelta, timezone
-from functools import wraps
 
 try:
     import fcntl
@@ -127,17 +128,6 @@ def _eroare(status, cod, mesaj):
     raspuns = jsonify({'error': mesaj, 'eroare': cod})
     raspuns.status_code = status
     return raspuns
-
-
-def _doar_ion(f):
-    """Rutele de preluare: tokenul de MASINA (`full`) primeste 403, ca conducatorul sa nu poata porni o preluare. Sesiunea si tokenul de
-    dispozitiv trec. Se pune SUB `login_required`, ca o cerere fara autentificare sa ramana 401."""
-    @wraps(f)
-    def decorat(*args, **kwargs):
-        if 'authenticated' not in session and getattr(g, 'api_token_scope', None) == 'full':
-            return _eroare(403, 'doar_ion', 'tokenul de masina nu are voie sa porneasca sau sa opreasca o preluare')
-        return f(*args, **kwargs)
-    return decorat
 
 
 def _eroare_stocare():
@@ -508,7 +498,6 @@ def get_cadru():
 
 @calculator_bp.route('/api/asistent/calculator/preluare', methods=['POST'])
 @login_required
-@_doar_ion
 def post_preluare():
     """„Take over": Ion preia browserul comun. Corp `{origine?}`. 201 `{preluare, bilet, releu, bilet_expira, releu_gata}` (`releu_gata`: releul asculta, adica
     telefonul se poate lega). 409 `deja_activ`, 503 `releu_indisponibil` (releul nu asculta: nimic nu se scrie). Cat tine preluarea, uneltele browserului
@@ -541,7 +530,6 @@ def post_preluare():
 
 @calculator_bp.route('/api/asistent/calculator/preluare/bilet', methods=['POST'])
 @login_required
-@_doar_ion
 def post_bilet():
     """Bilet nou pentru reconectare, cat preluarea e `pornire|activ` (201, aceeasi forma ca la `preluare`; biletul nou il inlocuieste pe disc pe cel vechi,
     care nu mai e valabil). 409 `nu_e_preluare` altfel. Fara corp."""
@@ -579,7 +567,6 @@ def _mesaj_dupa_id(id_):
 
 @calculator_bp.route('/api/asistent/calculator/predare', methods=['POST'])
 @login_required
-@_doar_ion
 def post_predare():
     """„Give back": Ion da browserul inapoi. Corp `{motiv: gata|renunt, origine?}`. Trece starea pe `oprit` (releul inchide clientul cand o vede; nicio unitate nu se
     opreste: browserul se opreste singur dupa pauza). 200 `{preluare: {stare: oprit}, mesaj}`: la `gata`, mesajul lui Ion (`stare: nou`, text pentru conducator,
@@ -599,7 +586,7 @@ def post_predare():
         if not _activa(st):
             return _repetare_predare(st, motiv)
         acum = _acum()
-        via = 'sesiune' if 'authenticated' in session else 'dispozitiv'
+        via = 'sesiune' if 'authenticated' in session else ('dispozitiv' if getattr(g, 'api_token_scope', None) == 'device' else 'masina')
         with _blocat():
             st = _incarca()
             if not _activa(st):                                  # alta cerere a predat intre timp

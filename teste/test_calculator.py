@@ -4,7 +4,8 @@ Ce se pazeste, tacut daca se strica:
   - `GET /api/asistent/calculator`: `browser` null fara `browser.json`, `urma` cel mult 12 (cele noi la sfarsit), `activ` doar cu un cadru de sub 30 s, `url` doar
     http(s), `preluare` cu `stare` si, cat e in curs, `id`, `origine`, `inceput`, `expira`; tokenul de masina citeste, fara autentificare 401;
   - `GET .../cadru`: JPEG cu `ETag: "<n>"` si `Cache-Control: private, no-store`, 304 la `If-None-Match`, 404 fara cadru sau cu un fisier care nu e JPEG;
-  - `POST .../preluare`: refuza tokenul de MASINA cu 403 (conducatorul nu porneste preluari), 409 `deja_activ`, 503 `releu_indisponibil` cand releul nu asculta
+  - `POST .../preluare`, `.../preluare/bilet`, `.../predare`: fara autentificare (sau cu un Bearer gresit) 401; din 2026-12-06 primesc si tokenul de MASINA (`full`,
+    il trimite telefonul lui Ion), nu mai exista 403 `doar_ion`, iar predarea cu el scrie `via: masina`; 409 `deja_activ`, 503 `releu_indisponibil` cand releul nu asculta
     (nimic nu se scrie); raspunsul spune `releu_gata`; biletul are 43 de caractere, pe disc sta doar sha256 (`bilet.json`, drepturi 600, niciun fisier din
     director nu-l contine); `preluare/bilet` da un bilet nou si il inlocuieste pe cel vechi; din v1.15 NU mai exista 409 `torq_lucreaza` (Take over nu opreste turele);
   - `POST .../predare`: `gata` pune mesajul lui Ion cu `eveniment` (care trezeste conducatorul) DOAR daca releul a livrat telefonului cel putin un cadru
@@ -136,6 +137,10 @@ class Citire(Calculator):
             with self.subTest(ruta=ruta):
                 self.assertEqual(self.client.open(URL + ruta, method=metoda.upper(), json={}).status_code, 401)
         self.assertEqual(self.client.get(URL, headers=self.h('gresit')).status_code, 401)
+        for ruta, corp in (('/preluare', {}), ('/preluare/bilet', {}), ('/predare', {'motiv': 'gata'})):
+            with self.subTest(ruta=ruta, token='gresit'):
+                self.assertEqual(self.client.post(URL + ruta, json=corp, headers=self.h('gresit')).status_code, 401)
+        self.assertFalse(os.path.exists(self.calc), 'un 401 nu scrie nimic')
 
     def test_browser_cu_urma_taiata_la_12_si_activ_sub_30_s(self):
         urma = [{'la': '2026-11-22T07:%02d:00' % i, 'text': 'pas %d' % i} for i in range(20)]
@@ -236,19 +241,46 @@ class Preluare(Calculator):
             self.preia()                                                    # 409: un rand de log
         self.assertNotIn(corp['bilet'], '\n'.join(jurnal.output))
 
-    def test_tokenul_de_masina_primeste_403_pe_rutele_de_preluare(self):
-        for ruta, corp in (('/preluare', {}), ('/preluare/bilet', {}), ('/predare', {'motiv': 'gata'})):
-            with self.subTest(ruta=ruta):
-                r = self.client.post(URL + ruta, json=corp, headers=self.h(FULL))
-                self.assertEqual(r.status_code, 403)
-                self.assertEqual(r.get_json()['eroare'], 'doar_ion')
-        self.assertFalse(os.path.exists(self.calc), 'un 403 nu scrie nimic')
+    def test_tokenul_de_masina_preia_cere_bilet_si_preda(self):
+        # telefonul lui Ion (Torqa) trimite tokenul `full`: din 2026-12-06 Take over merge si cu el (decizia 2026-12-06-preluare-cu-tokenul-de-masina.md)
+        r = self.preia(FULL, origine=ORIGINE)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        corp = r.get_json()
+        self.assertEqual(len(corp['bilet']), 43)
+        self.assertEqual(corp['preluare']['stare'], 'pornire')
+        r = self.bilet_nou(FULL)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertNotEqual(r.get_json()['bilet'], corp['bilet'])
+        r = self.preda(FULL, motiv='renunt')
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(r.get_json(), {'preluare': {'stare': 'oprit'}, 'mesaj': None})
+        self.assertEqual(self.stare_calc(FULL)['preluare'], {'stare': 'oprit'})
 
-    def test_nici_cu_o_preluare_deschisa_masina_nu_o_poate_atinge(self):
-        self.preia_ok()
-        for ruta, corp in (('/preluare', {}), ('/preluare/bilet', {}), ('/predare', {'motiv': 'gata'})):
-            self.assertEqual(self.client.post(URL + ruta, json=corp, headers=self.h(FULL)).status_code, 403)
-        self.assertEqual(self.stare_calc(FULL)['preluare']['stare'], 'pornire')
+    def test_niciun_token_valid_nu_mai_primeste_403_doar_ion(self):
+        for nume, token in (('full', FULL), ('device', DEVICE)):
+            for ruta, corp in (('/preluare', {}), ('/preluare/bilet', {}), ('/predare', {'motiv': 'renunt'})):
+                with self.subTest(token=nume, ruta=ruta):
+                    r = self.client.post(URL + ruta, json=corp, headers=self.h(token))
+                    self.assertNotEqual(r.status_code, 403, r.get_data(as_text=True))
+                    self.assertNotEqual((r.get_json() or {}).get('eroare'), 'doar_ion')
+
+    def test_cu_o_preluare_deschisa_tokenul_de_masina_vede_409_si_poate_preda(self):
+        self.preia_ok()                                                       # pornita de pe tokenul de dispozitiv
+        r = self.preia(FULL)
+        self.assertEqual((r.status_code, r.get_json()['eroare']), (409, 'deja_activ'))
+        self.assertEqual(self.bilet_nou(FULL).status_code, 201)
+        self.assertEqual(self.preda(FULL, motiv='renunt').status_code, 200)
+        self.assertEqual(self.stare_calc()['preluare'], {'stare': 'oprit'})
+
+    def test_predarea_gata_cu_tokenul_de_masina_are_via_masina(self):
+        r = self.preia(FULL, origine=ORIGINE)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.scrie_releu(r.get_json()['preluare']['id'], 3)
+        r = self.preda(FULL, motiv='gata')
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        m = r.get_json()['mesaj']
+        self.assertEqual((m['cine'], m['stare'], m['via']), ('ion', 'nou', 'masina'), 'via spune tokenul, nu presupune dispozitivul')
+        self.assertEqual(m['text'], 'I logged in on www.emag.ro. Go on where you stopped.')
 
     def test_sesiunea_cu_csrf_preia_fara_csrf_nu(self):
         self.login()

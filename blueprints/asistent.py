@@ -89,7 +89,8 @@
 #
 # v1.12 (calculatorul lui Torq si Take over; rutele sunt in `blueprints/calculator.py`): `GET /api/asistent/calculator` (ultimul cadru din browserul lui Torq si starea
 # preluarii), `.../calculator/cadru` (JPEG, ETag, 304), `POST .../calculator/preluare`, `.../preluare/bilet`, `.../predare` (Ion preia browserul de pe telefon si il da inapoi; refuza
-# tokenul de masina cu 403, 409 cat o tura ruleaza). Aici: `fir/noi` da `[]` cat preluarea e `pornire|activ` (conducatorul nu primeste mesaje cat Ion tasteaza in browser);
+# tokenul de masina cu 403, 409 cat o tura ruleaza; 403-ul `doar_ion` a plecat pe 2026-12-06: telefonul trimite tokenul de masina, decizia
+# 2026-12-06-preluare-cu-tokenul-de-masina.md). Aici: `fir/noi` da `[]` cat preluarea e `pornire|activ` (conducatorul nu primeste mesaje cat Ion tasteaza in browser);
 # `eveniment` (`{fel: predare, origine, la, parola_neimpartita}` pe mesajul lui Ion de la predare) apare in mesaj
 # doar cand exista (celelalte mesaje isi pastreaza forma). `capabilitati`: `calculator`. Fara schema, fara migrare. (v1.12 mai punea la sfarsitul turei un card inghetat,
 # `browser {cadru, url, titlu, urma}`, pe ultimul mesaj al lui Torq, si `preluat_la` pe al lui Ion, doar pentru card; au plecat in v1.18.)
