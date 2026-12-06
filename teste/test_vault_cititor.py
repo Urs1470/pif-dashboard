@@ -1216,6 +1216,31 @@ console.log(JSON.stringify(out));
         self.assertEqual((out['fara po'], out['fara bridge'], out['fara parinte']), (None, None, None))
 
     @unittest.skipUnless(shutil.which('node'), 'node lipseste')
+    def test_spatiul_de_la_capat_executat_pe_valori_acceptate_si_respinse(self):
+        # `end-space`: Torqa cere spatiu la capatul documentului, cat barele de pe ecranul telefonului; doar un numar de px, 0..600.
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const [, , fisier, cazuri] = process.argv;
+const window = { location: { search: '', origin: 'https://pif.iupif.org' }, parent: {} };
+const ctx = vm.createContext({ window, URLSearchParams, document: { documentElement: {} } });
+vm.runInContext(fs.readFileSync(fisier, 'utf8'), ctx);
+ctx.cazuri = JSON.parse(cazuri);
+ctx.cazuri.push(Infinity, NaN, undefined);
+console.log(JSON.stringify(vm.runInContext('cazuri.map((c) => spatiuFinal(c))', ctx)));
+"""
+        cazuri = [184, 0, 600, 183.6, 0.4, -1, 601, '184', None, True, [184], {'px': 184}]
+        r = subprocess.run(['node', '-e', script, 'x', os.path.join(vault.DIR_PDFJS, 'web', 'torqa-bridge.js'), json.dumps(cazuri)],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout), [184, 0, 600, 184, 0, None, None, None, None, None, None, None, None, None, None])
+        js = self.get('/pdfjs/web/torqa-bridge.js').get_data(as_text=True)
+        comanda = re.search(r"'end-space'\(msg\) \{(.*?)\n    \},", js, re.S).group(1)
+        self.assertIn("setProperty('--pdfViewer-padding-bottom', `${px}px`)", comanda)
+        # variabila e a pdf.js: daca o redenumeste o versiune noua, comanda nu mai face nimic
+        with open(os.path.join(vault.DIR_PDFJS, 'web', 'viewer.css'), encoding='utf-8') as fh:
+            self.assertIn('padding-bottom: var(--pdfViewer-padding-bottom);', fh.read())
+
+    @unittest.skipUnless(shutil.which('node'), 'node lipseste')
     def test_status_http_din_eroarea_pdfjs_doar_cifrele(self):
         # Torqa alege mesajul dupa cod (503 reincearca, 502/504/413 descarca originalul, 403 link nou); textul erorii are URL-ul semnat
         script = r"""

@@ -77,6 +77,8 @@ const PRAG_TAP_PX = 8;
 const TAP_MAX_MS = 500;
 const DEBOUNCE_TAP_MS = 250;
 const POLL_MS = 200;
+// Cel mai mare spatiu de la capatul documentului pe care il accepta `end-space` (px): barele Torqa plus zona sigura a ecranului.
+const SPATIU_FINAL_MAX_PX = 600;
 const POLL_MAX_MS = 120000;
 const MESAJE_EROARE = {
   load: 'The PDF could not be loaded.',
@@ -97,6 +99,15 @@ function statusHttp(motiv) {
   const m = /server response \((\d{3})\)/i.exec(String(motiv ?? ''));
   const cod = m ? Number(m[1]) : 0;
   return cod >= 400 && cod <= 599 ? cod : null;
+}
+
+// Spatiul cerut de Torqa la capatul documentului (`end-space`): un numar de px intre 0 si SPATIU_FINAL_MAX_PX, rotunjit; altfel nimic.
+function spatiuFinal(px) {
+  if (typeof px !== 'number' || !Number.isFinite(px)) {
+    return null;
+  }
+  const n = Math.round(px);
+  return n >= 0 && n <= SPATIU_FINAL_MAX_PX ? n : null;
 }
 
 function origineParinte() {
@@ -402,6 +413,15 @@ async function porneste(po) {
     fit(msg) {
       if (msg.mode === 'page-width' || msg.mode === 'page-fit') {
         app.pdfViewer.currentScaleValue = msg.mode;
+      }
+    },
+    // Pe ecranul telefonului, Torqa muta cadrul in jos sub bara de sus, iar bara degetului pluteste peste pagina: fara spatiu la
+    // capat, ultima fasie a documentului (semnaturile unui PV) ramane sub marginea ecranului cat timp barele sunt sus. pdf.js are
+    // deja variabila pentru padding-ul de jos al paginilor; stilul pus din script nu e oprit de CSP.
+    'end-space'(msg) {
+      const px = spatiuFinal(msg.px);
+      if (px !== null) {
+        document.documentElement.style.setProperty('--pdfViewer-padding-bottom', `${px}px`);
       }
     },
   };
