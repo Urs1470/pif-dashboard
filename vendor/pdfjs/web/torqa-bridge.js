@@ -7,7 +7,8 @@
 //   aplicatia si, in `find-pages`, cate un fragment scurt din fiecare pagina cu potriviri (cel mult FRAGMENT_MAX caractere,
 //   cel mult PAGINI_CU_FRAGMENT pagini), ca foaia de pagini din aplicatie sa arate unde e termenul;
 // - intra doar de la `window.parent`, cu `event.origin === po`, cu `source: 'torqa-pdf'` si `v: 1`; orice altceva se ignora;
-// - raspunsurile la comenzi merg la `event.origin` al comenzii (aceeasi origine ca `po`).
+// - raspunsurile la comenzi merg la `event.origin` al comenzii (aceeasi origine ca `po`);
+// - `key`: doar Esc, Ctrl/Cmd+F si Ctrl/Cmd+J apasate in PDF (tasta si modificatorii, nimic din pagina).
 
 const ORIGINI_PERMISE = ['https://localhost', 'capacitor://localhost'];
 const FRAGMENT_MAX = 120;
@@ -410,6 +411,35 @@ async function porneste(po) {
       comanda(msg, event.origin);
     }
   });
+
+  // ---- tastele aplicatiei ----
+  // Cu focusul in PDF, tastele nu ajung la Torqa (alt document, pe Android alta origine): Esc (inchide cautarea, apoi panoul),
+  // Ctrl/Cmd+F (cautarea din Torqa, nu bara pdf.js, ascunsa) si Ctrl/Cmd+J (Torq) se trimit aplicatiei ca `key`. F si J nu mai
+  // ajung la pdf.js si nici la browser (Ctrl+J ar deschide descarcarile); Esc ajunge si la pdf.js, ca pana acum.
+  window.addEventListener(
+    'keydown',
+    e => {
+      const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+      const litera = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+      const esc = e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey;
+      if (!esc && !(mod && (litera === 'f' || litera === 'j'))) {
+        return;
+      }
+      if (!esc) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+      trimite({
+        type: 'key',
+        key: esc ? 'Escape' : litera,
+        code: esc ? 'Escape' : litera === 'f' ? 'KeyF' : 'KeyJ',
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        shiftKey: e.shiftKey,
+      });
+    },
+    true,
+  );
 
   // ---- atingerea paginii ----
   const zona = document.getElementById('viewerContainer');

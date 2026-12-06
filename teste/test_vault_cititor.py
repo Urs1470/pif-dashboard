@@ -1127,6 +1127,16 @@ console.log(JSON.stringify(vm.runInContext(`({
         self.assertIn("bus.on('findfromurlhash'", js)
         self.assertIn("entireWord: typeof msg.entireWord === 'boolean' ? msg.entireWord : pareCod(query)", js)
 
+    def test_puntea_trimite_aplicatiei_doar_esc_si_ctrl_f_ctrl_j(self):
+        js = self.get('/pdfjs/web/torqa-bridge.js').get_data(as_text=True)
+        bloc = js[js.index('// ---- tastele aplicatiei ----'):js.index('// ---- atingerea paginii ----')]
+        self.assertIn("window.addEventListener(\n    'keydown'", bloc)
+        self.assertRegex(bloc, r"\},\s*true,\s*\);\s*$")  # faza de capture: inaintea scurtaturilor pdf.js
+        self.assertIn("litera === 'f' || litera === 'j'", bloc)
+        self.assertIn('e.stopImmediatePropagation()', bloc)
+        self.assertIn("type: 'key'", bloc)
+        self.assertNotIn('target', bloc)  # nimic din pagina, doar tasta si modificatorii
+
     def test_puntea_verifica_sursa_si_originea_si_nu_posteaza_cu_stea(self):
         js = self.get('/pdfjs/web/torqa-bridge.js').get_data(as_text=True)
         self.assertIn('event.source !== window.parent || event.origin !== po', js)
