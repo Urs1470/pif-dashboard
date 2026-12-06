@@ -4129,7 +4129,7 @@ class AtasamenteV17(Baza):
         html = b'<html><script>alert(1)</script></html>'
         cazuri = (('html declarat jpeg', html, 'image/jpeg'), ('html declarat pdf', html, 'application/pdf'),
                   ('jpeg declarat html', JPEG, 'text/html'), ('jpeg declarat svg', JPEG, 'image/svg+xml'),
-                  ('pdf declarat video', PDF, 'video/mp4'), ('riff fara webp', b'RIFF\x24\x00\x00\x00WAVEfmt ' + b'x' * 50, 'image/webp'),
+                  ('pdf declarat quicktime', PDF, 'video/quicktime'), ('riff fara webp', b'RIFF\x24\x00\x00\x00AVI LIST' + b'x' * 50, 'image/webp'),
                   ('png trunchiat', b'\x89PNG\r\n', 'image/png'), ('un singur octet', b'\xff', 'image/jpeg'),
                   ('pdf fara antet, cu NUL', b'x%PDF-1.4\x00', 'application/pdf'), ('gif trunchiat, cu NUL', b'GIF89\x00', 'image/gif'))
         for nume, octeti, tip in cazuri:
@@ -4435,7 +4435,7 @@ class FisiereV113(Baza):
         self.assertEqual(self.urca_ok(TXT, 'n.txt', 'text/plain')['tip'], 'text/plain; charset=utf-8')
 
     def test_tipuri_declarate_in_afara_listei_dau_415_si_pentru_octeti_buni(self):
-        for declarat in ('text/html', 'image/svg+xml', 'application/xhtml+xml', 'application/javascript', 'application/x-msdownload', 'video/mp4',
+        for declarat in ('text/html', 'image/svg+xml', 'application/xhtml+xml', 'application/javascript', 'application/x-msdownload', 'video/quicktime',
                          'application/msword', 'application/vnd.ms-excel.sheet.macroEnabled.12', 'application/json'):
             with self.subTest(declarat=declarat):
                 self.assertEqual(self.urca(TXT, 'n.txt', declarat).status_code, 415)
@@ -4826,6 +4826,122 @@ class FisiereV113(Baza):
             self.assertIn('fisiere', caps)
             self.assertIn('atasamente', caps)
         self.assertIn('fisiere', asistent.CAPABILITATI)
+
+
+# v1.19: antetele reale ale containerelor (primii octeti scosi de ffmpeg 7 din fisiere adevarate), plus umplutura
+WAV = b'RIFF\xc6\xc6\x13\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\xc0\x5d\x00\x00\x80\xbb\x00\x00\x02\x00\x10\x00data' + b'\x00' * 200
+MP3_ID3 = b'ID3\x04\x00\x00\x00\x00\x00\x22TSSE' + b'\x00' * 200
+MP3_CADRU = b'\xff\xfb\x50\xc4' + b'\x00' * 200                     # MPEG-1 Layer III, 64 kb/s, 44,1 kHz, fara ID3
+OGG = b'OggS\x00\x02' + b'\x00' * 200
+M4A = b'\x00\x00\x00\x1cftypM4A \x00\x00\x02\x00' + b'\x00' * 200
+MP4 = b'\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41' + b'\x00' * 200
+WEBM = b'\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\xf7\x81\x01\x42\xf2\x81\x04\x42\xf3\x81\x08\x42\x82\x84webm\x42\x87\x81\x04' + b'\x00' * 200
+TIPURI_V119 = (
+    (WAV, 'Proba_TTS.wav', 'audio/wav', 'audio/wav', 'wav'),
+    (MP3_ID3, 'nota.mp3', 'audio/mpeg', 'audio/mpeg', 'mp3'),
+    (MP3_CADRU, 'fara-id3.mp3', 'audio/mpeg', 'audio/mpeg', 'mp3'),
+    (OGG, 'nota.ogg', 'audio/ogg', 'audio/ogg', 'ogg'),
+    (M4A, 'nota.m4a', 'audio/mp4', 'audio/mp4', 'm4a'),
+    (MP4, 'Montaj.mp4', 'video/mp4', 'video/mp4', 'mp4'),
+    (WEBM, 'clip.webm', 'video/webm', 'video/webm', 'webm'),
+)
+
+
+class MediaV119(Baza):
+    """v1.19: audio (wav, mp3, ogg, m4a) si video (mp4, webm) in fir: tipul dupa octeti, servit `inline` cu Range, `fisiere` pe mesajul asistentului;
+    QuickTime, Matroska, HEIF, AAC brut si un text care incepe cu „ID3” nu trec drept audio/video."""
+
+    def dir_at(self):
+        return os.path.join(self.dir, 'atasamente')
+
+    def tot_pe_disc(self):
+        return sorted(os.listdir(self.dir_at())) if os.path.isdir(self.dir_at()) else []
+
+    def urca(self, octeti, fisier='fisier.bin', declarat='application/octet-stream', token=DEVICE, **camp):
+        return self.client.post('/api/asistent/atasamente', headers=self.h(token), content_type='multipart/form-data',
+                                data={'fisier': (io.BytesIO(octeti), fisier, declarat), **camp})
+
+    def urca_ok(self, octeti, fisier='fisier.bin', declarat='application/octet-stream', **camp):
+        r = self.urca(octeti, fisier, declarat, **camp)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        return r.get_json()
+
+    def descarca(self, id_, **antete):
+        r = self.client.get('/api/asistent/atasamente/%s' % id_, headers=dict(self.h(DEVICE), **antete))
+        r.get_data()
+        r.close()
+        return r
+
+    def test_fiecare_tip_media_se_accepta_cu_tipul_si_extensia_lui(self):
+        for octeti, fisier, declarat, servit, ext in TIPURI_V119:
+            with self.subTest(fisier=fisier):
+                corp = self.urca_ok(octeti, fisier, declarat)
+                self.assertEqual((corp['tip'], corp['marime'], corp['nume']), (servit, len(octeti), fisier))
+                with open(os.path.join(self.dir_at(), '%s.%s' % (corp['id'], ext)), 'rb') as fh:
+                    self.assertEqual(fh.read(), octeti)
+
+    def test_tipul_vine_din_octeti_si_numele_declarate_uzuale_trec(self):
+        cazuri = ((WAV, 'audio/x-wav'), (WAV, 'audio/wave'), (WAV, 'audio/vnd.wave'), (WAV, ''), (WAV, 'application/octet-stream'),
+                  (MP3_ID3, 'audio/mp3'), (OGG, 'application/ogg'), (M4A, 'audio/x-m4a'), (M4A, 'audio/m4a'), (WEBM, 'audio/webm'))
+        for octeti, declarat in cazuri:
+            with self.subTest(declarat=declarat):
+                self.assertEqual(self.urca(octeti, 'x', declarat).status_code, 201)
+        # un fisier redenumit: tipul si extensia vin din octeti, nu din nume
+        self.assertEqual(self.urca_ok(WAV, 'gresit.mp3', 'audio/mpeg')['nume'], 'gresit.wav')
+
+    def test_mp4_doar_cu_sunet_e_audio_cand_numele_spune_m4a(self):
+        self.assertEqual(self.urca_ok(MP4, 'voce.m4a', 'audio/mp4')['tip'], 'audio/mp4')
+        self.assertEqual(self.urca_ok(MP4, 'clip.mp4', 'video/mp4')['tip'], 'video/mp4')
+
+    def test_containerele_nepermise_dau_415(self):
+        cazuri = (('quicktime', b'\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  ' + b'\x00' * 100, 'a.mov'),
+                  ('heic', b'\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic' + b'\x00' * 100, 'a.heic'),
+                  ('avif', b'\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1miaf' + b'\x00' * 100, 'a.avif'),
+                  ('matroska', WEBM.replace(b'\x84webm', b'\x88matroska'), 'a.mkv'),
+                  ('aac brut (ADTS)', b'\xff\xf1\x50\x80' + b'\x00' * 100, 'a.aac'),
+                  ('mpeg layer I', b'\xff\xff\x50\xc4' + b'\x00' * 100, 'a.mp1'),
+                  ('cadru mpeg cu rata rezervata', b'\xff\xfb\xf0\xc4' + b'\x00' * 100, 'a.mp3'),
+                  ('avi', b'RIFF\x00\x00\x00\x00AVI LIST' + b'\x00' * 100, 'a.avi'),
+                  ('flac', b'fLaC\x00\x00\x00\x22' + b'\x00' * 100, 'a.flac'))
+        for nume, octeti, fisier in cazuri:
+            with self.subTest(nume):
+                r = self.urca(octeti, fisier)
+                self.assertEqual(r.status_code, 415, r.get_data(as_text=True))
+        self.assertEqual(self.tot_pe_disc(), [])
+
+    def test_un_text_care_incepe_cu_id3_ramane_text(self):
+        corp = self.urca_ok(b'ID3 tag-uri de verificat\n', 'note.txt', 'text/plain')
+        self.assertEqual(corp['tip'], 'text/plain; charset=utf-8')
+
+    def test_tipuri_declarate_media_in_afara_listei_dau_415(self):
+        for declarat in ('video/quicktime', 'video/x-matroska', 'audio/flac', 'audio/aac', 'video/x-msvideo'):
+            with self.subTest(declarat=declarat):
+                self.assertEqual(self.urca(MP4, 'clip.mp4', declarat).status_code, 415)
+        self.assertEqual(self.tot_pe_disc(), [])
+
+    def test_peste_10_mb_da_413_si_sub_trece(self):
+        mare = WAV + b'\x00' * (asistent.MAX_ATASAMENT - len(WAV) + 1)
+        self.assertEqual(self.urca(mare, 'mare.wav', 'audio/wav').status_code, 413)
+        self.assertEqual(self.urca_ok(mare[:asistent.MAX_ATASAMENT], 'la-limita.wav', 'audio/wav')['marime'], asistent.MAX_ATASAMENT)
+
+    def test_se_serveste_inline_cu_tipul_lui_si_range(self):
+        for octeti, fisier, declarat, servit, _ in TIPURI_V119:
+            with self.subTest(fisier=fisier):
+                id_ = self.urca_ok(octeti, fisier, declarat)['id']
+                r = self.descarca(id_)
+                self.assertEqual((r.status_code, r.get_data(), r.content_type), (200, octeti, servit))
+                self.assertEqual(r.headers['Content-Disposition'], "inline; filename*=UTF-8''%s" % fisier)
+                self.assertEqual(r.headers['Accept-Ranges'], 'bytes')
+                r = self.descarca(id_, Range='bytes=4-11')
+                self.assertEqual((r.status_code, r.get_data()), (206, octeti[4:12]), 'playerul sare in fisier cu Range')
+
+    def test_mesajul_asistentului_poarta_fisiere_audio_si_video(self):
+        a = self.urca_ok(WAV, 'Proba_TTS.wav', 'audio/wav')
+        b = self.urca_ok(MP4, 'Montaj.mp4', 'video/mp4')
+        self.assertEqual(self.scrie_asistent(tip='raspuns', text='Proba audio si video.', atasamente=[a['id'], b['id']]).status_code, 201)
+        m = self.vedere()['fir'][-1]
+        self.assertEqual(m['fisiere'], [{'id': a['id'], 'nume': 'Proba_TTS.wav', 'tip': 'audio/wav', 'marime': len(WAV)},
+                                        {'id': b['id'], 'nume': 'Montaj.mp4', 'tip': 'video/mp4', 'marime': len(MP4)}])
 
 
 class CapabilitatiV17(Baza):

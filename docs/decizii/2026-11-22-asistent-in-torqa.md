@@ -5,7 +5,7 @@ laptop-server), un fir de chat cu asistentul (mesajele lui Ion devin taskuri în
 vin înapoi în fir) și notificări push native prin FCM. pif-dashboard e doar **depozitul și poșta**: stochează
 registrul, acțiunile, firul și tokenurile și trimite push-ul. Nu rulează LLM și nu creează taskuri.
 Codul: `blueprints/asistent.py` (rutele), `blueprints/fcm.py` (transportul FCM, doar bibliotecă standard). v1.1 (aditiv: `ref`, `tinta`,
-`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”. v1.7 (aditiv: `pasi` și `durata_s` pe răspuns, butonul Stop, poze și PDF atașate la mesaj, `capabilitati` în `GET`): secțiunea „v1.7”. v1.8 (aditiv: conversația vocală cu Torq intră în același fir, `POST /api/asistent/fir/voce`, `sursa: voce`): secțiunea „v1.8”. v1.9 (aditiv, cu o schimbare de sens la `push`: `rev`, `?dupa=` și `ETag` pe `GET /api/asistent`, fluxul `GET /api/asistent/evenimente`, push-ul trimis din fundal): secțiunea „v1.9”. v1.10 (aditiv: `carduri` pe mesajul `brief`, `POST /api/asistent/fir/<id>/carduri/<card_id>` cu „da” / „nu”, `card` pe răspunsul lui Ion): secțiunea „v1.10”. v1.11 (aditiv: `resurse` în prezența mașinilor, cât de ocupat e fiecare PC, pentru plasarea lucrărilor cozii): secțiunea „v1.11”. v1.13 (aditiv: fișiere în fir în ambele sensuri, adică atașamentele cresc la GIF, xlsx, docx, pptx, md, csv, txt, își păstrează numele, se pot pune și pe mesajul asistentului, iar mesajele primesc `fisiere`): secțiunea „v1.13”. v1.14 (aditiv, cu o coloană nouă în baza firului, schema v50: `loc` pe fiecare mesaj, adică în ce filă din Torqa se arată: `chat`, `lucru`, `activitate`, `sistem`, `idei`; chatul rămâne unul singur): secțiunea „v1.14”.
+`alegere`, întrebări cu opțiuni, prezența mașinilor): secțiunea „v1.1” mai jos. v1.2 (aditiv: detaliile unui mesaj al asistentului, `are_detalii`): secțiunea „v1.2”. v1.5 (aditiv: `PUT /api/asistent/fir/<id>`, mesajul `lucreaza` se actualizează pe loc, `actualizat`): secțiunea „v1.5”. v1.6 (aditiv: `ref.tip` `task` și `proiect`, `ref_tipuri` în `GET`): secțiunea „v1.6”. v1.7 (aditiv: `pasi` și `durata_s` pe răspuns, butonul Stop, poze și PDF atașate la mesaj, `capabilitati` în `GET`): secțiunea „v1.7”. v1.8 (aditiv: conversația vocală cu Torq intră în același fir, `POST /api/asistent/fir/voce`, `sursa: voce`): secțiunea „v1.8”. v1.9 (aditiv, cu o schimbare de sens la `push`: `rev`, `?dupa=` și `ETag` pe `GET /api/asistent`, fluxul `GET /api/asistent/evenimente`, push-ul trimis din fundal): secțiunea „v1.9”. v1.10 (aditiv: `carduri` pe mesajul `brief`, `POST /api/asistent/fir/<id>/carduri/<card_id>` cu „da” / „nu”, `card` pe răspunsul lui Ion): secțiunea „v1.10”. v1.11 (aditiv: `resurse` în prezența mașinilor, cât de ocupat e fiecare PC, pentru plasarea lucrărilor cozii): secțiunea „v1.11”. v1.13 (aditiv: fișiere în fir în ambele sensuri, adică atașamentele cresc la GIF, xlsx, docx, pptx, md, csv, txt, își păstrează numele, se pot pune și pe mesajul asistentului, iar mesajele primesc `fisiere`): secțiunea „v1.13”. v1.14 (aditiv, cu o coloană nouă în baza firului, schema v50: `loc` pe fiecare mesaj, adică în ce filă din Torqa se arată: `chat`, `lucru`, `activitate`, `sistem`, `idei`; chatul rămâne unul singur): secțiunea „v1.14”. v1.19 (aditiv: audio wav, mp3, ogg, m4a și video mp4, webm în atașamente, cu player în Torqa): secțiunea „v1.19”.
 
 Trei părți vorbesc prin pif-dashboard (fișiere ca `blueprints/sistem.py`, fără tabele, fără migrare):
 - **asistentul** de pe laptop-server (`tools/asistent/atentie.py` în Knowledge), cu tokenul de MAȘINĂ;
@@ -25,7 +25,7 @@ pif-dashboard rulează pe același laptop-server ca asistentul (gunicorn, 127.0.
 | `push-rezultate.json` | rezultatul ultimelor trimiteri FCM (trimise, erori), drepturi 600 (v1.9) | atomic, ultimele 20 |
 | `prezenta.json` | ultima raportare a fiecărei mașini (v1.1) | atomic |
 | `detalii/<id>.md` | detaliile (Markdown) unui mesaj al asistentului, un fișier per mesaj (v1.2) | atomic, drepturi 600; cade cu mesajul |
-| `atasamente/<id>.<ext>` | fișierele atașate mesajelor (v1.7: poze, PDF; v1.13: + GIF, xlsx, docx, pptx, md, csv, txt), un fișier per atașament | atomic, drepturi 600; **nu se șterg** (vezi v1.7, „Retenție”) |
+| `atasamente/<id>.<ext>` | fișierele atașate mesajelor (v1.7: poze, PDF; v1.13: + GIF, xlsx, docx, pptx, md, csv, txt; v1.19: + wav, mp3, ogg, m4a, mp4, webm), un fișier per atașament | atomic, drepturi 600; **nu se șterg** (vezi v1.7, „Retenție”) |
 | `atasamente/<id>.json` | numele păstrat, tipul, mărimea, sha256 și momentul unui atașament (v1.13); lipsește la cele din v1.7 și la cadrele înghețate | atomic, drepturi 600, scris înaintea fișierului de date |
 | `asistent.lock` | doar blocarea (fcntl): doi workeri nu rescriu deodată | — |
 
@@ -866,6 +866,26 @@ Ce rămâne neschimbat: `cadru.jpg` și `browser.json` (le scrie proxy-ul) se ci
 Capabilitățile nu se schimbă. Fără schemă, fără migrare: rândurile vechi își păstrează `browser` pe disc (inofensiv, nu se mai servește), iar atașamentele `a_<id>.jpg` rămân și se servesc.
 
 **Rollback.** `git revert` al commitului v1.18; nimic de refăcut pe date.
+
+## v1.19 (2026-12-06, aditiv): audio și video în fir
+
+Ion a cerut să primească de la Torq fișiere audio și video în chat, cu player, nu doar descărcare (mesajul din fir m_191d52; proba: un TTS wav de 27 s la 24 kHz are 1,3 MB).
+
+- **`POST /api/asistent/atasamente`** primește și wav, mp3, ogg, m4a, mp4 și webm, tot după octeți (`_tip_media`): `RIFF….WAVE` → `audio/wav`; antetul ID3v2 (versiunea 2-4) sau un cadru
+  MPEG Layer III valid → `audio/mpeg`; `OggS` → `audio/ogg`; antet EBML cu DocType `webm` → `video/webm`; cutia `ftyp` cu marca `M4A `/`M4B ` → `audio/mp4`, cu o marcă MP4 de pe listă
+  (`isom`, `iso2`-`iso6`, `mp41`, `mp42`, `avc1`, `dash`, `M4V `, `MSNV`, `mmp4`) → `video/mp4` (sau `audio/mp4` când numele spune `.m4a`). Nu trec: QuickTime (`qt  `), Matroska, HEIF/AVIF,
+  AAC brut (ADTS), FLAC, AVI, MPEG Layer I/II, BOM-ul UTF-16 LE (ar arăta ca un cadru Layer I) și un text care începe cu „ID3 ”. Limitele rămân: 10 MB, 20 pe oră, 4 pe mesaj.
+- **`TIPURI_DECLARATE`** primește numele uzuale: `audio/wav`, `audio/x-wav`, `audio/wave`, `audio/vnd.wave`, `audio/mpeg`, `audio/mp3`, `audio/ogg`, `application/ogg`, `audio/mp4`,
+  `audio/x-m4a`, `audio/m4a`, `video/mp4`, `video/webm`, `audio/webm`.
+- **`GET …/atasamente/<id>`** le servește `inline`, cu tipul din octeți și Range (playerul sare în fișier); `?descarca=1` rămâne `attachment`. `fisiere` pe mesaj le poartă ca pe celelalte.
+
+Cine le trimite: unealta `ataseaza` a conducătorului (Knowledge, `tools/asistent/conducator_mcp.py`, `TIPURI_ATASAT`). Cine le arată: Torqa, cu `<audio>` / `<video>` deasupra cardului fișierului
+(`pif-asistent-media-player.component.ts`). Compozitorul din Torqa nu le oferă lui Ion: v1.19 e pentru fișierele lui Torq.
+
+**Compatibilitate.** Aditiv, fără capabilitate nouă: clientul alege playerul după `tip`; un Torqa vechi le arată ca fișier generic (cardul descarcă), iar un server vechi răspunde 415 la urcare.
+Fără schemă, fără migrare.
+
+**Rollback.** `git revert` al commitului v1.19; atașamentele audio/video deja urcate rămân pe disc, dar nu se mai găsesc (extensia lor iese din `EXTENSII_ATASAMENT`), deci mesajele le pierd din `fisiere`.
 
 ## Ce nu intră
 

@@ -24,7 +24,7 @@
 #   asistent.lock    blocarea (fcntl) a fisierelor de mai jos si de aici (registru, actiuni, push, prezenta, atasamente, live); firul nu o mai
 #                    foloseste (v49): SQLite serializeaza scrierile lui
 #   detalii/<id>.md  detaliile (Markdown) unui mesaj al asistentului, un fisier per mesaj (v1.2), atomic
-#   atasamente/<id>.<ext>  fisierele atasate mesajelor (v1.7: poze, PDF; v1.13: + GIF, xlsx, docx, pptx, md, csv, txt), atomic; nu se sterg (inca)
+#   atasamente/<id>.<ext>  fisierele atasate mesajelor (v1.7: poze, PDF; v1.13: + GIF, xlsx, docx, pptx, md, csv, txt; v1.19: + wav, mp3, ogg, m4a, mp4, webm), atomic; nu se sterg (inca)
 #   atasamente/<id>.json   numele pastrat, tipul, marimea, sha256 si momentul unui atasament (v1.13), atomic, scris INAINTEA fisierului de date;
 #                          lipseste la atasamentele din v1.7 si la cadrele inghetate scrise in v1.12-v1.17: atunci numele e `<id>.<ext>`
 #   live/<id>.json   textul partial al raspunsului la un mesaj al lui Ion, cat il scrie asistentul (v1.3), atomic;
@@ -115,6 +115,11 @@
 # v1.18 (scoatere): cardul inghetat al browserului de la sfarsitul turei (v1.12) a plecat: serverul nu mai copiaza `cadru.jpg` ca atasament, nu mai pune `browser` pe niciun mesaj si
 # nu mai adauga mesajul `info` „My browser, as I left it.”. Torqa nu citea campul (linia de lucru arata pasii, browserul viu si Take over). `cadru.jpg` si `browser.json` raman
 # pentru `GET calculator` si `calculator/cadru`. Fara schema, fara migrare; un `browser` ramas pe randuri vechi nu mai iese in `GET`.
+#
+# v1.19 (audio si video in fir; cererea lui Ion din 2026-12-06): `POST /api/asistent/atasamente` primeste si wav, mp3, ogg, m4a, mp4 si webm, tot dupa octeti
+# (`_tip_media`: RIFF/WAVE, ID3 sau cadru MPEG, OggS, EBML cu DocType `webm`, `ftyp` cu marca de pe lista; QuickTime, Matroska, HEIF si AAC brut: 415), aceeasi
+# limita de 10 MB si 20 pe ora. Se servesc `inline` (`audio/wav`, `audio/mpeg`, `audio/ogg`, `audio/mp4`, `video/mp4`, `video/webm`), cu Range, ca playerul sa sara.
+# Fara capabilitate noua: clientul arata playerul dupa `tip` din `fisiere`, iar un server mai vechi da 415 la urcare. Fara schema, fara migrare.
 #
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
@@ -232,14 +237,22 @@ TIP_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 TIP_DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 TIP_PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 TIP_MD, TIP_CSV, TIP_TXT = 'text/markdown; charset=utf-8', 'text/csv; charset=utf-8', 'text/plain; charset=utf-8'
-# v1.7: JPEG, PNG, WebP, PDF. v1.13: + GIF, Excel, Word, PowerPoint, Markdown, CSV, text. Cheia e tipul servit (si pus in `tip`), valoarea extensia de pe disc.
+TIP_WAV, TIP_MP3, TIP_OGG, TIP_M4A, TIP_MP4, TIP_WEBM = 'audio/wav', 'audio/mpeg', 'audio/ogg', 'audio/mp4', 'video/mp4', 'video/webm'
+# v1.7: JPEG, PNG, WebP, PDF. v1.13: + GIF, Excel, Word, PowerPoint, Markdown, CSV, text. v1.19: + audio (wav, mp3, ogg, m4a) si video (mp4, webm).
+# Cheia e tipul servit (si pus in `tip`), valoarea extensia de pe disc.
 EXTENSII_ATASAMENT = {'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'application/pdf': 'pdf',
-                      TIP_XLSX: 'xlsx', TIP_DOCX: 'docx', TIP_PPTX: 'pptx', TIP_MD: 'md', TIP_CSV: 'csv', TIP_TXT: 'txt'}
+                      TIP_XLSX: 'xlsx', TIP_DOCX: 'docx', TIP_PPTX: 'pptx', TIP_MD: 'md', TIP_CSV: 'csv', TIP_TXT: 'txt',
+                      TIP_WAV: 'wav', TIP_MP3: 'mp3', TIP_OGG: 'ogg', TIP_M4A: 'm4a', TIP_MP4: 'mp4', TIP_WEBM: 'webm'}
 # Ce poate spune clientul (doar filtru; decide continutul): v1.7 + GIF, cele trei MIME Office, ZIP (generic), `application/vnd.ms-excel` (Windows
-# declara asa un .csv) si textele.
+# declara asa un .csv), textele si (v1.19) numele uzuale ale celor sase tipuri audio/video.
 TIPURI_DECLARATE = frozenset(('image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'application/pdf', 'application/octet-stream', '',
                               TIP_XLSX, TIP_DOCX, TIP_PPTX, 'application/zip', 'application/x-zip-compressed', 'application/vnd.ms-excel',
-                              'text/plain', 'text/markdown', 'text/x-markdown', 'text/csv'))
+                              'text/plain', 'text/markdown', 'text/x-markdown', 'text/csv',
+                              'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/vnd.wave', 'audio/mpeg', 'audio/mp3', 'audio/ogg', 'application/ogg',
+                              'audio/mp4', 'audio/x-m4a', 'audio/m4a', 'video/mp4', 'video/webm', 'audio/webm'))
+# v1.19: marcile ISO BMFF (`ftyp`, octetii 8-12) primite: audio M4A si video MP4. HEIF/AVIF (tot `ftyp`) si QuickTime (`qt  `) nu sunt pe lista.
+MARCI_M4A = frozenset((b'M4A ', b'M4B '))
+MARCI_MP4 = frozenset((b'isom', b'iso2', b'iso3', b'iso4', b'iso5', b'iso6', b'mp41', b'mp42', b'avc1', b'dash', b'M4V ', b'MSNV', b'mmp4'))
 TIPURI_OFFICE = {'xl/workbook.xml': TIP_XLSX, 'word/document.xml': TIP_DOCX, 'ppt/presentation.xml': TIP_PPTX}   # membrul care da tipul unui ZIP Office
 TIPURI_CU_DESCARCARE = frozenset((TIP_XLSX, TIP_DOCX, TIP_PPTX))   # `Content-Disposition: attachment` implicit; restul `inline`
 MAX_NUME_ATASAMENT = 120                            # v1.13: caractere, cu tot cu extensie
@@ -247,7 +260,7 @@ EXTENSII_REFUZATE = frozenset(('html', 'htm', 'xhtml', 'shtml', 'svg', 'svgz', '
 # v1.13: extensiile pe care `_nume_final` le inlocuieste cu cea a tipului; orice alt sufix dupa ultimul punct (`Plan 1.5`) ramane in nume
 EXTENSII_DE_INLOCUIT = frozenset(EXTENSII_ATASAMENT.values()) | EXTENSII_REFUZATE | frozenset((
     'jpeg', 'jpe', 'jfif', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'xls', 'xlsm', 'xlsb', 'xltx', 'ods', 'doc', 'docm', 'dotx', 'odt', 'rtf', 'ppt',
-    'pptm', 'ppsx', 'odp', 'markdown', 'text', 'log', 'tsv', 'json', 'xml', 'zip'))
+    'pptm', 'ppsx', 'odp', 'markdown', 'text', 'log', 'tsv', 'json', 'xml', 'zip', 'wave', 'oga', 'opus', 'aac', 'm4v', 'mov', 'mkv'))
 SEMNE_MARCAJ = (b'<!doctype html', b'<html', b'<head', b'<body', b'<script', b'<svg')   # un text care incepe asa e HTML/SVG, nu text (415)
 CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru')   # v1.7-v1.17: ce stie serverul; clientul se poarta dupa lista
 RANDURI_VOCE_PE_CERERE = 50                         # v1.8: transcrierea vocala
@@ -1235,9 +1248,43 @@ def _tip_text(octeti, extensie):
     return TIP_CSV if extensie == 'csv' else TIP_TXT
 
 
+def _este_mp3(octeti):
+    """v1.19: MP3 = antetul ID3v2 (un text care incepe cu „ID3 ” nu trece) sau un antet de cadru MPEG audio Layer III (11 biti de sincronizare,
+    versiune nerezervata, strat 01, rata de biti si frecventa nerezervate). ADTS (AAC brut, strat 00) si BOM-ul UTF-16 LE (`\xff\xfe`, ar fi Layer I)
+    nu trec. JPEG (`\xff\xd8`) iese inainte, la semnatura lui."""
+    if octeti.startswith(b'ID3'):                    # antetul ID3v2: versiunea 2-4, marimea in 4 octeti de cate 7 biti
+        return len(octeti) >= 10 and octeti[3] in (2, 3, 4) and all(b < 0x80 for b in octeti[6:10])
+    if len(octeti) < 4 or octeti[0] != 0xFF or octeti[1] & 0xE0 != 0xE0:
+        return False
+    versiune, strat = (octeti[1] >> 3) & 3, (octeti[1] >> 1) & 3
+    rata, frecventa = octeti[2] >> 4, (octeti[2] >> 2) & 3
+    return versiune != 1 and strat == 1 and rata not in (0, 15) and frecventa != 3
+
+
+def _tip_media(octeti, extensie):
+    """v1.19: tipul audio/video dupa octeti, sau None. WAV = `RIFF....WAVE`; Ogg = `OggS` (servit `audio/ogg`); WebM = antet EBML cu
+    DocType `webm` (Matroska `.mkv` nu); MP4/M4A = cutia `ftyp` cu o marca de pe lista (`MARCI_M4A` -> audio/mp4, `MARCI_MP4` -> video/mp4;
+    un MP4 doar cu sunet, cu marca generica, e audio/mp4 cand numele spune `.m4a`); MP3 dupa `_este_mp3`."""
+    if octeti[:4] == b'RIFF' and octeti[8:12] == b'WAVE':
+        return TIP_WAV
+    if octeti.startswith(b'OggS'):
+        return TIP_OGG
+    if octeti.startswith(b'\x1a\x45\xdf\xa3'):
+        antet = octeti[:64]
+        i = antet.find(b'\x42\x82')                  # elementul DocType al antetului EBML
+        return TIP_WEBM if i >= 0 and antet[i + 3:i + 7] == b'webm' else None
+    if octeti[4:8] == b'ftyp':
+        marca = octeti[8:12]
+        if marca in MARCI_M4A or (marca in MARCI_MP4 and extensie == 'm4a'):
+            return TIP_M4A
+        return TIP_MP4 if marca in MARCI_MP4 else None
+    return TIP_MP3 if _este_mp3(octeti) else None
+
+
 def _tip_dupa_octeti(octeti, extensie=''):
     """Tipul fisierului dupa octeti (nu dupa ce spune clientul), sau None. Imaginile si PDF-ul dupa semnatura, Office dupa membrii ZIP-ului,
-    textele dupa UTF-8 valid fara NUL; `extensie` (a numelui trimis) conteaza doar la texte."""
+    audio/video dupa antetul containerului (v1.19, `_tip_media`), textele dupa UTF-8 valid fara NUL; `extensie` (a numelui trimis) conteaza doar
+    la texte si la M4A cu marca generica."""
     if octeti.startswith(b'\xff\xd8\xff'):
         return 'image/jpeg'
     if octeti.startswith(b'\x89PNG\r\n\x1a\n'):
@@ -1250,6 +1297,9 @@ def _tip_dupa_octeti(octeti, extensie=''):
         return 'application/pdf'
     if octeti.startswith(b'PK\x03\x04'):
         return _tip_office(octeti)
+    media = _tip_media(octeti, extensie)
+    if media is not None:
+        return media
     return _tip_text(octeti, extensie)
 
 
@@ -3088,7 +3138,7 @@ def post_voce():
 def post_atasament():
     """v1.7, extins in v1.13: urca un fisier pe care Ion (sau asistentul) il ataseaza unui mesaj. Sesiune sau orice Bearer valid. Multipart, campul `fisier`
     si, optional, `nume` (altfel numele fisierului din multipart). Tipul se hotaraste dupa octeti: JPEG, PNG, WebP, GIF, PDF, xlsx, docx, pptx (ZIP cu
-    membrii potriviti, fara macro-uri), iar textele (Markdown, CSV, text) doar cu UTF-8 valid fara NUL, dupa nume `.md`/`.csv`, altfel text; tipul
+    membrii potriviti, fara macro-uri), din v1.19 wav, mp3, ogg, m4a, mp4 si webm (antetul containerului, `_tip_media`), iar textele (Markdown, CSV, text) doar cu UTF-8 valid fara NUL, dupa nume `.md`/`.csv`, altfel text; tipul
     declarat de client e doar filtru (`TIPURI_DECLARATE`). Octeti necunoscuti, SVG/HTML/executabile, ZIP care nu e Office, UTF-8 invalid sau NUL: 415.
     Numele se pastreaza curatat (`_baza_nume`, `_nume_final`: fara cale, fara `/ \\ : * ? " < > |`, cel mult 120 de caractere, extensia dupa tip) in
     `atasamente/<id>.json` {nume, tip, marime, sha256, ts}, scris INAINTEA fisierului de date (un cititor care gaseste fisierul gaseste si numele).
@@ -3119,7 +3169,7 @@ def post_atasament():
     baza = _baza_nume(nume_cerut if isinstance(nume_cerut, str) and nume_cerut.strip() else f.filename)
     tip = _tip_dupa_octeti(octeti, _extensie_baza(baza))
     if tip is None:
-        return _eroare(415, 'continutul nu e JPEG, PNG, WebP, GIF, PDF, xlsx, docx, pptx, Markdown, CSV sau text UTF-8')
+        return _eroare(415, 'continutul nu e JPEG, PNG, WebP, GIF, PDF, xlsx, docx, pptx, wav, mp3, ogg, m4a, mp4, webm, Markdown, CSV sau text UTF-8')
     ext = EXTENSII_ATASAMENT[tip]
     sha = hashlib.sha256(octeti).hexdigest()
     acum = _acum()
@@ -3154,7 +3204,8 @@ def get_atasament(id_):
     """v1.7: fisierul unui atasament, cu tipul stabilit la urcare (din octeti). Sesiune sau orice Bearer valid (dispozitiv, masina).
     `Cache-Control: private, max-age=86400`, `nosniff`; suporta If-None-Match si Range. 404 id care nu e `a_<12 hex>` sau necunoscut (nicio cale din id
     nu ajunge pe disc inainte de potrivirea stricta). v1.13: `Content-Disposition` cu numele pastrat, `inline; filename*=UTF-8''<nume>` pentru imagini, PDF si
-    texte, `attachment; ...` pentru xlsx/docx/pptx; `?descarca=1` forteaza `attachment` pentru orice tip. Octetii sunt cei urcati, nemodificati."""
+    texte si (v1.19) audio/video, `attachment; ...` pentru xlsx/docx/pptx; `?descarca=1` forteaza `attachment` pentru orice tip. Octetii sunt cei urcati,
+    nemodificati; Range lasa playerul audio/video sa sara in fisier."""
     gasit = _gaseste_atasament(id_)
     info = _info_dupa_cale(id_, gasit[0], gasit[1], False) if gasit is not None else None
     if info is None:
