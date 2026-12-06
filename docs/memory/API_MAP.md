@@ -202,10 +202,10 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| POST | `/api/torqa/web/upload` | `torqa_web_upload` | 537 |
-| GET | `/torqa` | `torqa_fara_slash` | 616 |
-| GET | `/torqa/` | `torqa_start` | 621 |
-| GET | `/torqa/<path:rest>` | `torqa_cale` | 626 |
+| POST | `/api/torqa/web/upload` | `torqa_web_upload` | 541 |
+| GET | `/torqa` | `torqa_fara_slash` | 620 |
+| GET | `/torqa/` | `torqa_start` | 625 |
+| GET | `/torqa/<path:rest>` | `torqa_cale` | 630 |
 
 ## blueprints/vault.py (10 rute)
 

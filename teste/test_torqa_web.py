@@ -987,9 +987,11 @@ class PoliticaDeContinut(CuWeb):
         # Ce nu e numit mai jos cade pe `default-src 'self'`: API-ul, fonturile, sunetele,
         # workerul de memento, manifestul — toate de pe acelasi domeniu. Iesirea pe retea
         # (`connect-src`) n-are voie sa fie deschisa explicit. Cititorul de vault (2026-12-05) a numit doua:
-        # `frame-src 'self'` (viewerul pdf.js in iframe) si `font-src 'self' data:` (fonturile KaTeX).
-        for cade_pe_default in ('connect-src', 'media-src', 'worker-src', 'manifest-src', 'child-src'):
+        # `frame-src 'self'` (viewerul pdf.js in iframe) si `font-src 'self' data:` (fonturile KaTeX); playerul
+        # audio/video din fir (v1.19, 2026-12-06) a numit `media-src 'self' blob:` (atasamentul dintr-un object URL).
+        for cade_pe_default in ('connect-src', 'worker-src', 'manifest-src', 'child-src'):
             self.assertNotIn(cade_pe_default, directive, cade_pe_default)
+        self.assertEqual(directive['media-src'], "'self' blob:")
         self.assertEqual(directive['frame-src'], "'self'")
         self.assertEqual(directive['font-src'], "'self' data:")
         self.assertEqual(directive['object-src'], "'none'")

@@ -97,7 +97,10 @@ VARSTA_RESTURI = 3600
 #   - frame-src 'self' (2026-12-05): cititorul de vault pune viewerul pdf.js (`/pdfjs/`, aceeasi origine) intr-un iframe;
 #     `default-src 'self'` ar da acelasi rezultat, dar iframe-ul e o nevoie declarata, nu o consecinta.
 #   - font-src 'self' data: (2026-12-05): fonturile KaTeX ale cititorului de note vin cu bundle-ul, o parte ca `data:`.
-#   - Restul (connect, media, worker, manifest) cade pe `default-src 'self'`:
+#   - media-src 'self' blob: (2026-12-06, contract /api/asistent v1.19): playerul audio/video din firul lui Torq reda
+#     octetii atasamentului dintr-un object URL `blob:` (cititi cu sesiunea; un `src` spre server n-ar purta tokenul
+#     telefonului). Fara el, Chromium da MEDIA_ERR_SRC_NOT_SUPPORTED (cod 4) pe build-ul real, in harness.
+#   - Restul (connect, worker, manifest) cade pe `default-src 'self'`:
 #     API-ul e pe acelasi domeniu, fonturile si sunetele vin din build. Integrarile externe
 #     ale Super Productivity (Jira, CalDAV, Dropbox, SuperSync...) raman blocate, si e bine
 #     asa. Un worker `blob:` (fflate, la instalarea unui plugin din zip) ramane blocat.
@@ -109,6 +112,7 @@ CSP_TORQA = (
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; "
     "frame-src 'self'; "                      # cititorul de vault: viewerul pdf.js (`/pdfjs/`) intr-un iframe pe aceeasi origine
+    "media-src 'self' blob:; "                # playerul audio/video din fir (v1.19) reda atasamentul dintr-un object URL
     "font-src 'self' data:; "                 # fonturile KaTeX din bundle (cititorul de note), inclusiv cele inline `data:`
     "object-src 'none'; "
     "form-action 'self'; "

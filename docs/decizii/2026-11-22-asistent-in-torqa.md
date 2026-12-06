@@ -878,6 +878,9 @@ Ion a cerut să primească de la Torq fișiere audio și video în chat, cu play
 - **`TIPURI_DECLARATE`** primește numele uzuale: `audio/wav`, `audio/x-wav`, `audio/wave`, `audio/vnd.wave`, `audio/mpeg`, `audio/mp3`, `audio/ogg`, `application/ogg`, `audio/mp4`,
   `audio/x-m4a`, `audio/m4a`, `video/mp4`, `video/webm`, `audio/webm`.
 - **`GET …/atasamente/<id>`** le servește `inline`, cu tipul din octeți și Range (playerul sare în fișier); `?descarca=1` rămâne `attachment`. `fisiere` pe mesaj le poartă ca pe celelalte.
+- **`CSP_TORQA`** (`blueprints/torqa_web.py`) primește `media-src 'self' blob:`: playerul redă octeții citiți cu sesiunea dintr-un object URL, iar `default-src 'self'` nu acoperă `blob:`.
+  Proba: pe build-ul Torqa în harness, fără directivă Chromium refuză sursa (`MEDIA_ERR_SRC_NOT_SUPPORTED`, cod 4, „Loading media from 'blob:…' violates…”), cu ea wav-ul și mp4-ul de 27 s
+  își încarcă durata. Meta-ul CSP din `src/index.html` (torqa-sp) a primit aceeași directivă: el e singurul care contează în aplicația Android.
 
 Cine le trimite: unealta `ataseaza` a conducătorului (Knowledge, `tools/asistent/conducator_mcp.py`, `TIPURI_ATASAT`). Cine le arată: Torqa, cu `<audio>` / `<video>` deasupra cardului fișierului
 (`pif-asistent-media-player.component.ts`). Compozitorul din Torqa nu le oferă lui Ion: v1.19 e pentru fișierele lui Torq.

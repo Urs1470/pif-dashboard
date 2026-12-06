@@ -110,9 +110,9 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `78:_LimitaPeFisier`, `96:_cheie_token`, `101:EroareCorp`, `105:_acum`, `109:_iso`, `113:_cale`, `123:_blocat`, `144:_citeste`, `157:_scrie`, `182:_obiect`, `191:_text`, `208:_valideaza_raport`, `230:_valideaza_stare`, `245:_corp_json`, `260:_public`, `270:erori_raport`, `318:erori_lista`, `334:erori_stare`
 
-## blueprints/torqa_web.py (646 linii)
+## blueprints/torqa_web.py (650 linii)
 
-`163:EroareBuild`, `173:arata_ca_fisier`, `185:e_harta`, `190:cerere_statica`, `206:SesiuneFaraStatice`, `234:_cale_pointer`, `238:versiune_live`, `255:_cu_reincercari`, `271:_scrie_pointer`, `286:versiuni`, `298:_taie_vechi`, `312:_id_nou`, `329:_curata_resturi`, `353:_segmente`, `373:valideaza_zip`, `424:_extrage`, `448:_verifica_baza`, `469:instaleaza`, `538:torqa_web_upload`, `566:_cale_in`, `585:_tip`, `589:_cache_control`, `599:_trimite`, `605:_neinstalat`, `617:torqa_fara_slash`, `622:torqa_start`, `627:torqa_cale`, `631:_serveste`
+`167:EroareBuild`, `177:arata_ca_fisier`, `189:e_harta`, `194:cerere_statica`, `210:SesiuneFaraStatice`, `238:_cale_pointer`, `242:versiune_live`, `259:_cu_reincercari`, `275:_scrie_pointer`, `290:versiuni`, `302:_taie_vechi`, `316:_id_nou`, `333:_curata_resturi`, `357:_segmente`, `377:valideaza_zip`, `428:_extrage`, `452:_verifica_baza`, `473:instaleaza`, `542:torqa_web_upload`, `570:_cale_in`, `589:_tip`, `593:_cache_control`, `603:_trimite`, `609:_neinstalat`, `621:torqa_fara_slash`, `626:torqa_start`, `631:torqa_cale`, `635:_serveste`
 
 ## blueprints/vault.py (1308 linii)
 
