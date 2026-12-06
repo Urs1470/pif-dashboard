@@ -425,10 +425,16 @@ async function porneste(po) {
         app.pdfViewer.currentScaleValue = msg.mode;
       }
     },
-    // un pas al zoomului din pdf.js (x1,1, rotunjit la zecimi), ca butoanele - si + ale panoului
+    // butoanele - si + ale panoului: treapta urmatoare din TREPTE_ZOOM, nu pasul de x1,1 al pdf.js (din 59 % erau 6 clicuri pana la
+    // 100 %, cu textul unui manual A4 de ~6 px pe drum; UI gate 2026-12-06). updateZoom cu un factor pastreaza locul citit.
     zoom(msg) {
-      if (msg.steps === 1 || msg.steps === -1) {
-        app.updateZoom(msg.steps);
+      if (msg.steps !== 1 && msg.steps !== -1) {
+        return;
+      }
+      const acum = app.pdfViewer?.currentScale;
+      const tinta = trepteZoom(acum, msg.steps);
+      if (tinta !== null) {
+        app.updateZoom(null, tinta / acum);
       }
     },
     // Pe ecranul telefonului, Torqa muta cadrul in jos sub bara de sus, iar bara degetului pluteste peste pagina: fara spatiu la
@@ -532,6 +538,17 @@ async function porneste(po) {
       trimite({ type: 'tap', page: app.page, x, y });
     }, DEBOUNCE_TAP_MS);
   });
+}
+
+// Scarile pe care le dau butoanele - si + ale panoului: din potrivirea pe latime a unui A4 in panoul de 512 px (59 %) un clic duce la
+// 75 %, al doilea la 100 %. O scara aflata deja pe o treapta (in 1 %) trece la vecina ei; null la capete sau la o scara care nu e un numar.
+const TREPTE_ZOOM = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+function trepteZoom(acum, sens) {
+  if (!Number.isFinite(acum) || acum <= 0) {
+    return null;
+  }
+  const gasita = sens > 0 ? TREPTE_ZOOM.find(t => t > acum * 1.01) : TREPTE_ZOOM.findLast(t => t < acum * 0.99);
+  return gasita ?? null;
 }
 
 // Din potrivire (page-width, page-fit, auto: valori cu nume) se mareste in jurul degetului; dintr-un zoom (ciupit sau dublu-tap,

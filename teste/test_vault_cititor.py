@@ -1264,6 +1264,27 @@ console.log(JSON.stringify(vm.runInContext('__c.map(statusHttp)', ctx)));
         self.assertIn("statusHttp(motiv)", js)                      # eroarea trimisa poarta codul, nu textul
 
     @unittest.skipUnless(shutil.which('node'), 'node lipseste')
+    def test_zoomul_panoului_merge_pe_trepte(self):
+        # din 59 % (A4 pe latimea panoului de 512 px) doua clicuri duc la 100 %, nu sase pasi de x1,1; la capete nu se mai misca
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const [, , fisier, cazuri] = process.argv;
+const window = { location: { search: '', origin: 'https://pif.iupif.org' }, parent: {} };
+const ctx = vm.createContext({ window, URLSearchParams, document: { documentElement: {} } });
+vm.runInContext(fs.readFileSync(fisier, 'utf8'), ctx);
+ctx.__c = JSON.parse(cazuri);
+console.log(JSON.stringify(vm.runInContext('__c.map(([s, d]) => trepteZoom(s, d))', ctx)));
+"""
+        cazuri = [[0.59, 1], [0.75, 1], [1, 1], [0.995, 1], [1.25, -1], [0.59, -1], [0.75, -1], [4, 1], [0.25, -1],
+                  [0.2, 1], [6, -1], [0, 1], [None, 1]]
+        r = subprocess.run(['node', '-e', script, 'x', os.path.join(vault.DIR_PDFJS, 'web', 'torqa-bridge.js'), json.dumps(cazuri)],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout), [0.75, 1, 1.25, 1.25, 1, 0.5, 0.5, None, None, 0.25, 4, None, None])
+        js = self.get('/pdfjs/web/torqa-bridge.js').get_data(as_text=True)
+        self.assertIn('app.updateZoom(null, tinta / acum)', js)     # factorul pastreaza locul citit
+
+    @unittest.skipUnless(shutil.which('node'), 'node lipseste')
     def test_fragment_pentru_foaia_de_pagini(self):
         # find-pages poarta un fragment din pagina, cu pozitia termenului in fragment (aplicatia il ingroasa)
         script = r"""
