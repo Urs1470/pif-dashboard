@@ -9,7 +9,7 @@ Ce se pazeste, tacut daca se strica:
     (nimic nu se scrie); raspunsul spune `releu_gata`; biletul are 43 de caractere, pe disc sta doar sha256 (`bilet.json`, drepturi 600, niciun fisier din
     director nu-l contine); `preluare/bilet` da un bilet nou si il inlocuieste pe cel vechi; din v1.15 NU mai exista 409 `torq_lucreaza` (Take over nu opreste turele);
   - `POST .../predare`: `gata` pune mesajul lui Ion cu `eveniment` (care trezeste conducatorul) DOAR daca releul a livrat telefonului cel putin un cadru
-    (`releu.json`, acelasi `preluare_id`); fara cadre `gata` se poarta ca `renunt`; `renunt` nu pune nimic; `parola_neimpartita` doar cu
+    sau a pus cel putin o sesiune in browserul lui Torq (`releu.json`, acelasi `preluare_id`); fara ele `gata` se poarta ca `renunt`; `renunt` nu pune nimic; `parola_neimpartita` doar cu
     `PIF_CALCULATOR_RELEU_VERIFICAT=1`; o retrimitere da acelasi raspuns fara mesaj nou; nicio comanda systemctl nu mai exista in modul;
   - `GET .../fir/noi` da mesajele si cat dureaza preluarea (v1.15); la 15 minute fara predare starea trece pe `oprit` si apare o singura intrebare a lui Torq;
   - la sfarsitul turei (`stare` gata|eroare) nu se mai copiaza nimic din browser (cardul inghetat din v1.12 a plecat in v1.18): niciun atasament, niciun `browser`, niciun `info`;
@@ -100,10 +100,10 @@ class Calculator(Baza):
         self.scrie_releu(r['preluare']['id'], cadre)
         return r
 
-    def scrie_releu(self, preluare_id, cadre, stare='conectat'):
+    def scrie_releu(self, preluare_id, cadre, stare='conectat', **alte):
         os.makedirs(self.calc, exist_ok=True)
         with open(self.cale('releu.json'), 'w', encoding='utf-8') as fh:
-            json.dump({'preluare_id': preluare_id, 'stare': stare, 'cadre': cadre, 'la': '2026-11-22T08:00:30Z'}, fh)
+            json.dump({'preluare_id': preluare_id, 'stare': stare, 'cadre': cadre, 'la': '2026-11-22T08:00:30Z', **alte}, fh)
 
     def fir(self):
         return self.vedere()['fir']
@@ -570,6 +570,27 @@ class Predare(Calculator):
                 self.scrie_releu(corp['preluare']['id'], 1, stare=stare)
                 m = self.preda_ok(motiv='gata')['mesaj']
                 self.assertEqual((m['cine'], m['eveniment']['fel']), ('ion', 'predare'))
+
+    def test_o_sesiune_pusa_de_releu_ajunge_fara_niciun_cadru(self):
+        # Ion s-a logat in browserul telefonului: telefonul n-a primit niciun cadru, dar releul a pus cookie-urile in browserul lui Torq
+        corp = self.preia_ok(origine=ORIGINE)
+        self.scrie_releu(corp['preluare']['id'], 0, sesiuni=1)
+        m = self.preda_ok(motiv='gata')['mesaj']
+        self.assertEqual((m['cine'], m['eveniment']['fel'], m['eveniment']['origine']), ('ion', 'predare', ORIGINE))
+
+    def test_sesiunile_se_numara_doar_pe_preluarea_aceasta(self):
+        for fel, scrie in (('sesiuni 0', lambda id_: self.scrie_releu(id_, 0, sesiuni=0)),
+                           ('alta preluare', lambda id_: self.scrie_releu('p_altul', 0, sesiuni=3)),
+                           ('sesiuni ca text', lambda id_: self.scrie_releu(id_, 0, sesiuni='1')),
+                           ('sesiuni bool', lambda id_: self.scrie_releu(id_, 0, sesiuni=True)),
+                           ('sesiuni negative', lambda id_: self.scrie_releu(id_, 0, sesiuni=-1))):
+            with self.subTest(fel):
+                if os.path.exists(self.cale('releu.json')):
+                    os.remove(self.cale('releu.json'))
+                corp = self.preia_ok()
+                scrie(corp['preluare']['id'])
+                self.assertIsNone(self.preda_ok(motiv='gata')['mesaj'])
+                self.assertEqual([m for m in self.fir() if m['cine'] == 'ion'], [])
 
     def test_releul_si_comenzile_de_unitate_nu_mai_sunt_in_modul(self):
         with open(calculator.__file__, encoding='utf-8') as fh:

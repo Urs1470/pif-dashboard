@@ -10,7 +10,8 @@
 #   browser.json    {n, url, titlu, la, urma: [{la, text}]} (scris de proxy; aici doar citit, curatat la iesire)
 #   preluare.json   starea preluarii {stare, id, origine, inceput, expira, ultima_predare}, atomic, 600, sub `calculator.lock`
 #   bilet.json      biletul unic {sha256, preluare_id, expira, folosit}, atomic, 600; DOAR amprenta, niciodata biletul; `folosit` il pune releul
-#   releu.json      {preluare_id, stare: conectat|incheiat, cadre, la} (scris de releu; aici doar citit): cate cadre a primit telefonul in preluarea aceea
+#   releu.json      {preluare_id, stare: conectat|incheiat, cadre, sesiuni, la} (scris de releu; aici doar citit): cate cadre a primit telefonul in preluarea
+#                   aceea si cate sesiuni (cookie-urile unei logari facute pe telefon, din 2026-12-06) a pus releul in browserul lui Torq
 #   calculator.lock blocarea (fcntl) a scrierilor de mai sus: 2 workeri gunicorn x 16 de fire
 #
 # Cine are voie: toate rutele cer autentificare (sesiune sau Bearer valid; fara ea 401, prin `login_required`). Din 2026-12-06 rutele care pornesc, prelungesc
@@ -232,13 +233,25 @@ def releu_ascultat():
         return False
 
 
-def _cadre_livrate(preluare_id):
-    """Cate cadre a primit telefonul in preluarea `preluare_id`, dupa `releu.json` (scris de releu; 0 fara fisier, cu alt `preluare_id` sau cu un fisier stricat)."""
+def _livrat_de_releu(preluare_id, cheie):
+    """Contorul `cheie` din `releu.json` (scris de releu) pentru preluarea `preluare_id`: 0 fara fisier, cu alt `preluare_id`, cu un fisier stricat sau cu
+    altceva decat un intreg pozitiv."""
     d = _citeste_json(F_RELEU)
     if d is None or d.get('preluare_id') != preluare_id:
         return 0
-    n = d.get('cadre')
+    n = d.get(cheie)
     return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+
+
+def _cadre_livrate(preluare_id):
+    """Cate cadre a primit telefonul in preluarea `preluare_id` (Take over pe ecranul transmis)."""
+    return _livrat_de_releu(preluare_id, 'cadre')
+
+
+def _sesiuni_predate(preluare_id):
+    """Cate sesiuni a pus releul in browserul lui Torq in preluarea `preluare_id`: Ion s-a logat in browserul telefonului, iar Torqa a trimis cookie-urile
+    (`{t:'sesiune'}`, protocolul releului; din 2026-12-06)."""
+    return _livrat_de_releu(preluare_id, 'sesiuni')
 
 
 # --------------------------------------------------------------------------- starea preluarii
@@ -593,8 +606,8 @@ def post_predare():
                 return _repetare_predare(st, motiv)
             origine = origine_cerere or st['origine']
             mesaj_id = None
-            if motiv == 'gata' and _cadre_livrate(st['id']) < 1:
-                logger.info('Calculator: predare `gata` fara cadre livrate de releu; nicio linie in fir')
+            if motiv == 'gata' and _cadre_livrate(st['id']) < 1 and _sesiuni_predate(st['id']) < 1:
+                logger.info('Calculator: predare `gata` fara cadre si fara sesiune livrate de releu; nicio linie in fir')
             elif motiv == 'gata':
                 eveniment = {'fel': 'predare', 'origine': origine, 'la': _z(acum),
                              'parola_neimpartita': os.environ.get('PIF_CALCULATOR_RELEU_VERIFICAT') == '1'}
