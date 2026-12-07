@@ -121,6 +121,12 @@
 # limita de 10 MB si 20 pe ora. Se servesc `inline` (`audio/wav`, `audio/mpeg`, `audio/ogg`, `audio/mp4`, `video/mp4`, `video/webm`), cu Range, ca playerul sa sara.
 # Fara capabilitate noua: clientul arata playerul dupa `tip` din `fisiere`, iar un server mai vechi da 415 la urcare. Fara schema, fara migrare.
 #
+# v1.20 (referinta de vault pe mesajul lui Ion; decizia 2026-12-07-chip-vault-editare-nota-reguli.md): `ref.tip` primeste si `vault`: `id` = calea din vault a unei note
+# sau a unui fisier (`wiki/...`, `raw/...pdf`; pana la 400 de caractere, la celelalte tipuri 160), validata cu aceleasi functii ca la citire, cu excluderile identitatii care
+# trimite (un dispozitiv nu poate referi ce nu poate citi); calea invalida, exclusa sau inexistenta da 400 cu ACELASI mesaj. Camp nou, doar la `vault`: `pagina` (1-100000, optional;
+# la alt tip e camp necunoscut, 400). `titlu` ramane obligatoriu (<= 140): textul chipului. `GET /api/asistent` il anunta in `ref_tipuri`, `fir/noi` si GET il dau neschimbat.
+# Aditiv, fara capabilitate noua (`ref_tipuri` e anuntul), fara schema; un Torqa vechi nu trimite tipul si nu-l afiseaza.
+#
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
 
@@ -273,7 +279,9 @@ MAX_TEXT_MESAJ, MAX_TITLU_MESAJ = 2000, 140               # v1.5: limitele textu
 MASINI = (('server', 'Server'), ('pc-job', 'PC job'), ('ionpc', 'IONPC'))   # ordinea din `masini`
 IDS_MASINI = tuple(m for m, _ in MASINI)
 TINTE = ('auto',) + IDS_MASINI
-TIPURI_REF = ('item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect')   # v1.6: 'task' si 'proiect' (asistentul din orice ecran Torqa)
+TIPURI_REF = ('item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault')   # v1.6: 'task' si 'proiect' (asistentul din orice ecran Torqa); v1.20: 'vault'
+MAX_ID_REF, MAX_ID_REF_VAULT = 160, 400             # v1.20: `ref.id` al tipului `vault` e o cale din vault; la celelalte tipuri e un id
+MAX_PAGINA_REF = 100000                             # v1.20: `ref.pagina` (doar la `vault`); o garda de tip, nu o regula de produs
 MODURI_REF = ('discuta', 'raspuns')
 BUTOANE = ('claude', 'gata', 'amana', 'ignora', 'deschide')
 BUTOANE_ACTIUNE = ACTIUNI_ITEM                    # butoanele care sunt actiuni (`deschide` doar deschide)
@@ -322,7 +330,7 @@ CAMPURI_PROPUNERE = frozenset(('actiune', 'descriere'))
 CAMPURI_RASPUNS_CARD = frozenset(('raspuns', 'motiv'))
 CAMPURI_VOCE = frozenset(('conversatie', 'randuri'))
 CAMPURI_RAND_VOCE = frozenset(('n', 'cine', 'text'))
-CAMPURI_REF = frozenset(('tip', 'id', 'titlu', 'sursa', 'masina', 'mod'))
+CAMPURI_REF = frozenset(('tip', 'id', 'titlu', 'sursa', 'masina', 'mod', 'pagina'))   # `pagina`: doar la tipul `vault` (v1.20)
 CAMPURI_OPTIUNE = frozenset(('id', 'eticheta'))
 CAMPURI_PREZENTA = frozenset(('activ', 'idle_s', 'versiune', 'claude', 'resurse'))
 CAMPURI_CLAUDE = frozenset(('logat', 'expira', 'verificat'))
@@ -655,22 +663,52 @@ def _fara_control(v, cale):
         raise EroareCorp('%s: fara caractere de control' % cale)
 
 
-def _ref(v, cale):
+def _cale_vault_ref(id_, cale, dispozitiv):
+    """v1.20: calea din vault a unui `ref` de tip `vault`, normalizata, sau EroareCorp. Aceleasi functii ca la citire
+    (`blueprints/vault.py`: `_normalizeaza` si `_rezolva_vault`, deci realpath in oglinda, componente ascunse si, pentru dispozitiv, lista de
+    excluderi): ce o identitate nu poate citi, nu poate referi. Calea invalida, exclusa sau inexistenta (si vault neconfigurat) primesc ACELASI
+    mesaj, ca un dispozitiv sa nu afle ce fisiere exista (aceeasi idee ca 403 inaintea lui 404 la citire)."""
+    from blueprints import vault as cititor          # import tarziu: `vault.py` importa din modulul asta
+    mesaj = '%s.id: calea nu e o nota sau un fisier din vault pe care il poti referi' % cale
+    try:
+        _fisier, calea = cititor._rezolva_vault(cititor._vault_sau_eroare(), id_, dispozitiv)
+    except cititor.Refuz as e:
+        if e.code == 'vault_neconfigurat':
+            logger.warning('Asistent: ref de tip vault respins, vault-ul nu e configurat')
+        raise EroareCorp(mesaj) from None
+    except (OSError, ValueError):                    # realpath pe o cale pe care sistemul de fisiere o refuza
+        raise EroareCorp(mesaj) from None
+    return calea
+
+
+def _ref(v, cale, dispozitiv=False):
     """Randul despre care e mesajul (tras in chat sau „Discuss”): {tip, id, titlu, sursa?, masina?, mod?}.
     `mod` lipsa sau null = `discuta`; `raspuns` (raspunsul liber la o decizie) doar la `tip: decizie`. Se stocheaza
     cu toate cheile (sursa si masina pot fi null). `sursa`, `masina` si `mod` pot lipsi SAU fi null: serverul
-    intoarce ref-ul cu null pe ele, iar clientul si asistentul il retrimit asa cum l-au primit."""
+    intoarce ref-ul cu null pe ele, iar clientul si asistentul il retrimit asa cum l-au primit.
+
+    v1.20, `tip: vault`: `id` e calea din vault a unei note sau a unui fisier (pana la 400 de caractere), validata cu functiile cititorului
+    (`_cale_vault_ref`; `dispozitiv`: cererea vine cu tokenul de dispozitiv, deci se aplica lista de excluderi) si pastrata normalizata;
+    `pagina` (1-100000, optional, null = lipsa) e doar aici, la alt tip e camp necunoscut. Ref-ul de vault se stocheaza si se intoarce mereu cu
+    cheia `pagina` (null cand lipseste); celelalte tipuri nu o au."""
     _obiect(v, cale, CAMPURI_REF)
     tip = _enum(v, 'tip', cale, TIPURI_REF)
-    id_ = _text(v, 'id', cale, 160, nevid=True)
+    if 'pagina' in v and tip != 'vault':
+        raise EroareCorp('%s.pagina: camp necunoscut la tipul %s' % (cale, tip))
+    id_ = _text(v, 'id', cale, MAX_ID_REF_VAULT if tip == 'vault' else MAX_ID_REF, nevid=True)
     _fara_control(id_, '%s.id' % cale)
+    if tip == 'vault':
+        id_ = _cale_vault_ref(id_, cale, dispozitiv)
     titlu = _text(v, 'titlu', cale, 140, nevid=True)
     sursa = _text(v, 'sursa', cale, 40, nevid=True) if v.get('sursa') is not None else None
     masina = _enum(v, 'masina', cale, IDS_MASINI) if v.get('masina') is not None else None
     mod = _enum(v, 'mod', cale, MODURI_REF) if v.get('mod') is not None else 'discuta'
     if mod == 'raspuns' and tip != 'decizie':
         raise EroareCorp('%s.mod: raspuns doar la tip decizie' % cale)
-    return {'tip': tip, 'id': id_, 'titlu': titlu, 'sursa': sursa, 'masina': masina, 'mod': mod}
+    ref = {'tip': tip, 'id': id_, 'titlu': titlu, 'sursa': sursa, 'masina': masina, 'mod': mod}
+    if tip == 'vault':
+        ref['pagina'] = _intreg(v, 'pagina', cale, 1, MAX_PAGINA_REF) if v.get('pagina') is not None else None
+    return ref
 
 
 def _optiuni(corp, cale):
@@ -2773,7 +2811,7 @@ def _fir_ion(corp, via):
         raspuns_la = _text(corp, 'raspuns_la', 'corpul', 20, nevid=True, optional=True)
         if raspuns_la is not None and not _RE_MSG.fullmatch(raspuns_la):
             raise EroareCorp('corpul.raspuns_la: id de mesaj (m_...)')
-        ref = _ref(corp['ref'], 'corpul.ref') if corp.get('ref') is not None else None
+        ref = _ref(corp['ref'], 'corpul.ref', via == 'dispozitiv') if corp.get('ref') is not None else None
         tinta = _enum(corp, 'tinta', 'corpul', TINTE) if corp.get('tinta') is not None else 'auto'
         alegere = _text(corp, 'alegere', 'corpul', 40, nevid=True) if corp.get('alegere') is not None else None
         if alegere is not None and raspuns_la is None:

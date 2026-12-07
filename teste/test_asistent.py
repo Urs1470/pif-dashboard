@@ -63,6 +63,10 @@ v1.10 (clasa `CarduriV110`):
   - `POST /api/asistent/fir/<id>/carduri/<card_id>` {raspuns: da|nu, motiv?}: pune `raspuns` pe card si, in aceeasi scriere, un mesaj `nou`
     al lui Ion cu `card {...}` si `raspuns_la` = brief (il preia conducatorul); dublu-tap = 200 `repetat` fara scriere, alt raspuns = 409,
     card fara propunere = 409, necunoscut = 404, motiv doar la `nu`; nu intra in cele 30 de mesaje pe ora; sesiune, dispozitiv, masina.
+v1.20 (clasa `RefVaultV120`):
+  - `ref.tip: vault`: `id` = calea unei note sau a unui fisier din vault (pana la 400 de caractere), validata cu functiile cititorului si cu
+    excluderile identitatii care trimite; cale cu `..`, exclusa pentru dispozitiv, inexistenta sau vault neconfigurat = 400 cu acelasi mesaj;
+    `pagina` (1-100000) doar la `vault`; `ref_tipuri` il anunta; `fir/noi` si GET il dau neschimbat.
 Directorul datelor e unul temporar: un test nu scrie niciodata in `uploads/` din proiect. Nicio proba nu atinge
 reteaua: `fcm.trimite_date` sau `fcm._http_post` sunt inlocuite.
 """
@@ -87,6 +91,7 @@ from unittest import mock
 
 from _aplicatia import DEVICE, FULL, CuAplicatia
 from blueprints import asistent, asistent_fir, fcm
+from test_vault_cititor import reseteaza_lista, scrie as scrie_in_vault, vault_de_proba
 
 ACUM = datetime(2026, 11, 22, 8, 0, 0, tzinfo=timezone.utc)
 REV0 = int(ACUM.timestamp() * 1000)               # v1.9: primul `rev` scris cu ceasul fixat la ACUM
@@ -378,7 +383,7 @@ class Vedere(Baza):
     def test_fara_registru_totul_e_gol(self):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
-                             'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'],
+                             'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault'],
                              'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru'],
                              'fir_rev': 0, 'fir_delta': False,
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
@@ -1736,7 +1741,7 @@ class RefTaskProiectV16(Baza):
 
     def test_get_anunta_tipurile_de_ref(self):
         tipuri = self.vedere()['ref_tipuri']
-        self.assertEqual(tipuri, ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'])
+        self.assertEqual(tipuri, ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault'])
         self.assertEqual(self.vedere(FULL)['ref_tipuri'], tipuri, 'la fel si cu tokenul de masina')
 
     def test_task_si_proiect_se_stocheaza_si_se_intorc_cum_au_fost_trimise(self):
@@ -1797,6 +1802,160 @@ class RefTaskProiectV16(Baza):
         r = self.scrie_asistent(tip='info', ref={'tip': 'nou', 'id': 'a', 'titlu': 'b'})
         self.assertEqual(r.status_code, 400)
         self.assertIn('corpul.ref.tip', r.get_json()['error'])
+
+
+class RefVaultV120(Baza):
+    """v1.20: `ref.tip` primeste si `vault` (calea unei note sau a unui fisier din vault) si, doar la el, `pagina`."""
+
+    def setUp(self):
+        super().setUp()
+        self.vault, _insync = vault_de_proba(self.dir_temp())
+        from utils import set_app_setting
+        set_app_setting('obsidian_vault_path', self.vault)
+        reseteaza_lista()
+        self.addCleanup(reseteaza_lista)
+
+    def ref(self, id_='wiki/job/a.md', **camp):
+        return {'tip': 'vault', 'id': id_, 'titlu': 'F07801 · Familie · Faults', **camp}
+
+    def test_get_anunta_vault_in_ref_tipuri(self):
+        for token in (DEVICE, FULL):
+            self.assertEqual(self.vedere(token)['ref_tipuri'][-1], 'vault')
+            self.assertEqual(self.vedere(token)['ref_tipuri'],
+                             ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault'])
+
+    def test_nota_se_stocheaza_si_se_intoarce_peste_tot(self):
+        for token in (DEVICE, FULL):
+            with self.subTest(token=token):
+                r = self.scrie_ion('Explica nota', token=token, ref=self.ref())
+                self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+                asteptat = {'tip': 'vault', 'id': 'wiki/job/a.md', 'titlu': 'F07801 · Familie · Faults', 'sursa': None,
+                            'masina': None, 'mod': 'discuta', 'pagina': None}
+                self.assertEqual(self.randuri('fir.jsonl')[-1]['ref'], asteptat)
+                self.assertEqual(self.vedere()['fir'][-1]['ref'], asteptat)
+                self.assertEqual(self.noi()[-1]['ref'], asteptat)
+                self.acum += timedelta(minutes=2)
+
+    def test_pdf_cu_pagina(self):
+        r = self.scrie_ion('Ce scrie aici?', ref=self.ref('raw/manual.pdf', titlu='List Manual · p. 809', pagina=809))
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        for ref in (self.randuri('fir.jsonl')[-1]['ref'], self.vedere()['fir'][-1]['ref'], self.noi()[-1]['ref']):
+            self.assertEqual((ref['tip'], ref['id'], ref['titlu'], ref['pagina']), ('vault', 'raw/manual.pdf', 'List Manual · p. 809', 809))
+
+    def test_pagina_la_limite(self):
+        for pagina in (1, 100000):
+            with self.subTest(pagina=pagina):
+                r = self.scrie_ion('x', ref=self.ref('raw/manual.pdf', pagina=pagina))
+                self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+                self.assertEqual(self.noi()[-1]['ref']['pagina'], pagina)
+                self.acum += timedelta(minutes=2)
+
+    def test_pagina_null_e_ca_lipsa(self):
+        self.assertEqual(self.scrie_ion('x', ref=self.ref(pagina=None)).status_code, 201)
+        self.assertIsNone(self.noi()[-1]['ref']['pagina'])
+
+    def test_pagina_invalida_da_400_cu_calea_campului(self):
+        for pagina in (0, -1, 100001, 'x', '12', 1.5, True, [3], {'n': 3}):
+            with self.subTest(pagina=pagina):
+                r = self.scrie_ion('x', ref=self.ref('raw/manual.pdf', pagina=pagina))
+                self.assertEqual(r.status_code, 400)
+                self.assertIn('corpul.ref.pagina', r.get_json()['error'])
+        self.assertEqual(self.randuri('fir.jsonl'), [])
+
+    def test_pagina_pe_alt_tip_e_camp_necunoscut(self):
+        for tip in ('item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'):
+            for pagina in (3, None):
+                with self.subTest(tip=tip, pagina=pagina):
+                    r = self.scrie_ion('x', ref={'tip': tip, 'id': 'a', 'titlu': 'b', 'pagina': pagina})
+                    self.assertEqual(r.status_code, 400)
+                    self.assertIn('corpul.ref.pagina', r.get_json()['error'])
+        r = self.scrie_asistent(tip='info', ref={'tip': 'task', 'id': 'a', 'titlu': 'b', 'pagina': 3})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.randuri('fir.jsonl'), [])
+
+    def test_caile_refuzate_dau_400_cu_acelasi_mesaj(self):
+        """Invalida, cu `..`, exclusa pentru dispozitiv, inexistenta, folder: nimic nu spune care dintre ele a fost."""
+        rele = ('wiki/../tools/x.md', '../afara/scapa.pdf', 'wiki/job/../../tools/x.md', '/etc/passwd', 'C:/Windows/x.md', '.claude/regula.md',
+                'wiki/personal/secret.md', 'references/privat.md', 'tools/x.md', 'raw/clienti/secret.pdf', 'raw/legatura.pdf',
+                'wiki/job/nu-exista.md', 'raw/nu-exista.pdf', 'wiki/job', 'wiki/job/.ascuns.txt', 'wiki/job/scapa.pdf')
+        mesaje = set()
+        for rel in rele:
+            with self.subTest(rel=rel):
+                r = self.scrie_ion('x', ref=self.ref(rel))
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                mesaje.add(r.get_json()['error'])
+        self.assertEqual(len(mesaje), 1, mesaje)
+        self.assertNotIn('secret', mesaje.pop())
+        self.assertEqual(self.randuri('fir.jsonl'), [])
+
+    def test_ce_nu_poate_citi_identitatea_nu_poate_referi(self):
+        """Excluderile sunt ale celui care trimite: dispozitivul 400, sesiunea si masina trec (citesc tot)."""
+        exclus = 'wiki/personal/secret.md'
+        self.assertEqual(self.scrie_ion('x', token=DEVICE, ref=self.ref(exclus)).status_code, 400)
+        self.assertEqual(self.scrie_ion('x', token=DEVICE, ref=self.ref('raw/clienti/secret.pdf')).status_code, 400)
+        self.assertEqual(self.scrie_ion('x', token=FULL, ref=self.ref(exclus)).status_code, 201)
+        self.acum += timedelta(minutes=2)
+        self.assertEqual(self.login().status_code, 200)                    # de aici clientul poarta sesiunea, care castiga peste Bearer
+        self.client.get('/api/asistent')                                   # cookie-ul csrf vine cu primul raspuns
+        csrf = {'X-CSRF-Token': self.client.get_cookie('csrf_token').value}
+        r = self.client.post('/api/asistent/fir', json={'text': 'x', 'ref': self.ref('raw/clienti/secret.pdf')}, headers=csrf)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+
+    def test_mesajul_asistentului_cu_ref_vault(self):
+        r = self.scrie_asistent(tip='rezultat', ref=self.ref('raw/manual.pdf', pagina=14))
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertEqual(self.vedere()['fir'][-1]['ref']['pagina'], 14)
+        r = self.scrie_asistent(tip='info', ref=self.ref('wiki/job/nu-exista.md'))
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('corpul.ref.id', r.get_json()['error'])
+
+    def test_id_pana_la_400_de_caractere_doar_la_vault(self):
+        lung = 'wiki/job/' + ''.join('x' * 100 + '/' for _ in range(3)) + 'f' * 85 + '.md'
+        self.assertEqual(len(lung), 400)
+        scrie_in_vault(self.vault, lung, '# lung\n')
+        self.assertEqual(self.scrie_ion('x', ref=self.ref(lung)).status_code, 201)
+        r = self.scrie_ion('x', ref=self.ref('w' + lung))
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('corpul.ref.id', r.get_json()['error'])
+        r = self.scrie_ion('x', ref={'tip': 'task', 'id': 'i' * 161, 'titlu': 'b'})
+        self.assertEqual(r.status_code, 400, 'celelalte tipuri raman la 160')
+        self.assertEqual(self.scrie_ion('x', ref={'tip': 'task', 'id': 'i' * 160, 'titlu': 'b'}).status_code, 201)
+
+    def test_titlul_ramane_obligatoriu_si_cu_limita(self):
+        ok = self.ref()
+        for camp, valoare in (('titlu', ''), ('titlu', 't' * 141), ('titlu', 3), ('mod', 'raspuns'), ('sursa', 's' * 41), ('masina', 'laptop')):
+            with self.subTest(camp=camp):
+                r = self.scrie_ion('x', ref=dict(ok, **{camp: valoare}))
+                self.assertEqual(r.status_code, 400)
+                self.assertIn('corpul.ref.' + camp, r.get_json()['error'])
+        r = self.scrie_ion('x', ref={k: v for k, v in ok.items() if k != 'titlu'})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('corpul.ref.titlu', r.get_json()['error'])
+        self.assertEqual(self.scrie_ion('x', ref=dict(ok, titlu='t' * 140)).status_code, 201)
+
+    def test_calea_se_pastreaza_normalizata(self):
+        r = self.scrie_ion('x', ref=self.ref('wiki//job\\a.md'))
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertEqual(self.noi()[-1]['ref']['id'], 'wiki/job/a.md')
+
+    def test_ref_intors_de_server_se_poate_retrimite(self):
+        self.assertEqual(self.scrie_ion('x', ref=self.ref('raw/manual.pdf', pagina=5)).status_code, 201)
+        ref = self.noi()[-1]['ref']
+        self.acum += timedelta(minutes=2)
+        self.assertEqual(self.scrie_ion('din GET', ref=ref).status_code, 201)
+        self.assertEqual([m['ref'] for m in self.noi()], [ref, ref])
+
+    def test_vault_neconfigurat_da_acelasi_400(self):
+        from utils import set_app_setting
+        set_app_setting('obsidian_vault_path', os.path.join(self.vault, 'nu-exista'))
+        r = self.scrie_ion('x', ref=self.ref())
+        self.assertEqual(r.status_code, 400)
+        r2 = self.scrie_ion('x', ref=self.ref('wiki/job/nu-exista.md'))
+        self.assertEqual(r.get_json(), r2.get_json())
+
+    def test_fara_token_401(self):
+        r = self.client.post('/api/asistent/fir', json={'text': 'x', 'ref': self.ref()})
+        self.assertEqual(r.status_code, 401)
 
 
 class MesajAsistentV11(Baza):
@@ -4950,7 +5109,7 @@ class CapabilitatiV17(Baza):
         for token in (DEVICE, FULL):
             v = self.vedere(token)
             self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru'])
-            self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect'])
+            self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault'])
 
     def test_un_client_vechi_scrie_ca_inainte(self):
         r = self.client.post('/api/asistent/fir', json={'text': 'Fa-mi un rezumat'}, headers=self.h(DEVICE))
