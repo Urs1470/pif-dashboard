@@ -209,6 +209,10 @@ DEVICE_TOKEN_READ_ONLY = ('/api/materiale',)
 # `/vault-file` si nici `/pdfjs/` (viewerul, cod static); orice metoda alta decat GET/HEAD/OPTIONS e refuzata dispozitivului.
 DEVICE_TOKEN_READ_ONLY_PREFIX = ('/api/vault/', '/vault-file/')
 _METODE_DE_CITIRE = frozenset(('GET', 'HEAD', 'OPTIONS'))
+# Exceptia de la regula de mai sus (potrivire exacta): lista „Recent” a cititorului (`PUT /api/vault/recent`, blueprints/vault.py) o scrie
+# Torqa de pe telefon, deci dispozitivul trebuie sa poata scrie acolo. Corpul e validat si marginit (20 de intrari, cai normalizate,
+# o singura cheie din `app_settings`); orice alta scriere sub `/api/vault/` ramane refuzata. `DEVICE_TOKEN_DENIED` bate si exceptia.
+DEVICE_TOKEN_WRITE_EXCEPTIONS = ('/api/vault/recent',)
 
 # Invers: rutele pe care dispozitivul doar SCRIE (POST). `/api/torqa/erori`: Torqa raporteaza erorile ei, dar nu citeste lista
 # (o citesc jobul din Knowledge si brief-ul, cu tokenul de masina); `/api/torqa/erori/<fp>/stare` e in DEVICE_TOKEN_DENIED.
@@ -224,6 +228,8 @@ def device_token_denied(method, path):
     DEVICE_TOKEN_WRITE_ONLY."""
     if path.startswith(DEVICE_TOKEN_DENIED):
         return True
+    if path in DEVICE_TOKEN_WRITE_EXCEPTIONS:
+        return method not in _METODE_DE_CITIRE and method != 'PUT'
     if path in DEVICE_TOKEN_WRITE_ONLY and method != 'POST':
         return True
     if path in DEVICE_TOKEN_READ_ONLY or path.startswith(DEVICE_TOKEN_READ_ONLY_PREFIX):

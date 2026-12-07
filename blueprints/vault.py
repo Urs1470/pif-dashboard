@@ -5,7 +5,7 @@
 # `blueprints/obsidian.py`). `raw/` din oglinda e o LEGATURA spre folderul Insync (18 GB de manuale): realpath-ul unui fisier
 # de acolo iese din radacina oglinzii, deci o cale e buna daca realpath-ul ei sta in radacina SAU in `realpath(oglinda/raw)`.
 #
-# Rute (toate GET; scope-ul fiecareia in `docs/decizii/2026-12-05-cititor-vault.md` si in SCHEMA_REFERENCE.md):
+# Rute (GET, afara de `PUT /api/vault/recent`; scope-ul fiecareia in `docs/decizii/2026-12-05-cititor-vault.md` si in SCHEMA_REFERENCE.md):
 #   /api/vault/tree               fisierele .md urmarite de git, {path, title, size, mtime} (`notes`), plus `files` (orice alt fisier
 #                                 urmarit de git, cu orice extensie sau fara, fara componente ascunse); cache pe commit-ul HEAD
 #   /api/vault/raw?dir=           raw/ dupa DISC: foldere cu numar de fisiere si fisiere cu size de pe disc; manifestul
@@ -14,13 +14,20 @@
 #   /api/vault/search?q&kind&n    `tools/vaultq.py` din oglinda, parsat
 #   /api/vault/term?q&family&n    `tools/kb.py find --json` din oglinda: claims, noduri de cuprins, pagini din manuale
 #   /api/vault/link?path=         URL semnat (2 ore) pentru un fisier din oglinda; `?src=asistent&id=a_...` pentru un atasament
+#   /api/vault/home               {commit, projects, families, changes, changes_available}: toate dosarele de proiect, familiile de
+#                                 echipament (note, proiecte, manuale) si „nou in vault” (git-ul oglinzii, 30 de zile); cache pe HEAD
+#   /api/vault/family?family=     o familie: notele pe rol, proiectele ei, manualele din raw/<familie>/, cele doua tabele generate
+#   /api/vault/code?family&q      randurile unui cod din fault-codes.md / parameters.md (cu linia din fisier) + unde mai apare codul
+#                                 in wiki/job; tabelele se parseaza o data pe commit HEAD, nu la fiecare cerere
+#   /api/vault/recent             GET/PUT: lista „Recent” a cititorului, tinuta pe server (`app_settings`, cheia `vault_recent`);
+#                                 PUT uneste lista primita cu cea tinuta; singura scriere pe care dispozitivul o are sub /api/vault/
 #   /vault-file/<cale>            fisierul (orice extensiune), cu Range (206); in afara lui /api/, deci fara limita de cereri
 #   /pdfjs/<cale>                 viewerul pdf.js vendorizat (`vendor/pdfjs/`), cod static, public
 #   /katex/<cale>, /mermaid/<cale>  KaTeX si Mermaid vendorizate (`vendor/katex/`, `vendor/mermaid/`), publice, cu CORS pentru originile din cors.py
 #
 # Acces: login_required (sesiune sau Bearer) pe /api/vault/*. Sesiunea si tokenul de masina vad tot; tokenul de dispozitiv
 # nu vede ce e pe lista de excluderi (`_exclus`, obsidian.py), la TOATE rutele, pe calea reala si inainte de `isfile`.
-# Dispozitivul doar citeste (`utils.DEVICE_TOKEN_READ_ONLY_PREFIX`). `/vault-file/` accepta, in ordinea asta: o semnatura valida
+# Dispozitivul doar citeste (`utils.DEVICE_TOKEN_READ_ONLY_PREFIX`), in afara de `PUT /api/vault/recent` (`DEVICE_TOKEN_WRITE_EXCEPTIONS`). `/vault-file/` accepta, in ordinea asta: o semnatura valida
 # (emisa de /api/vault/link, poarta scope-ul celui care a cerut-o), sesiunea, un Bearer valid. O semnatura prezenta dar gresita
 # sau expirata da 403 fara sa incerce restul.
 #
@@ -41,6 +48,7 @@ import os
 import posixpath
 import re
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -48,6 +56,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import Blueprint, current_app, jsonify, request, send_file, session
@@ -62,7 +71,8 @@ from blueprints.obsidian import (
 )
 from blueprints.torqa_web import TIPURI, TIP_IMPLICIT
 from cors import ORIGINI
-from utils import UPLOAD_FOLDER, login_required, scope_token_cerere
+from database import get_db
+from utils import UPLOAD_FOLDER, get_app_setting, login_required, scope_token_cerere
 
 logger = logging.getLogger('pif_dashboard')
 
@@ -652,6 +662,693 @@ def vault_note():
         return _refuz(e)
     _maybe_refresh_vault(vault)
     return _nota_raspuns(vault, rel)
+
+
+# --------------------------------------------------------------------------- acasa, familie, cod
+
+# Dosarele-tema din `wiki/job/` care NU sunt familii de echipament (la 2026-12-07: 10 teme si 36 de familii). Familie = orice alt
+# subdosar direct al lui `wiki/job/`; o tema noua se adauga aici, altfel ar aparea in lista de familii.
+TEME_JOB = frozenset(('contacte', 'meta', 'motoare', 'ofertare-support', 'projects', 'protocols', 'safety', 'standards',
+                      'team', 'theory'))
+DIR_JOB = 'wiki/job/'
+RE_PROIECT = re.compile(r'^wiki/job/projects/([^/]+)/([^/]+)/README\.md$')       # dosarul unui proiect: <client>/<slug>/README.md
+NOTE_INDEX = ('index.md', '_index.md', 'README.md')       # nota-index a unei familii (ii da titlul); la 2026-12-07 nicio familie n-are una
+TABELE = (('faults', 'fault-codes.md'), ('parameters', 'parameters.md'))        # tabelele generate ale unei familii
+ZILE_NOU, MAX_NOU, MAX_NOU_TINUT = 30, 20, 300             # „nou in vault”: fereastra, cat se intoarce, cat se tine in cache (dupa filtrul dispozitivului)
+REINNOIRE_NOU_S = 3600                                     # fereastra de 30 de zile aluneca: lista se reface cel mult odata pe ora si la fiecare HEAD nou
+MIN_COD, MAX_COD = 2, 40
+MAX_REZ_COD, MAX_MENTIUNI, MAX_FRAGMENT = 20, 10, 200
+MAX_TABEL = 20 * 1024 * 1024                              # un tabel mai mare nu se parseaza (cel mai mare de azi: 880 KB)
+MAX_NOTA_CORP = 4 * 1024 * 1024                           # o nota mai mare nu intra in corpul de cautare al mentiunilor
+CAI_TABELE = frozenset(nume for _, nume in TABELE)
+
+_deriv_lock = threading.RLock()
+# Ce se deriva din oglinda, cheiat pe commit-ul HEAD (ca `_tree_cache`): proiectele, familiile, tabelele parsate pe familie, „nou in vault”.
+_deriv = {'vault': None, 'commit': None, 'proiecte': None, 'familii': None, 'tabele': {}, 'schimbari': None}
+_corp_lock = threading.Lock()
+# Notele din wiki/job/ (bytes), pentru mentiuni; pastrate peste commit-uri cat fisierul are aceeasi data si marime.
+_corp_cache = {'vault': None, 'commit': None, 'fisiere': {}}
+
+
+def _cache_deriv(vault, commit):
+    """Cache-ul derivat, golit cand se schimba oglinda sau HEAD. Apelantul tine `_deriv_lock`."""
+    if _deriv['vault'] != vault or _deriv['commit'] != commit:
+        _deriv.update(vault=vault, commit=commit, proiecte=None, familii=None, tabele={}, schimbari=None)
+    return _deriv
+
+
+def _ascuns(cale):
+    return any(p.startswith('.') for p in cale.split('/'))
+
+
+def _citeste_bucata(vault, rel, limita):
+    """Primii `limita` octeti ai unui fisier din oglinda, ca text (UTF-8 cu inlocuire); '' daca nu se poate citi."""
+    try:
+        with open(os.path.join(vault, *rel.split('/')), 'rb') as fh:
+            return fh.read(limita).decode('utf-8', errors='replace')
+    except OSError:
+        return ''
+
+
+# ----- frontmatter-ul dosarului de proiect
+
+def _frontmatter(text):
+    """{cheie: text | [text]} din blocul `---` de la inceputul textului. O lista in forma bloc (`cheie:` urmat de `- a`) iese lista;
+    forma inline (`[a, b]`) ramane text si o desface `_lista_familii`. Nu e un parser YAML: doar cheile de pe primul nivel."""
+    linii = text.lstrip('﻿').split('\n')
+    if not linii or linii[0].strip() != '---':
+        return {}
+    fm, cheie = {}, None
+    for linie in linii[1:]:
+        linie = linie.rstrip('\r')
+        if linie.strip() == '---':
+            break
+        m = re.match(r'^([A-Za-z_][\w-]*):\s*(.*)$', linie)
+        if m:
+            cheie = m[1]
+            fm[cheie] = m[2].strip()
+            continue
+        item = re.match(r'^\s*-\s+(.*)$', linie)
+        if item and cheie is not None:
+            if fm[cheie] == '':
+                fm[cheie] = []
+            if isinstance(fm[cheie], list):
+                fm[cheie].append(item[1].strip())
+    return fm
+
+
+def _scalar(valoare):
+    """Textul unei valori de frontmatter, fara ghilimele; None pentru gol, `null`, `none`, `~` sau ce nu e text."""
+    if not isinstance(valoare, str):
+        return None
+    v = valoare.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in '"\'':
+        v = v[1:-1].strip()
+    return None if not v or v.lower() in ('null', 'none', '~') else v
+
+
+def _lista_familii(valoare):
+    """Familiile dintr-un `familii:` (inline `[a, b]`, bloc sau o singura valoare); doar sluguri valide, fara dubluri."""
+    if isinstance(valoare, str):
+        v = valoare.strip()
+        elemente = v[1:-1].split(',') if v.startswith('[') and v.endswith(']') else [v]
+    elif isinstance(valoare, list):
+        elemente = valoare
+    else:
+        return []
+    iesire = []
+    for e in elemente:
+        e = _scalar(e)
+        if e and RE_FAMILIE.match(e) and e not in iesire:
+            iesire.append(e)
+    return iesire
+
+
+# ----- proiecte si familii (din arbore)
+
+def _proiecte_si_familii(vault, commit, note):
+    """(proiecte, familii) pentru HEAD, FARA filtrul dispozitivului (il aplica ruta).
+    proiecte: [{path, title, client, slug, status, families, dashboard_id}], dupa cale; client si slug sunt din cale, restul din
+    frontmatter-ul README-ului (primul heading da titlul). familii: {slug: {'notes': [{path,title,role,mtime}], 'title'}}; o nota e orice
+    `.md` urmarit de git sub `wiki/job/<familie>/`, `role` = calea fata de dosarul familiei fara `.md` (`commissioning`, `cases/<nume>`)."""
+    with _deriv_lock:
+        c = _cache_deriv(vault, commit)
+        if c['proiecte'] is not None:
+            return c['proiecte'], c['familii']
+        proiecte, familii = [], {}
+        for n in note:
+            cale = n['path']
+            if not cale.startswith(DIR_JOB) or _ascuns(cale):
+                continue
+            m = RE_PROIECT.match(cale)
+            if m:
+                fm = _frontmatter(_citeste_bucata(vault, cale, 8192))
+                titlu = n['title'] if n['title'] != 'README' else m[2]
+                proiecte.append({'path': cale, 'title': titlu, 'client': m[1], 'slug': m[2], 'status': _scalar(fm.get('status')),
+                                 'families': _lista_familii(fm.get('familii')), 'dashboard_id': _scalar(fm.get('dashboard_id'))})
+            parti = cale.split('/')
+            if len(parti) < 4 or parti[2] in TEME_JOB or not RE_FAMILIE.match(parti[2]):
+                continue
+            rest = '/'.join(parti[3:])
+            f = familii.setdefault(parti[2], {'notes': [], 'title': None})
+            f['notes'].append({'path': cale, 'title': n['title'], 'role': rest[:-3], 'mtime': n['mtime']})
+            if rest in NOTE_INDEX and n['title'] != rest[:-3] and (f['title'] is None or NOTE_INDEX.index(rest) < f['_idx']):
+                f['title'], f['_idx'] = n['title'], NOTE_INDEX.index(rest)       # titlul = primul heading; fara heading, titlul e numele fisierului: nu conteaza
+        proiecte.sort(key=lambda p: p['path'].lower())
+        for f in familii.values():
+            f['notes'].sort(key=lambda x: x['path'].lower())
+            f.pop('_idx', None)
+        c['proiecte'], c['familii'] = proiecte, familii
+        return proiecte, familii
+
+
+def _manuale_pe_familie(existente):
+    """{familie: numar de fisiere} din lista lui `/api/vault/raw` (`raw/<familie>/...`, recursiv)."""
+    numar = {}
+    for e in existente:
+        parti = e['path'].split('/', 2)
+        if len(parti) == 3:
+            numar[parti[1]] = numar.get(parti[1], 0) + 1
+    return numar
+
+
+# ----- „nou in vault”
+
+def _schimbari(vault, commit, note):
+    """(lista, disponibila): notele `.md` din wiki/ si notes/ adaugate sau modificate in ultimele ZILE_NOU zile dupa git-ul oglinzii,
+    cele mai noi intai, o cale o data: [{path, title, kind, at}]. `at` = ultima atingere (ISO UTC); `kind` = 'added' daca cea mai veche
+    atingere din fereastra a adaugat fisierul, altfel 'modified'. Redenumirile apar ca fisier adaugat (`--no-renames`). Doar caile care
+    exista acum in arbore.
+    Oglinda de pe server se aduce cu `fetch --depth 1` (`obsidian_vault_sync`, `_maybe_refresh_vault`): un depozit superficial are ca radacina
+    comitul de la granita, care „adauga” tot vault-ul. Acolo comitul fara parinte se sare; daca nu ramane niciun comit folosibil,
+    `disponibila` e False si lista goala, ca o lista inventata sa nu treaca drept adevar."""
+    acum = time.time()
+    with _deriv_lock:
+        c = _cache_deriv(vault, commit)
+        s = c['schimbari']
+        if s is not None and acum - s['la'] < REINNOIRE_NOU_S:
+            return s['lista'], s['disponibila']
+        taiere = int(acum) - ZILE_NOU * 86400
+        superficial = os.path.exists(os.path.join(vault, '.git', 'shallow'))
+        brut = _git_octeti(vault, ['-c', 'core.quotepath=off', 'log', '--since=@%d' % taiere, '--no-renames', '--no-merges',
+                                   '--diff-filter=AM', '--name-status', '--format=%x01%ct %P', '--', 'wiki', 'notes'])
+        titluri = {n['path']: n['title'] for n in note
+                   if n['path'].startswith(('wiki/', 'notes/')) and not _ascuns(n['path'])}
+        stare = {}                                       # cale -> [ultima atingere, cea mai veche, starea la cea mai veche]
+        ct, folosibile = None, 0
+        for linie in brut.decode('utf-8', 'replace').split('\n'):
+            if linie.startswith('\x01'):
+                ct_text, _, parinti = linie[1:].partition(' ')
+                ct = int(ct_text) if ct_text.isdigit() else None
+                if ct is not None and superficial and not parinti.strip():
+                    ct = None                            # comitul de la granita: tot vault-ul „adaugat”, nu o schimbare
+                if ct is not None:
+                    folosibile += 1
+                continue
+            if ct is None or not linie:
+                continue
+            st, _, cale = linie.partition('\t')
+            if st not in ('A', 'M') or cale not in titluri or not cale.endswith('.md'):
+                continue
+            r = stare.get(cale)
+            if r is None:
+                stare[cale] = [ct, ct, st]
+            else:
+                r[0] = max(r[0], ct)
+                if ct <= r[1]:                           # git da comiturile de la cel mai nou; la aceeasi secunda, cel vazut mai tarziu e cel mai vechi
+                    r[1], r[2] = ct, st
+        lista = [{'path': cale, 'title': titluri[cale], 'kind': 'added' if r[2] == 'A' else 'modified',
+                  'at': datetime.fromtimestamp(r[0], timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
+                 for cale, r in stare.items()]
+        lista.sort(key=lambda x: x['path'])
+        lista.sort(key=lambda x: x['at'], reverse=True)
+        lista = lista[:MAX_NOU_TINUT]
+        disponibila = (not superficial) or folosibile > 0
+        c['schimbari'] = {'la': acum, 'lista': lista, 'disponibila': disponibila}
+        return lista, disponibila
+
+
+# ----- tabelele generate (fault-codes.md, parameters.md)
+
+_RE_EDITIE = re.compile(r'^>\s*\*\*(Edi[^:*\s]*sur[^:*\s]*|Sursa):\*\*\s*(.+?)\s*$')
+_RE_SEPARATOR = re.compile(r'^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$')
+
+
+def _editie(linii):
+    """Textul randului „Ediția-sursă” din antet, fara marcaj markdown si fara explicatia de dupa ` — `. Tabelele compilate din ledger
+    (ACS880) n-au randul asta, ci „Sursa”: se ia ea, pana la `, fișierul din`. None daca nu e niciunul."""
+    gasite = {}
+    for linie in linii[:60]:
+        m = _RE_EDITIE.match(linie.rstrip('\r'))
+        if m:
+            gasite.setdefault('sursa' if m[1] == 'Sursa' else 'editie', m[2])
+    text = gasite.get('editie') or gasite.get('sursa')
+    if not text:
+        return None
+    text = text.replace('`', '').replace('**', '')
+    text = re.sub(r'\s+—\s+.*$', '', text)
+    text = re.sub(r',\s*fi\S*ierul din.*$', '', text)
+    return text.strip(' .,;') or None
+
+
+def _celule(linie):
+    """Celulele unui rand de tabel markdown; `\\|` ramane `|` in interiorul celulei."""
+    s = linie.strip()
+    s = s[1:] if s.startswith('|') else s
+    s = s[:-1] if s.endswith('|') and not s.endswith('\\|') else s
+    return [c.strip().replace('\\|', '|') for c in re.split(r'(?<!\\)\|', s)]
+
+
+_RE_GRUP_INDEX = re.compile(r'^(\d{1,3})\.(\d{1,3})$')
+
+
+def _chei_cod(celula):
+    """Formele sub care se potriveste un cod: celula intreaga si fiecare parte dintre `/` (Lenze: `0x2C01 / 11265`), fara spatii si
+    fara majuscule. Un parametru ABB `grup.index` (`1.7`) primeste si formele cu zero in fata (`01.07`, `01.7`, `1.07`): tabelele generate
+    au pierdut zerourile (ACS880: `1.7` pentru 01.07 si `99.3` pentru 99.03; ACS580: `1.07`), iar manualul si Ion scriu `01.07`."""
+    chei = []
+
+    def adauga(k):
+        if k and k not in chei:
+            chei.append(k)
+    for forma in [celula] + celula.split('/'):
+        k = re.sub(r'\s+', '', forma).lower()
+        adauga(k)
+        m = _RE_GRUP_INDEX.match(k)
+        if m:
+            g, i = int(m[1]), int(m[2])
+            for fg in ('%d' % g, '%02d' % g):
+                for fi in ('%d' % i, '%02d' % i):
+                    adauga('%s.%s' % (fg, fi))
+    return tuple(chei)
+
+
+def _parseaza_tabel(text):
+    """(editie, randuri): randuri = [(linie 1-based din fisier, antet, celule, chei)] pentru fiecare rand de date al fiecarui tabel din
+    fisier; fiecare sectiune are antetul ei (`| Cod | Nume | ... |` urmat de `|---|`), iar randul primeste antetul ultimei sectiuni. Un rand
+    cu alt numar de celule decat antetul se aduce la acelasi numar (surplusul se uneste in ultima celula, lipsa se completeaza cu '')."""
+    linii = text.split('\n')
+    editie = _editie(linii)
+    randuri, antet = [], None
+    i = 0
+    while i < len(linii):
+        linie = linii[i].rstrip('\r')
+        if linie.startswith('|'):
+            if i + 1 < len(linii) and _RE_SEPARATOR.match(linii[i + 1].strip()):
+                antet = tuple(_celule(linie))
+                i += 2
+                continue
+            if antet is not None:
+                celule = _celule(linie)
+                if len(celule) > len(antet):
+                    celule = celule[:len(antet) - 1] + [' | '.join(celule[len(antet) - 1:])]
+                celule += [''] * (len(antet) - len(celule))
+                randuri.append((i + 1, antet, celule, _chei_cod(celule[0])))
+        i += 1
+    return editie, randuri
+
+
+def _tabele_familie(vault, commit, note, familie):
+    """{'faults': tabel | None, 'parameters': tabel | None} pentru o familie, parsate o data pe HEAD. tabel = {path, edition, rows, randuri}."""
+    with _deriv_lock:
+        c = _cache_deriv(vault, commit)
+        if familie in c['tabele']:
+            return c['tabele'][familie]
+        marimi = {n['path']: n['size'] for n in note if n['path'].startswith(DIR_JOB + familie + '/')}
+        rez = {}
+        for cheie, nume in TABELE:
+            cale = '%s%s/%s' % (DIR_JOB, familie, nume)
+            if cale not in marimi or marimi[cale] > MAX_TABEL:
+                rez[cheie] = None
+                continue
+            try:
+                with open(os.path.join(vault, *cale.split('/')), 'rb') as fh:
+                    text = fh.read().decode('utf-8', errors='replace')
+            except OSError:
+                rez[cheie] = None
+                continue
+            editie, randuri = _parseaza_tabel(text)
+            rez[cheie] = {'path': cale, 'edition': editie, 'rows': len(randuri), 'randuri': randuri}
+        c['tabele'][familie] = rez
+        return rez
+
+
+def _randuri_cod(tabele, qn, exclus):
+    """Randurile al caror prim camp e codul: intai potrivirea exacta (cu oricare dintre `chei`), apoi cele care incep cu `qn`; cel mult
+    MAX_REZ_COD. Un tabel exclus pentru dispozitiv nu se citeste."""
+    exacte, prefix = [], []
+    for cheie, _ in TABELE:
+        t = tabele.get(cheie)
+        if not t or (exclus and exclus(t['path'])):
+            continue
+        for linie, antet, celule, chei in t['randuri']:
+            if qn in chei:
+                lista = exacte
+            elif any(k.startswith(qn) for k in chei):
+                lista = prefix
+            else:
+                continue
+            lista.append({'table': cheie, 'path': t['path'], 'line': linie, 'code': celule[0], 'columns': list(antet),
+                          'cells': list(celule), 'edition': t['edition']})
+    return (exacte + prefix)[:MAX_REZ_COD]
+
+
+# ----- mentiuni ale unui cod in wiki/job
+
+_CAR_COD = frozenset(b'abcdefghijklmnopqrstuvwxyz0123456789_')      # dupa `bytes.lower()`
+_CIFRE = frozenset(b'0123456789')
+
+
+def _corp_job(vault, commit, note):
+    """{cale: continut (bytes)} pentru notele `.md` din wiki/job/, pe HEAD. Un fisier neschimbat (data, marime) nu se reciteste la un
+    commit nou. Doar fisiere obisnuite urmarite de git (arborele nu le are pe celelalte)."""
+    with _corp_lock:
+        c = _corp_cache
+        if c['vault'] == vault and c['commit'] == commit:
+            return {cale: v[2] for cale, v in c['fisiere'].items()}
+        vechi = c['fisiere'] if c['vault'] == vault else {}
+        noi = {}
+        for n in note:
+            cale = n['path']
+            if not cale.startswith(DIR_JOB) or _ascuns(cale) or n['size'] > MAX_NOTA_CORP:
+                continue
+            v = vechi.get(cale)
+            if v and v[0] == n['mtime'] and v[1] == n['size']:
+                noi[cale] = v
+                continue
+            try:
+                with open(os.path.join(vault, *cale.split('/')), 'rb') as fh:
+                    noi[cale] = (n['mtime'], n['size'], fh.read())
+            except OSError:
+                continue
+        c.update(vault=vault, commit=commit, fisiere=noi)
+        return {cale: v[2] for cale, v in noi.items()}
+
+
+def _cod_intreg(low, pos, n):
+    """True daca potrivirea `low[pos:pos+n]` e un cod intreg: nu e lipita de litere, cifre sau `_`, nici de un numar cu punct
+    (`01.07` nu e in `101.07`, nici in `01.071`, nici in `1.01.07`; `F0780` nu e in `F07801`)."""
+    inainte = low[pos - 1] if pos > 0 else None
+    dupa = low[pos + n] if pos + n < len(low) else None
+    if inainte in _CAR_COD or dupa in _CAR_COD:
+        return False
+    if inainte == 0x2E and pos >= 2 and low[pos - 2] in _CIFRE:
+        return False
+    if dupa == 0x2E and pos + n + 1 < len(low) and low[pos + n + 1] in _CIFRE:
+        return False
+    return True
+
+
+def _fragment(data, pos):
+    """Linia din `data` care contine `pos`, pe un singur rand, de cel mult MAX_FRAGMENT de caractere (o fereastra in jurul potrivirii,
+    cu `…` la capete taiate)."""
+    ini = data.rfind(b'\n', 0, pos) + 1
+    fin = data.find(b'\n', pos)
+    fin = len(data) if fin == -1 else fin
+    text = data[ini:fin].decode('utf-8', errors='replace').rstrip('\r')
+    if len(text.strip()) <= MAX_FRAGMENT:
+        return ' '.join(text.split())
+    poz = len(data[ini:pos].decode('utf-8', errors='replace'))
+    a = max(0, poz - 80)
+    b = a + MAX_FRAGMENT - 2
+    return ('…' if a > 0 else '') + ' '.join(text[a:b].split()) + ('…' if b < len(text) else '')
+
+
+def _mentiuni(corp, familie, qn, intoarse, exclus):
+    """Cel mult MAX_MENTIUNI locuri din `corp` unde apare `qn` ca cod intreg, fara randurile din `intoarse` ({(cale, linie)}). Ordinea:
+    notele familiei, notele celorlalte familii, apoi tabelele generate (fault-codes.md, parameters.md) ale familiei si ale celorlalte,
+    in fiecare grup dupa cale si linie; de aceea oprirea la 10 nu taie ce conteaza mai mult."""
+    ql = qn.encode('utf-8').lower()
+    n = len(ql)
+    prefix_fam = DIR_JOB + familie + '/'
+    ordine = sorted(corp, key=lambda p: (posixpath.basename(p) in CAI_TABELE, not p.startswith(prefix_fam), p.lower()))
+    iesire, vazute = [], set(intoarse)
+    for cale in ordine:
+        if exclus and exclus(cale):
+            continue
+        data = corp[cale]
+        low = data.lower()
+        pos = low.find(ql)
+        while pos != -1:
+            if _cod_intreg(low, pos, n):
+                linie = data.count(b'\n', 0, pos) + 1
+                if (cale, linie) not in vazute:
+                    vazute.add((cale, linie))
+                    iesire.append({'path': cale, 'line': linie, 'snippet': _fragment(data, pos)})
+                    if len(iesire) >= MAX_MENTIUNI:
+                        return iesire
+            pos = low.find(ql, pos + 1)
+    return iesire
+
+
+# ----- rutele
+
+def _filtru_dispozitiv(vault):
+    """`exclus(cale)` pentru tokenul de dispozitiv, None pentru sesiune si masina (ele vad tot)."""
+    return _filtru_exclus(vault) if _este_dispozitiv() else None
+
+
+def _familie_ceruta(vault, exclus, note_si_commit):
+    """Familia din `?family=`, validata: 400 (lipsa, slug invalid), 403 daca dosarul ei e exclus pentru dispozitiv (inainte de 404, ca la
+    `/api/vault/raw`), 404 daca nu exista. Intoarce (slug, proiecte, familii, commit, note)."""
+    familie = (request.args.get('family') or '').strip().lower()
+    if not familie:
+        raise Refuz(400, 'lipseste_family', 'family lipseste')
+    if not RE_FAMILIE.match(familie):
+        raise Refuz(400, 'family_invalid', 'family: litere mici, cifre si cratime')
+    if exclus and exclus(DIR_JOB + familie):
+        raise Refuz(403, 'exclus', 'familia nu se da tokenului de dispozitiv')
+    commit, note, _ = note_si_commit
+    proiecte, familii = _proiecte_si_familii(vault, commit, note)
+    if familie not in familii:
+        raise Refuz(404, 'nu_exista', 'familie necunoscuta')
+    return familie, proiecte, familii, commit, note
+
+
+@vault_bp.route('/api/vault/home', methods=['GET'])
+@login_required
+def vault_home():
+    """Pagina de pornire a cititorului: `{commit, projects, families, changes, changes_available}`. `projects` = toate dosarele de
+    proiect; `families` = familiile de echipament cu numarul de note, de proiecte si de manuale si tabelele generate pe care le au;
+    `changes` = „nou in vault” (cel mult 20, `_schimbari`); `changes_available` e False cand oglinda n-are istoric (depozit
+    superficial) si lista nu se poate calcula. Dispozitivul nu vede nicio cale exclusa."""
+    try:
+        vault = _vault_sau_eroare()
+        _maybe_refresh_vault(vault)
+        commit, note, fisiere = _arbore(vault)
+        proiecte, familii = _proiecte_si_familii(vault, commit, note)
+        sig, existente, verificat = _manifest_raw(vault)
+        schimbari, disponibila = _schimbari(vault, commit, note)
+    except Refuz as e:
+        return _refuz(e)
+    exclus = _filtru_dispozitiv(vault)
+    if exclus:
+        proiecte = [p for p in proiecte if not exclus(p['path'])]
+        schimbari = [s for s in schimbari if not exclus(s['path'])]
+        existente = _manifest_pentru_dispozitiv(vault, exclus, sig, verificat, existente)
+    manuale = _manuale_pe_familie(existente)
+    proiecte_pe_familie = {}
+    for p in proiecte:
+        for f in p['families']:
+            proiecte_pe_familie[f] = proiecte_pe_familie.get(f, 0) + 1
+    lista = []
+    for slug in sorted(familii):
+        if exclus and exclus(DIR_JOB + slug):
+            continue
+        cai = {n['path'] for n in familii[slug]['notes'] if not exclus or not exclus(n['path'])}
+        lista.append({'family': slug, 'title': familii[slug]['title'], 'notes': len(cai),
+                      'projects': proiecte_pe_familie.get(slug, 0), 'manuals': manuale.get(slug, 0),
+                      'has_faults': '%s%s/fault-codes.md' % (DIR_JOB, slug) in cai,
+                      'has_parameters': '%s%s/parameters.md' % (DIR_JOB, slug) in cai})
+    return jsonify({'commit': commit, 'projects': proiecte, 'families': lista, 'changes': schimbari[:MAX_NOU],
+                    'changes_available': disponibila})
+
+
+@vault_bp.route('/api/vault/family', methods=['GET'])
+@login_required
+def vault_family():
+    """O familie de echipament: `{family, title, notes:[{path,title,role,mtime}], projects:[...], manuals:[{path,name,ext,size,pages,doc,
+    rev}], tables:{faults:{path,edition,rows}|null, parameters:{...}|null}}`. `notes` dupa cale; `manuals` = tot ce e sub `raw/<familie>/`
+    (recursiv, aceeasi sursa ca `/api/vault/raw`); `rows` = randurile de date ale tabelului."""
+    try:
+        vault = _vault_sau_eroare()
+        exclus = _filtru_dispozitiv(vault)
+        _maybe_refresh_vault(vault)
+        familie, proiecte, familii, commit, note = _familie_ceruta(vault, exclus, _arbore(vault))
+        tabele = _tabele_familie(vault, commit, note, familie)
+        sig, existente, verificat = _manifest_raw(vault)
+    except Refuz as e:
+        return _refuz(e)
+    if exclus:
+        proiecte = [p for p in proiecte if not exclus(p['path'])]
+        existente = _manifest_pentru_dispozitiv(vault, exclus, sig, verificat, existente)
+    f = familii[familie]
+    notele = [x for x in f['notes'] if not exclus or not exclus(x['path'])]
+    prefix = 'raw/%s/' % familie
+    manuale = sorted((e for e in existente if e['path'].startswith(prefix)), key=lambda e: e['path'].lower())
+    return jsonify({
+        'family': familie, 'title': f['title'], 'notes': notele,
+        'projects': [p for p in proiecte if familie in p['families']],
+        'manuals': [{k: e[k] for k in ('path', 'name', 'ext', 'size', 'pages', 'doc', 'rev')} for e in manuale],
+        'tables': {cheie: ({'path': t['path'], 'edition': t['edition'], 'rows': t['rows']}
+                           if t and not (exclus and exclus(t['path'])) else None) for cheie, t in tabele.items()}})
+
+
+@vault_bp.route('/api/vault/code', methods=['GET'])
+@login_required
+def vault_code():
+    """Un cod dintr-o familie, fara sa descarci tabelul: `{family, q, rows:[...], mentions:[...]}`. `rows` = randurile din fault-codes.md
+    si parameters.md ale familiei al caror prim camp e codul (intai potrivirea exacta, fara majuscule si fara spatii, apoi prefixul),
+    cel mult 20, cu `line` = linia din fisier; `mentions` = alte locuri din wiki/job unde apare codul ca text intreg, cel mult 10."""
+    try:
+        vault = _vault_sau_eroare()
+        exclus = _filtru_dispozitiv(vault)
+        q = (request.args.get('q') or '').strip()
+        if not q:
+            raise Refuz(400, 'lipseste_q', 'q lipseste')
+        qn = re.sub(r'\s+', '', q).lower()
+        if len(q) > MAX_COD or len(qn) < MIN_COD or any(ord(ch) < 32 for ch in q):
+            raise Refuz(400, 'q_invalid', 'q: %d-%d de caractere, fara caractere de control' % (MIN_COD, MAX_COD))
+        _maybe_refresh_vault(vault)
+        familie, _, _, commit, note = _familie_ceruta(vault, exclus, _arbore(vault))
+        tabele = _tabele_familie(vault, commit, note, familie)
+        corp = _corp_job(vault, commit, note)
+    except Refuz as e:
+        return _refuz(e)
+    randuri = _randuri_cod(tabele, qn, exclus)
+    mentiuni = _mentiuni(corp, familie, qn, {(r['path'], r['line']) for r in randuri}, exclus)
+    return jsonify({'family': familie, 'q': q, 'rows': randuri, 'mentions': mentiuni})
+
+
+# --------------------------------------------------------------------------- „Recent” pe server
+
+CHEIE_RECENT = 'vault_recent'          # in `app_settings` (tabela exista; fara schema noua si fara migrare): JSON, o lista de intrari
+MAX_RECENT = 20                        # cate intrari se tin
+MAX_RECENT_PRIMITE = 100               # cate intrari accepta un PUT (clientul trimite cel mult 20)
+MAX_CORP_RECENT = 200 * 1024           # marimea corpului unui PUT
+MAX_PAGINA = 1000000
+AN_MIN = 2000
+
+
+def _iso_utc(valoare):
+    """Un text ISO 8601 ca datetime UTC (fara fus orar = UTC); ValueError daca nu e. Accepta `Z` si pe Python < 3.11."""
+    if not isinstance(valoare, str) or not 10 <= len(valoare.strip()) <= 40:
+        raise ValueError('at')
+    text = valoare.strip()
+    if text[-1] in 'zZ':
+        text = text[:-1] + '+00:00'
+    dt = datetime.fromisoformat(text)
+    dt = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    if dt.year < AN_MIN:
+        raise ValueError('at')
+    return dt
+
+
+def _iso_text(dt):
+    """Forma tinuta: `2026-12-07T10:20:30.123Z`, de lungime fixa, deci ordinea textelor e ordinea timpului."""
+    return dt.strftime('%Y-%m-%dT%H:%M:%S') + '.%03dZ' % (dt.microsecond // 1000)
+
+
+def _item_recent(brut, nr):
+    """O intrare primita, curata ({path,title,page,pages,at}), sau Refuz 400 `item_invalid`. Campurile necunoscute se ignora."""
+    def invalid(motiv):
+        return Refuz(400, 'item_invalid', 'items[%d]: %s' % (nr, motiv))
+    if not isinstance(brut, dict):
+        raise invalid('trebuie sa fie un obiect')
+    try:
+        cale = _normalizeaza(brut.get('path'))
+    except Refuz:
+        raise invalid('path invalid (relativ la vault, fara `..`, fara componente ascunse)') from None
+    titlu = brut.get('title')
+    if not isinstance(titlu, str) or len(titlu) > 200 or any(ord(ch) < 32 for ch in titlu):
+        raise invalid('title: text de cel mult 200 de caractere, fara caractere de control')
+    pagini = {}
+    for camp in ('page', 'pages'):
+        v = brut.get(camp)
+        if v is not None and (type(v) is not int or not 1 <= v <= MAX_PAGINA):
+            raise invalid('%s: intreg pozitiv sau null' % camp)
+        pagini[camp] = v
+    try:
+        la = _iso_utc(brut.get('at'))
+    except (ValueError, OverflowError):
+        raise invalid('at: data ISO 8601') from None
+    if la > datetime.now(timezone.utc) + timedelta(days=1):
+        raise invalid('at: in viitor')
+    return {'path': cale, 'title': titlu.strip(), 'page': pagini['page'], 'pages': pagini['pages'], 'at': _iso_text(la)}
+
+
+def _recent_stocat(valoare):
+    """Lista tinuta, din textul din `app_settings`; ce nu se poate citi sau nu mai trece de validare se ignora (nu strica cererea)."""
+    try:
+        brut = json.loads(valoare) if valoare else []
+    except ValueError:
+        logger.warning('vault: %s din app_settings nu e JSON; se ignora', CHEIE_RECENT)
+        return []
+    if not isinstance(brut, list):
+        return []
+    lista = []
+    for i, e in enumerate(brut):
+        try:
+            lista.append(_item_recent(e, i))
+        except Refuz:
+            continue
+    return lista
+
+
+def _uneste_recent(tinute, primite):
+    """Uniunea: pe aceeasi cale ramane intrarea cu `at` mai nou (la egalitate, cea primita), apoi `at` descrescator (la egalitate, dupa
+    cale), taiata la MAX_RECENT. Aceeasi lista trimisa a doua oara da aceeasi stare."""
+    pe_cale = {}
+    for e in list(tinute) + list(primite):
+        v = pe_cale.get(e['path'])
+        if v is None or e['at'] >= v['at']:
+            pe_cale[e['path']] = e
+    lista = sorted(pe_cale.values(), key=lambda e: e['path'])
+    lista.sort(key=lambda e: e['at'], reverse=True)
+    return lista[:MAX_RECENT]
+
+
+def _recent_pentru_cerere(lista):
+    """Lista fara intrarile pe care tokenul de dispozitiv nu are voie sa le vada (cale reala, ca la `/api/vault/search`)."""
+    if not _este_dispozitiv():
+        return lista
+    vault = _obsidian_vault()
+    if not vault:
+        return []
+    exclus = _filtru_exclus(vault)
+    return [e for e in lista if not _exclus_real(vault, exclus, e['path'])]
+
+
+@vault_bp.route('/api/vault/recent', methods=['GET'])
+@login_required
+def vault_recent_get():
+    """`{items:[{path,title,page,pages,at}]}`, cele mai noi intai, cel mult 20; dispozitivul nu primeste caile excluse."""
+    try:
+        stocat = get_app_setting(CHEIE_RECENT)
+    except sqlite3.Error:
+        logger.exception('vault: %s nu se poate citi', CHEIE_RECENT)
+        return _eroare(500, 'baza', 'Baza de date nu raspunde')
+    return jsonify({'items': _recent_pentru_cerere(_recent_stocat(stocat))})
+
+
+@vault_bp.route('/api/vault/recent', methods=['PUT'])
+@login_required
+def vault_recent_put():
+    """`PUT {items:[{path,title,page,pages,at}]}`: uneste lista primita cu cea tinuta (`_uneste_recent`) si intoarce lista rezultata, ca la
+    GET. Citirea, unirea si scrierea sunt intr-o tranzactie (BEGIN IMMEDIATE): doua telefoane nu-si pierd intrarile. Aceeasi cerere de doua
+    ori da aceeasi stare. 400 la o intrare invalida (nimic nu se scrie), 413 la un corp prea mare, 503 daca baza e ocupata."""
+    if request.content_length is not None and request.content_length > MAX_CORP_RECENT:
+        return _eroare(413, 'corp_prea_mare', 'corpul depaseste %d KB' % (MAX_CORP_RECENT // 1024))
+    date = request.get_json(silent=True)
+    if not isinstance(date, dict) or not isinstance(date.get('items'), list):
+        return _eroare(400, 'corp_invalid', 'corpul trebuie sa fie {"items": [...]}')
+    if len(date['items']) > MAX_RECENT_PRIMITE:
+        return _eroare(400, 'prea_multe', 'cel mult %d de intrari' % MAX_RECENT_PRIMITE)
+    try:
+        primite = [_item_recent(e, i) for i, e in enumerate(date['items'])]
+    except Refuz as e:
+        return _refuz(e)
+    conn = get_db()
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        rand = conn.execute('SELECT value FROM app_settings WHERE key = ?', (CHEIE_RECENT,)).fetchone()
+        unite = _uneste_recent(_recent_stocat(rand['value'] if rand else None), primite)
+        conn.execute(
+            'INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) '
+            'ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+            (CHEIE_RECENT, json.dumps(unite, ensure_ascii=False), datetime.now().isoformat()))
+        conn.commit()
+    except sqlite3.OperationalError:
+        conn.rollback()
+        logger.warning('vault: %s: baza ocupata', CHEIE_RECENT)
+        return _eroare(503, 'ocupat', 'Baza de date e ocupata, reincearca')
+    except sqlite3.Error:
+        conn.rollback()
+        logger.exception('vault: %s nu s-a putut scrie', CHEIE_RECENT)
+        return _eroare(500, 'baza', 'Baza de date nu raspunde')
+    finally:
+        conn.close()
+    return jsonify({'items': _recent_pentru_cerere(unite)})
 
 
 # --------------------------------------------------------------------------- caile fisierelor

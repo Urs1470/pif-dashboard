@@ -14,6 +14,10 @@ Unde aceeași decizie a fost scrisă de două ori (o dată în `CLAUDE.md`, o da
 din `CLAUDE.md`; un fișier de aici poate descrie o stare depășită (multe chiar o fac — vezi
 toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
+## 2026-12-07
+
+- [2026-12-07 Cititorul de vault: acasa, familie, cod, Recent](2026-12-07-vault-acasa-familie-cod-recent.md) — `GET /api/vault/home|family|code` (proiecte, familii, tabelele generate parsate o data pe HEAD, „nou in vault” din git) si `GET`/`PUT /api/vault/recent` in `app_settings` (cheia `vault_recent`, fara schema noua); dispozitivul are o singura scriere sub `/api/vault/` (`DEVICE_TOKEN_WRITE_EXCEPTIONS`); oglinda de pe server e superficiala (`--depth 1`), deci „nou in vault” da `changes_available: false` acolo.
+
 ## 2026-12-06
 
 - [2026-12-06 Take over primește și tokenul de mașină (403 `doar_ion` scos)](2026-12-06-preluare-cu-tokenul-de-masina.md) — `POST /api/asistent/calculator/preluare`, `/preluare/bilet` și `/predare` nu mai refuză tokenul de mașină (`full`) cu 403 `doar_ion`: telefonul lui Ion (Torqa) îl trimite și Take over nu pornea; decoratorul `_doar_ion` a plecat, rutele cer doar autentificare (fără ea 401), `predare` cu `gata` scrie `via: masina`; regula 2 a contractului P6 nu se mai impune pe server, la alegerea lui Ion (m_03d085); nicio unealtă a conducătorului nu cheamă rutele; întoarcerea are sens doar cu Torqa pe tokenul de dispozitiv.
