@@ -357,18 +357,32 @@ def _git(args, cwd=None, timeout=90):
 # vada in `git log` ce s-a adaugat si modificat in ultimele 30 de zile; 45 = cele 30 + o marja pentru comitul de la granita, care iese
 # fara parinte. Costul la 2026-12-07: ~2.000 de comituri in 45 de zile.
 VAULT_HISTORY_DAYS = 45
+# Dupa un esec al fetch-ului cu istoric (cod != 0, timeout de 90 s al lui `_git`, OSError) nu se mai incearca VAULT_HISTORY_RETRY_S secunde in
+# procesul asta: ruta `vault-sync` e sincrona si n-are voie sa piarda 90 s la fiecare apel cand GitHub e lent. Un succes sterge amanarea.
+VAULT_HISTORY_RETRY_S = 6 * 3600
+_istoric_amanat_pana = 0.0          # time.monotonic() pana la care se sare direct la `--depth 1`
 
 
 def _fetch_vault(branch, cwd):
     """`git fetch` al oglinzii cu istoric de VAULT_HISTORY_DAYS zile (`--shallow-since`, data calculata acum, UTC). Daca pica (un vault fara
-    comituri in fereastra: „no commits selected for shallow requests”; un git vechi fara optiune; reteaua), cade pe `--depth 1`, ca inainte,
-    ca oglinda sa ramana la zi. O oglinda cu adancimea 1 se adanceste singura la primul fetch: `--shallow-since` extinde si istoricul unui
-    depozit superficial. Intoarce (cod, stdout, stderr) al ultimei incercari, ca `_git`."""
-    de_la = (datetime.now(timezone.utc) - timedelta(days=VAULT_HISTORY_DAYS)).strftime('%Y-%m-%d')
-    rez = _git(['fetch', '--shallow-since=' + de_la, '--', 'origin', branch], cwd=cwd)
-    if rez[0] == 0:
-        return rez
-    logger.warning('vault: fetch --shallow-since=%s a esuat (%s); incerc --depth 1', de_la, (rez[2] or rez[1])[-160:])
+    comituri in fereastra: „no commits selected for shallow requests”; un git vechi fara optiune; reteaua; timeout; OSError), cade pe
+    `--depth 1`, ca inainte, ca oglinda sa ramana la zi, si amana urmatoarea incercare cu istoric cu VAULT_HISTORY_RETRY_S. O oglinda cu
+    adancimea 1 se adanceste singura la primul fetch: `--shallow-since` extinde si istoricul unui depozit superficial. Intoarce (cod, stdout,
+    stderr) al ultimei incercari, ca `_git`; incercarea de rezerva se comporta ca inainte (un timeout al ei ajunge la apelant)."""
+    global _istoric_amanat_pana
+    if time.monotonic() >= _istoric_amanat_pana:
+        de_la = (datetime.now(timezone.utc) - timedelta(days=VAULT_HISTORY_DAYS)).strftime('%Y-%m-%d')
+        try:
+            rez = _git(['fetch', '--shallow-since=' + de_la, '--', 'origin', branch], cwd=cwd)
+            motiv = None if rez[0] == 0 else (rez[2] or rez[1])[-160:]
+        except (subprocess.TimeoutExpired, OSError) as e:
+            rez, motiv = None, e.__class__.__name__
+        if motiv is None:
+            _istoric_amanat_pana = 0.0
+            return rez
+        _istoric_amanat_pana = time.monotonic() + VAULT_HISTORY_RETRY_S
+        logger.warning('vault: fetch --shallow-since=%s a esuat (%s); incerc --depth 1, istoricul se reincearca peste %d h',
+                       de_la, motiv, VAULT_HISTORY_RETRY_S // 3600)
     return _git(['fetch', '--depth', '1', '--', 'origin', branch], cwd=cwd)
 
 

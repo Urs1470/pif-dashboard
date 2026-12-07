@@ -485,6 +485,7 @@ class IstoricOglinda(CuOglinda):
 
     def setUp(self):
         super().setUp()
+        self.patch(obsidian, '_istoric_amanat_pana', 0.0)       # amanarea e a procesului: un test nu o lasa celorlalte
         self.origin = os.path.join(self.radacina, 'origin')
         os.makedirs(self.origin)
         git(self.origin, 'init', '-q', '-b', 'main')
@@ -553,6 +554,64 @@ class IstoricOglinda(CuOglinda):
         self.assertIn('--shallow-since', '\n'.join(jurnal.output))
         self.assertEqual(rc, 0, err)
         self.assertEqual(git(self.mirror, 'rev-parse', 'origin/main'), git(self.origin, 'rev-parse', 'HEAD'))
+
+    def _urmareste(self, pica_istoric):
+        """`_git` care numara chemarile; `pica_istoric(args)` -> o exceptie de ridicat la `--shallow-since`, sau None (merge pe bune)."""
+        real = obsidian._git
+        apeluri = []
+
+        def git_(args, cwd=None, timeout=90):
+            apeluri.append(list(args))
+            if any(a.startswith('--shallow-since') for a in args):
+                exc = pica_istoric(args)
+                if exc is not None:
+                    raise exc
+            return real(args, cwd=cwd, timeout=timeout)
+        self.patch(obsidian, '_git', git_)
+        return apeluri
+
+    def test_timeout_la_fetch_ul_cu_istoric_cade_pe_depth_1_si_amana_istoricul(self):
+        scrie(self.origin, 'wiki/job/demo-drive-x1/nou.md', '# Nou\nmai mult\n')
+        comite(self.origin, 'modifica', self.acum - 2 * ZI, 'wiki/job/demo-drive-x1/nou.md')
+        apeluri = self._urmareste(lambda args: subprocess.TimeoutExpired('git', 90))
+        with self.assertLogs('pif_dashboard', 'WARNING') as jurnal:
+            rc, out, err = obsidian._fetch_vault('main', self.mirror)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([a[1] for a in apeluri][1:], ['--depth'], 'a doua chemare e `--depth 1`')
+        self.assertTrue(apeluri[0][1].startswith('--shallow-since='))
+        self.assertIn('TimeoutExpired', '\n'.join(jurnal.output))
+        git(self.mirror, 'reset', '-q', '--hard', 'origin/main')
+        self.assertEqual(git(self.mirror, 'rev-parse', 'HEAD'), git(self.origin, 'rev-parse', 'HEAD'), 'oglinda ramane la zi')
+
+    def test_oserror_la_pornirea_lui_git_cade_la_fel(self):
+        apeluri = self._urmareste(lambda args: OSError('nu pornește'))
+        rc, out, err = obsidian._fetch_vault('main', self.mirror)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(len(apeluri), 2)
+
+    def test_dupa_un_esec_nu_se_mai_incearca_istoricul_pana_expira_amanarea(self):
+        ceas = [1000.0]
+        self.patch(obsidian.time, 'monotonic', lambda: ceas[0])
+        pica = [True]
+        apeluri = self._urmareste(lambda args: subprocess.TimeoutExpired('git', 90) if pica[0] else None)
+        cu_istoric = lambda: sum(1 for a in apeluri if a[1].startswith('--shallow-since'))
+        with self.assertLogs('pif_dashboard', 'WARNING'):
+            obsidian._fetch_vault('main', self.mirror)
+        self.assertEqual(cu_istoric(), 1)
+        ceas[0] += obsidian.VAULT_HISTORY_RETRY_S - 1
+        n = len(apeluri)
+        rc, _, _ = obsidian._fetch_vault('main', self.mirror)
+        self.assertEqual((rc, cu_istoric(), len(apeluri) - n), (0, 1, 1), 'in amanare: doar `--depth 1`, fara `--shallow-since`')
+        pica[0] = False
+        ceas[0] += 2                                        # amanarea a expirat
+        rc, _, err = obsidian._fetch_vault('main', self.mirror)
+        self.assertEqual((rc, cu_istoric()), (0, 2), err)
+        self.assertEqual(obsidian._istoric_amanat_pana, 0.0, 'un succes sterge amanarea')
+        ceas[0] += 1
+        obsidian._fetch_vault('main', self.mirror)
+        self.assertEqual(cu_istoric(), 3, 'dupa succes se incearca de fiecare data')
+        git(self.mirror, 'reset', '-q', '--hard', 'origin/main')
+        self.assertEqual(self.numar(), 2, 'istoricul s-a adus cand a fost incercat din nou: comitul de 40 de zile (granita) si cel de 10 zile')
 
     def test_trei_fetch_uri_si_nicio_adancime_1_in_afara_de_cadere(self):
         import inspect

@@ -121,9 +121,9 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| POST | `/api/obsidian/vault-key` | `obsidian_vault_key` | 432 |
-| POST | `/api/obsidian/vault-sync` | `obsidian_vault_sync` | 469 |
-| GET | `/api/proiecte/<project_id>/wiki` | `project_wiki_notes` | 551 |
+| POST | `/api/obsidian/vault-key` | `obsidian_vault_key` | 446 |
+| POST | `/api/obsidian/vault-sync` | `obsidian_vault_sync` | 483 |
+| GET | `/api/proiecte/<project_id>/wiki` | `project_wiki_notes` | 565 |
 
 ## blueprints/outlook.py (1 rute)
 
