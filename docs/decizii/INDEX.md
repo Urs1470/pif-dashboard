@@ -16,6 +16,7 @@ toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
 ## 2026-12-07
 
+- [2026-12-07 Chipul de vault pe mesaj, editarea unei note, regulile „Always allowed”](2026-12-07-chip-vault-editare-nota-reguli.md) — `ref.tip: vault` + `pagina` pe mesajul lui Ion (`/api/asistent` v1.20, calea validata cu functiile cititorului si cu excluderile celui care trimite, un singur 400 pentru invalid/exclus/inexistent); `PUT /api/vault/note` {path, content, base} (sesiune sau masina, NU dispozitivul: 401; doar `.md` existente din wiki/notes/inbox, fara tabele generate si note care se declara generate; fetch + reset, 409 cu continutul curent la `base` vechi, commit „PIF Dashboard” + push, o reincercare la push respins, 503 cu oglinda curata la orice eroare git, buget 20 s + 4 s) cu `rev` si `editable` pe GET; lacat de fisier comun pentru salvare, `sync_project_frontmatter` si reimprospatarea oglinzii; `reguli`, `la`, `anulare` si decizia `regula:<slug>` (`opreste`/`porneste`) in `/api/sistem` v1.4.
 - [2026-12-07 Cititorul de vault: acasa, familie, cod, Recent](2026-12-07-vault-acasa-familie-cod-recent.md) — `GET /api/vault/home|family|code` (proiecte, familii, tabelele generate parsate o data pe HEAD, „nou in vault” din git) si `GET`/`PUT /api/vault/recent` in `app_settings` (cheia `vault_recent`, fara schema noua); dispozitivul are o singura scriere sub `/api/vault/` (`DEVICE_TOKEN_WRITE_EXCEPTIONS`); oglinda de pe server e superficiala (`--depth 1`), deci „nou in vault” da `changes_available: false` acolo.
 
 ## 2026-12-06

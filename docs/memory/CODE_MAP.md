@@ -94,9 +94,9 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `31:status_proiect`, `44:dosar_de_incarcari`, `72:get_proiecte`, `122:create_proiect`, `190:get_proiect`, `218:update_proiect`, `343:delete_proiect`, `394:get_project_snapshot`, `482:_impl_row`, `502:get_implementari`, `513:create_implementare`, `544:update_implementare`, `591:delete_implementare`, `617:get_stari`, `629:create_stare`, `671:delete_stare`, `687:_eroare_continut`, `715:_continut_json`, `723:_sablon`, `731:get_sabloane`, `742:create_sablon`, `768:update_sablon`, `794:delete_sablon`
 
-## blueprints/sistem.py (931 linii)
+## blueprints/sistem.py (1012 linii)
 
-`121:EroareCorp`, `127:_obiect`, `136:_text`, `152:_stare`, `158:_lista`, `169:_generat`, `176:_optiune`, `189:_item`, `217:_intreg`, `229:_item_backlog`, `257:_backlog`, `275:valideaza_snapshot`, `330:_cale`, `334:_acum`, `338:_z`, `342:_scrie_atomic`, `370:_blocat`, `392:_citeste_snapshot`, `406:_surse`, `422:_citeste_decizii`, `448:_in_asteptare`, `453:_scrie_decizii`, `467:_citeste_amanari`, `493:_cheie_item`, `501:_vechime_ore`, `505:_masina`, `516:_masina_lipsa`, `523:_masini`, `532:_decizii_in_asteptare`, `538:_istoric`, `552:_backlog_vedere`, `571:vedere`, `613:_corp_json`, `631:put_sursa`, `661:get_sistem`, `670:_de_la`, `676:_item_backlog_decizie`, `697:post_decizie`, `755:get_decizii`, `773:post_consumat`, `811:_corp_gol`, `826:post_preluat`, `858:post_anulare`, `889:post_amanare`
+`136:EroareCorp`, `142:_obiect`, `151:_text`, `167:_stare`, `173:_lista`, `184:_generat`, `191:_optiune`, `204:_item`, `232:_intreg`, `244:_item_backlog`, `272:_backlog`, `290:_regula`, `314:valideaza_snapshot`, `379:_cale`, `383:_acum`, `387:_z`, `391:_scrie_atomic`, `419:_blocat`, `441:_citeste_snapshot`, `455:_surse`, `471:_citeste_decizii`, `497:_in_asteptare`, `502:_scrie_decizii`, `516:_citeste_amanari`, `542:_cheie_item`, `550:_vechime_ore`, `554:_masina`, `565:_masina_lipsa`, `572:_masini`, `581:_decizii_in_asteptare`, `587:_istoric`, `601:_backlog_vedere`, `620:_reguli_vedere`, `626:vedere`, `669:_corp_json`, `687:put_sursa`, `717:get_sistem`, `727:_de_la`, `733:_item_backlog_decizie`, `752:_item_regula_decizie`, `773:post_decizie`, `836:get_decizii`, `854:post_consumat`, `892:_corp_gol`, `907:post_preluat`, `939:post_anulare`, `970:post_amanare`
 
 ## blueprints/sync.py (84 linii)
 

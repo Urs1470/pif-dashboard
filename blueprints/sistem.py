@@ -24,6 +24,13 @@
 # deci optiunile sunt fixe aici, iar consumatorul de pe server ruleaza `evolve.py close`. Un item cu decizie in asteptare nu mai
 # apare in `GET /api/sistem`. Vezi docs/decizii/2026-11-22-backlog-in-system.md.
 #
+# Contractul v1.4 (2026-12-07, aditiv; decizia 2026-12-07-chip-vault-editare-nota-reguli.md): (1) sursa `server` poate avea in snapshot cheia `reguli`
+# (cel mult 20: regulile „Always allowed” ale lui Claude Code, ca Torqa sa le arate si sa le porneasca/opreasca); pe alta sursa e 400, ca la `backlog`;
+# `GET /api/sistem` o da la nivelul de sus (`reguli`, `null` cand sursa server n-o are). (2) Fiecare element din `automat[]` poate purta `la` (ISO Z, cand
+# s-a intamplat) si `anulare` (cum se desface, in cuvinte, cel mult 200 de caractere). (3) `POST /api/sistem/decizie` primeste id-ul `regula:<slug>` cu optiunile
+# fixe `opreste` si `porneste`, doar pentru un slug aflat acum in `reguli` al snapshot-ului serverului (409 altfel), ca `backlog:E-NNN`; decizia merge la sursa
+# `server`, pe acelasi drum (`/decizii`, `/preluat`, `/consumat`, `/anulare`). Snapshot-urile vechi (fara `reguli`, fara `la`) raman valide.
+#
 # Validarea e STRICTA (contractul v1): orice camp in plus sau lipsa, orice tip gresit da 400 cu
 # calea campului, iar snapshot-ul existent ramane neatins.
 #
@@ -92,7 +99,7 @@ _RE_ID_BACKLOG = re.compile(r'E-\d{1,5}')
 _RE_CONTROL = re.compile(r'[\x00-\x1f\x7f]')                  # C0 si DEL
 _RE_CONTROL_FARA_LINII = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')   # la fel, dar \t \n \r raman (textul liber din textarea)
 
-CAMPURI_SNAPSHOT = frozenset(('v', 'sursa', 'masina', 'generat', 'sanatate', 'itemi', 'urmeaza', 'automat', 'joburi', 'backlog'))
+CAMPURI_SNAPSHOT = frozenset(('v', 'sursa', 'masina', 'generat', 'sanatate', 'itemi', 'urmeaza', 'automat', 'joburi', 'backlog', 'reguli'))
 # v1.2 (2026-11-17, aditiv): joburile programate ale masinii (runner-ul de pe PC-uri, timerele de utilizator de pe
 # laptop), ca Torqa sa arate ce ruleaza unde. `ultima` si `urmatoarea` lipsesc cand nu se stiu (null nu se accepta).
 CAMPURI_JOB = frozenset(('id', 'nume', 'stare', 'ultima', 'urmatoarea', 'detaliu'))
@@ -100,7 +107,7 @@ CAMPURI_SANATATE = frozenset(('stare', 'detaliu'))
 CAMPURI_ITEM = frozenset(('id', 'grup', 'titlu', 'motiv', 'etichete', 'restant_zile', 'comanda', 'creat', 'optiuni'))
 CAMPURI_OPTIUNE = frozenset(('id', 'label', 'stil'))
 CAMPURI_URMEAZA = frozenset(('titlu', 'data'))
-CAMPURI_AUTOMAT = frozenset(('ce', 'stare', 'detaliu'))
+CAMPURI_AUTOMAT = frozenset(('ce', 'stare', 'detaliu', 'la', 'anulare'))       # `la` si `anulare`: optionale, din v1.4
 CAMPURI_DECIZIE = frozenset(('id', 'optiune', 'text'))
 CAMPURI_CONSUMAT = frozenset(('rezultat', 'stare'))
 CAMPURI_AMANARE = frozenset(('id', 'pana'))
@@ -115,6 +122,14 @@ REPO_BACKLOG = ('torqa-sp',)
 # Optiunile fixe ale unui item din backlog (id -> eticheta din istoric); verdictul il alege consumatorul din Knowledge.
 OPTIUNI_BACKLOG = {'inchide-implementat': 'Close as done', 'inchide-respins': 'Close as not needed',
                    'inchide-duplicat': 'Close as duplicate'}
+# v1.4 (2026-12-07, aditiv): regulile „Always allowed”, doar in snapshot-ul sursei `server`. Toate campurile sunt obligatorii; `de_la` si `ultima` pot fi null.
+MAX_REGULI = 20
+MAX_FOLOSITA = 10 ** 9                            # o garda de tip (de cate ori a fost folosita regula), nu o regula de produs
+PREFIX_REGULA = 'regula:'
+CAMPURI_REGULA = frozenset(('id', 'titlu', 'zona', 'activa', 'folosita', 'de_la', 'ultima'))
+_RE_SLUG_REGULA = re.compile(r'[a-z0-9][a-z0-9-]{0,39}')
+# Optiunile fixe ale unei reguli (id -> eticheta din istoric); ca la backlog, nu vin de la sursa.
+OPTIUNI_REGULA = {'opreste': 'Turn off', 'porneste': 'Turn on'}
 CAMPURI_GOL = frozenset()                         # anulare si preluat: corp gol sau {}
 
 
@@ -272,6 +287,30 @@ def _backlog(b, cale):
         raise EroareCorp('%s.asteapta_ion: cel mult total (%d)' % (cale, total))
 
 
+def _regula(r, cale, ids):
+    """O regula din `reguli` (v1.4): campurile exacte, `id` slug a-z0-9- (cel mult 40, unic), `titlu` 1-80, `zona` 1-20, `activa` bool, `folosita` intreg >= 0,
+    `de_la` AAAA-LL-ZZ sau null, `ultima` ISO UTC cu Z sau null."""
+    _obiect(r, cale, CAMPURI_REGULA)
+    id_ = _text(r, 'id', cale, 40, nevid=True)
+    if not _RE_SLUG_REGULA.fullmatch(id_):
+        raise EroareCorp('%s.id: slug din a-z 0-9 - (1-40 de caractere, fara - la inceput)' % cale)
+    if id_ in ids:
+        raise EroareCorp('%s.id: duplicat in reguli' % cale)
+    ids.add(id_)
+    _text(r, 'titlu', cale, 80, nevid=True)
+    _text(r, 'zona', cale, 20, nevid=True)
+    if not isinstance(r.get('activa'), bool):
+        raise EroareCorp('%s.activa: trebuie sa fie true sau false' % cale)
+    _intreg(r, 'folosita', cale, maxim=MAX_FOLOSITA)
+    for camp in ('de_la', 'ultima'):
+        if camp not in r:
+            raise EroareCorp('%s.%s: lipseste' % (cale, camp))
+    if r['de_la'] is not None and _data(r['de_la']) is None:
+        raise EroareCorp('%s.de_la: AAAA-LL-ZZ sau null' % cale)
+    if r['ultima'] is not None:
+        _generat(r['ultima'], '%s.ultima' % cale)
+
+
 def valideaza_snapshot(corp, sursa_din_cale):
     """Corpul JSON -> snapshot de scris (exact campurile din contract), sau EroareCorp cu calea
     campului. Nu scrie nimic."""
@@ -300,6 +339,9 @@ def valideaza_snapshot(corp, sursa_din_cale):
         _text(a, 'ce', cale, 200, nevid=True)
         _stare(a, 'stare', cale)
         _text(a, 'detaliu', cale, 200)
+        if 'la' in a:
+            _generat(a['la'], '%s.la' % cale)
+        _text(a, 'anulare', cale, 200, optional=True)
     snap = {k: corp[k] for k in ('v', 'sursa', 'masina', 'generat', 'sanatate', 'itemi', 'urmeaza', 'automat')}
     if 'joburi' in corp:
         ids = set()
@@ -322,6 +364,13 @@ def valideaza_snapshot(corp, sursa_din_cale):
             raise EroareCorp('backlog: doar in snapshot-ul sursei server')
         _backlog(corp['backlog'], 'backlog')
         snap['backlog'] = corp['backlog']
+    if 'reguli' in corp:
+        if sursa_din_cale != 'server':
+            raise EroareCorp('reguli: doar in snapshot-ul sursei server')
+        ids = set()
+        for ix, r in enumerate(_lista(corp, 'reguli', 'corpul', MAX_REGULI)):
+            _regula(r, 'reguli[%d]' % ix, ids)
+        snap['reguli'] = corp['reguli']
     return snap
 
 
@@ -568,6 +617,12 @@ def _backlog_vedere(surse, in_asteptare):
     return iesire
 
 
+def _reguli_vedere(surse):
+    """`reguli` din snapshot-ul sursei `server` (v1.4), sau None cand sursa server nu are cheia."""
+    snap = next((s for sursa, s in surse if sursa == 'server'), None)
+    return None if snap is None else snap.get('reguli')
+
+
 def vedere(acum=None):
     acum = acum or _acum()
     surse = _surse()
@@ -605,6 +660,7 @@ def vedere(acum=None):
         'automat': automat,
         'istoric': _istoric(randuri),
         'backlog': _backlog_vedere(surse, in_asteptare),
+        'reguli': _reguli_vedere(surse),
     }
 
 
@@ -663,7 +719,8 @@ def get_sistem():
     `amanat_pana` pe item si masinile asteptate care n-au raportat. Sesiune sau oricare Bearer valid
     (Torqa pe telefon foloseste tokenul de dispozitiv). Fara surse: tot 200, cu cele trei masini
     asteptate in starea `fail`. `backlog` (v1.3): blocul sursei `server` fara itemii cu decizie de
-    inchidere in asteptare, sau `null` cand serverul n-a trimis niciunul."""
+    inchidere in asteptare, sau `null` cand serverul n-a trimis niciunul. `reguli` (v1.4): lista regulilor „Always allowed” din snapshot-ul serverului, sau `null`
+    cand el n-are cheia; `automat[]` poate purta `la` si `anulare`."""
     return jsonify(vedere())
 
 
@@ -692,6 +749,25 @@ def _item_backlog_decizie(id_, optiune, text):
     return item, {o: {'label': eticheta} for o, eticheta in OPTIUNI_BACKLOG.items()}, None
 
 
+def _item_regula_decizie(id_, optiune, text):
+    """(item, optiuni, None) pentru o decizie pe `regula:<slug>` (v1.4), sau (None, None, raspuns de eroare). Optiunile sunt fixe (OPTIUNI_REGULA).
+    400: forma slug-ului, optiunea, nota peste MAX_NOTA_BACKLOG. 409: regula nu e (sau nu mai e) in `reguli` al snapshot-ului stocat al serverului.
+    `item` are `titlu` (slug-ul si titlul regulii, pentru istoric) si `sursa` ca un item din vedere."""
+    slug = id_[len(PREFIX_REGULA):]
+    if not _RE_SLUG_REGULA.fullmatch(slug):
+        return None, None, (jsonify({'error': 'corpul.id: regula:<slug> (a-z 0-9 -, cel mult 40)'}), 400)
+    if optiune not in OPTIUNI_REGULA:
+        return None, None, (jsonify({'error': 'corpul.optiune: una din %s' % '|'.join(OPTIUNI_REGULA)}), 400)
+    if len(text) > MAX_NOTA_BACKLOG:
+        return None, None, (jsonify({'error': 'corpul.text: maximum %d de caractere' % MAX_NOTA_BACKLOG}), 400)
+    snap = next((s for sursa, s in _surse() if sursa == 'server'), None)
+    regula = next((r for r in (snap or {}).get('reguli', []) if r['id'] == slug), None)
+    if regula is None:
+        return None, None, (jsonify({'error': 'regula nu mai exista'}), 409)
+    item = {'titlu': ('%s · %s' % (slug, regula['titlu']))[:200], 'sursa': 'server'}
+    return item, {o: {'label': eticheta} for o, eticheta in OPTIUNI_REGULA.items()}, None
+
+
 @sistem_bp.route('/api/sistem/decizie', methods=['POST'])
 @login_required
 def post_decizie():
@@ -703,6 +779,7 @@ def post_decizie():
     Randul nou tine `titlu` si `sursa` ale itemului din vedere.
     `backlog:E-NNN` (contractul v1.3): optiunile sunt fixe (OPTIUNI_BACKLOG), itemul trebuie sa fie in backlog-ul stocat al serverului;
     `text` (nota lui Ion) cel mult 400 de caractere si fara caractere de control; forma id-ului, optiunea sau nota gresite dau 400, itemul absent 409.
+    `regula:<slug>` (contractul v1.4): la fel, cu optiunile fixe `opreste` si `porneste` (OPTIUNI_REGULA) si regula cautata in `reguli` al snapshot-ului serverului.
     Raspuns 201: {ok, uid}."""
     corp, eroare = _corp_json(16 * 1024)
     if eroare:
@@ -716,7 +793,7 @@ def post_decizie():
         text = _text(corp, 'text', 'corpul', 500, optional=True) or ''
         # Consumatorul pune textul pe linia de comanda a unui subproces: un octet NUL il face sa pice. Nota unui item din
         # backlog e un camp pe o linie (nicio caracter de control); textul liber de la restul deciziilor poate avea \t \n \r.
-        interzise = _RE_CONTROL if id_.startswith(PREFIX_BACKLOG) else _RE_CONTROL_FARA_LINII
+        interzise = _RE_CONTROL if id_.startswith((PREFIX_BACKLOG, PREFIX_REGULA)) else _RE_CONTROL_FARA_LINII
         if interzise.search(text):
             raise EroareCorp('corpul.text: fara caractere de control')
     except EroareCorp as e:
@@ -724,6 +801,10 @@ def post_decizie():
         return jsonify({'error': str(e)}), 400
     if id_.startswith(PREFIX_BACKLOG):
         item, optiuni, eroare = _item_backlog_decizie(id_, optiune, text)
+        if eroare:
+            return eroare
+    elif id_.startswith(PREFIX_REGULA):
+        item, optiuni, eroare = _item_regula_decizie(id_, optiune, text)
         if eroare:
             return eroare
     else:
