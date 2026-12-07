@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import time
+import unicodedata
 import unittest
 from datetime import datetime, timezone
 from unittest import mock
@@ -50,6 +51,7 @@ PARAMS_X1 = '''# Parameters
 
 > **Topic:** demo-drive-x1
 > **Ediția-sursă:** DEMO X1 List Manual 01/2020, DOC-123, FW 1.0 (`abcd1234`) — numerele din coloana Pag. sunt pagini din ediția asta,
+> nu din manualul din raw/. **Tabelul nu se mai întreține** (baza e înghețată), citește manualul curent.
 
 ## Grupa A (3)
 
@@ -218,8 +220,9 @@ class Pure(Test):
     def test_tabel_cu_sectiuni_pipe_scapat_si_randuri_stricate(self):
         text = ('> **Ediția-sursă:** M 1, DOC (`h`) — explicatie\n\n| A | B | C |\n|---|---|---|\n| x1 | a \\| b | c |\n'
                 '| x2 | doar doua |\n| x3 | 1 | 2 | 3 | 4 |\n\ntext\n\n| P | Q |\n|---|---|\n| y1 | z |\n')
-        editie, randuri = vault._parseaza_tabel(text)
+        editie, randuri, inghetat = vault._parseaza_tabel(text)
         self.assertEqual(editie, 'M 1, DOC (h)')
+        self.assertFalse(inghetat)
         self.assertEqual([(r[0], r[2]) for r in randuri], [
             (5, ['x1', 'a | b', 'c']), (6, ['x2', 'doar doua', '']), (7, ['x3', '1', '2 | 3 | 4']), (13, ['y1', 'z'])])
         self.assertEqual(randuri[0][1], ('A', 'B', 'C'))
@@ -228,6 +231,16 @@ class Pure(Test):
     def test_editia_cade_pe_sursa_pentru_tabelele_din_ledger(self):
         self.assertEqual(vault._editie(FAULTS_X2.split('\n')), '3AUA0000085967 Rev Y, firmware 3.4x+')
         self.assertIsNone(vault._editie(['# fara', 'nimic']))
+
+    def test_inghetat_fraza_cu_si_fara_diacritice_majuscule_marcaj_si_rupta_pe_randuri(self):
+        for antet in ('> **Tabelul nu se mai întreține**', '> tabelul NU SE MAI INTRETINE', '> Nu se `mai` întreține.', '> nu se\n> mai întreține',
+                      '> Nu Se Mai Întreține', '> ' + unicodedata.normalize('NFD', 'nu se mai întreține')):
+            with self.subTest(antet=antet):
+                self.assertTrue(vault._inghetat(('# T\n' + antet + '\n\n| A |\n|---|\n| x |').split('\n')))
+        for antet in ('> Tabelul se intretine', '> nu se mai', '', '> **Sursa:** 3AUA Rev Y'):
+            with self.subTest(antet=antet):
+                self.assertFalse(vault._inghetat(('# T\n' + antet + '\n\n| A |\n|---|\n| x |').split('\n')))
+        self.assertFalse(vault._inghetat(['# T', '', '| A |', '|---|', '| nu se mai intretine |']), 'doar antetul conteaza, nu celulele')
 
     def test_chei_cod_intreg_si_pe_parti(self):
         self.assertEqual(vault._chei_cod('F07801'), ('f07801',))
@@ -655,8 +668,8 @@ class Familie(CuOglinda):
             {'path': 'raw/demo-drive-x1/sub/manual-b.pdf', 'name': 'manual-b.pdf', 'ext': 'pdf',
              'size': len(RAW['demo-drive-x1/sub/manual-b.pdf']), 'pages': None, 'doc': None, 'rev': None}])
         ed = 'DEMO X1 List Manual 01/2020, DOC-123, FW 1.0 (abcd1234)'
-        self.assertEqual(d['tables'], {'faults': {'path': 'wiki/job/demo-drive-x1/fault-codes.md', 'edition': ed, 'rows': 5},
-                                       'parameters': {'path': 'wiki/job/demo-drive-x1/parameters.md', 'edition': ed, 'rows': 4}})
+        self.assertEqual(d['tables'], {'faults': {'path': 'wiki/job/demo-drive-x1/fault-codes.md', 'edition': ed, 'stale': False, 'rows': 5},
+                                       'parameters': {'path': 'wiki/job/demo-drive-x1/parameters.md', 'edition': ed, 'stale': True, 'rows': 4}})
 
     def test_familie_fara_tabele_si_cu_editie_din_sursa(self):
         d = self.get('/api/vault/family', query_string={'family': 'demo-drive-y2'}).get_json()
@@ -715,7 +728,8 @@ class Cod(CuOglinda):
         self.assertEqual(d['rows'][0], {
             'table': 'faults', 'path': 'wiki/job/demo-drive-x1/fault-codes.md', 'line': linie_din(FAULTS_X1, '| F07801 |'), 'code': 'F07801',
             'columns': ['Cod', 'Nume', 'Cauză', 'Remediu', 'Pag.'],
-            'cells': ['F07801', 'Drive: Motor overcurrent', 'limita prea mica, vezi | si r0052', 'verifica p0640', '11'], 'edition': ed})
+            'cells': ['F07801', 'Drive: Motor overcurrent', 'limita prea mica, vezi | si r0052', 'verifica p0640', '11'], 'edition': ed,
+            'stale': False})
         linii = FAULTS_X1.split('\n')
         self.assertTrue(linii[d['rows'][0]['line'] - 1].startswith('| F07801 |'), 'line = linia 1-based din fisier')
 
@@ -786,6 +800,19 @@ class Cod(CuOglinda):
         p = self.cod(q='p0640').get_json()
         self.assertEqual(p['rows'][0]['columns'], ['Param', 'Descriere', 'Default', 'Min', 'Max', 'Unit', 'Pag.'], 'antetul sectiunii B')
         self.assertEqual(len(p['rows'][0]['cells']), 7)
+
+    def test_stale_pe_randuri_mosteneste_valoarea_tabelului(self):
+        self.assertFalse(self.cod().get_json()['rows'][0]['stale'], 'tabel fara fraza')
+        p = self.cod(q='p0640').get_json()['rows'][0]
+        self.assertEqual((p['table'], p['stale']), ('parameters', True), 'antetul spune „nu se mai întreține”')
+        self.assertFalse(self.cod(familie='demo-drive-x2').get_json()['rows'][0]['stale'], 'tabel compilat din ledger: fara fraza')
+        tabel = '# P\n\n> TABELUL NU SE MAI INTRETINE (fara diacritice)\n\n| Param | Descriere | Pag. |\n|---|---|---|\n| p0001 | d | 1 |\n'
+        self.comite_nou('wiki/job/demo-drive-y2/parameters.md', tabel)
+        self.assertTrue(self.cod(familie='demo-drive-y2', q='p0001').get_json()['rows'][0]['stale'])
+        f = self.get('/api/vault/family', query_string={'family': 'demo-drive-y2'}).get_json()
+        self.assertEqual((f['tables']['parameters']['stale'], f['tables']['faults']), (True, None))
+        self.comite_nou('wiki/job/demo-drive-y2/parameters.md', tabel.replace('NU SE MAI', 'SE'))
+        self.assertFalse(self.cod(familie='demo-drive-y2', q='p0001').get_json()['rows'][0]['stale'], 'fraza scoasa din antet: false')
 
     def test_parametrii_abb_se_gasesc_si_cu_zero_in_fata(self):
         tabel = ('# P\n\n| Param | Descriere | Pag. |\n|---|---|---|\n| 1.1 | Motor speed used | 1 |\n| 1.7 | Motor current | 2 |\n'

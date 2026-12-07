@@ -211,21 +211,21 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| GET | `/api/vault/search` | `vault_search` | 249 |
-| GET | `/api/vault/term` | `vault_term` | 296 |
-| GET | `/api/vault/tree` | `vault_tree` | 448 |
-| GET | `/api/vault/raw` | `vault_raw` | 601 |
-| GET | `/api/vault/note` | `vault_note` | 653 |
-| GET | `/api/vault/home` | `vault_home` | 1139 |
-| GET | `/api/vault/family` | `vault_family` | 1179 |
-| GET | `/api/vault/code` | `vault_code` | 1210 |
-| GET | `/api/vault/recent` | `vault_recent_get` | 1335 |
-| PUT | `/api/vault/recent` | `vault_recent_put` | 1347 |
-| GET | `/api/vault/link` | `vault_link` | 1863 |
-| GET | `/vault-file/<path:rel>` | `vault_file` | 1917 |
-| GET | `/pdfjs/<path:rel>` | `pdfjs` | 2009 |
-| GET | `/katex/<path:rel>` | `katex` | 2028 |
-| GET | `/mermaid/<path:rel>` | `mermaid` | 2035 |
+| GET | `/api/vault/search` | `vault_search` | 250 |
+| GET | `/api/vault/term` | `vault_term` | 297 |
+| GET | `/api/vault/tree` | `vault_tree` | 449 |
+| GET | `/api/vault/raw` | `vault_raw` | 602 |
+| GET | `/api/vault/note` | `vault_note` | 654 |
+| GET | `/api/vault/home` | `vault_home` | 1156 |
+| GET | `/api/vault/family` | `vault_family` | 1196 |
+| GET | `/api/vault/code` | `vault_code` | 1227 |
+| GET | `/api/vault/recent` | `vault_recent_get` | 1352 |
+| PUT | `/api/vault/recent` | `vault_recent_put` | 1364 |
+| GET | `/api/vault/link` | `vault_link` | 1880 |
+| GET | `/vault-file/<path:rel>` | `vault_file` | 1934 |
+| GET | `/pdfjs/<path:rel>` | `pdfjs` | 2026 |
+| GET | `/katex/<path:rel>` | `katex` | 2045 |
+| GET | `/mermaid/<path:rel>` | `mermaid` | 2052 |
 
 ## app.py (7 rute)
 

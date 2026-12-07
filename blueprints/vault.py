@@ -55,6 +55,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -922,6 +923,22 @@ def _editie(linii):
     return text.strip(' .,;') or None
 
 
+FRAZA_INGHETAT = 'nu se mai intretine'        # in antetul unui tabel inghetat: „Tabelul nu se mai intretine” (baza e inghetata din mai 2026)
+
+
+def _inghetat(linii):
+    """True daca antetul tabelului (liniile de dinaintea primului rand `|`, cel mult 60) spune ca tabelul nu se mai intretine. Fara diacritice,
+    fara majuscule, fara marcaj markdown (`**`, `` ` ``, `> ` la inceput de rand); fraza poate fi rupta pe doua randuri."""
+    antet = []
+    for linie in linii[:60]:
+        if linie.startswith('|'):
+            break
+        antet.append(re.sub(r'^\s*>\s?', '', linie.rstrip('\r')))
+    text = unicodedata.normalize('NFKD', ' '.join(antet)).casefold()
+    text = ''.join(c for c in text if not unicodedata.combining(c)).replace('*', '').replace('`', '')
+    return FRAZA_INGHETAT in ' '.join(text.split())
+
+
 def _celule(linie):
     """Celulele unui rand de tabel markdown; `\\|` ramane `|` in interiorul celulei."""
     s = linie.strip()
@@ -955,11 +972,11 @@ def _chei_cod(celula):
 
 
 def _parseaza_tabel(text):
-    """(editie, randuri): randuri = [(linie 1-based din fisier, antet, celule, chei)] pentru fiecare rand de date al fiecarui tabel din
+    """(editie, randuri, inghetat): `inghetat` = `_inghetat` pe antet; randuri = [(linie 1-based din fisier, antet, celule, chei)] pentru fiecare rand de date al fiecarui tabel din
     fisier; fiecare sectiune are antetul ei (`| Cod | Nume | ... |` urmat de `|---|`), iar randul primeste antetul ultimei sectiuni. Un rand
     cu alt numar de celule decat antetul se aduce la acelasi numar (surplusul se uneste in ultima celula, lipsa se completeaza cu '')."""
     linii = text.split('\n')
-    editie = _editie(linii)
+    editie, inghetat = _editie(linii), _inghetat(linii)
     randuri, antet = [], None
     i = 0
     while i < len(linii):
@@ -976,11 +993,11 @@ def _parseaza_tabel(text):
                 celule += [''] * (len(antet) - len(celule))
                 randuri.append((i + 1, antet, celule, _chei_cod(celule[0])))
         i += 1
-    return editie, randuri
+    return editie, randuri, inghetat
 
 
 def _tabele_familie(vault, commit, note, familie):
-    """{'faults': tabel | None, 'parameters': tabel | None} pentru o familie, parsate o data pe HEAD. tabel = {path, edition, rows, randuri}."""
+    """{'faults': tabel | None, 'parameters': tabel | None} pentru o familie, parsate o data pe HEAD. tabel = {path, edition, stale, rows, randuri}."""
     with _deriv_lock:
         c = _cache_deriv(vault, commit)
         if familie in c['tabele']:
@@ -998,8 +1015,8 @@ def _tabele_familie(vault, commit, note, familie):
             except OSError:
                 rez[cheie] = None
                 continue
-            editie, randuri = _parseaza_tabel(text)
-            rez[cheie] = {'path': cale, 'edition': editie, 'rows': len(randuri), 'randuri': randuri}
+            editie, randuri, inghetat = _parseaza_tabel(text)
+            rez[cheie] = {'path': cale, 'edition': editie, 'stale': inghetat, 'rows': len(randuri), 'randuri': randuri}
         c['tabele'][familie] = rez
         return rez
 
@@ -1020,7 +1037,7 @@ def _randuri_cod(tabele, qn, exclus):
             else:
                 continue
             lista.append({'table': cheie, 'path': t['path'], 'line': linie, 'code': celule[0], 'columns': list(antet),
-                          'cells': list(celule), 'edition': t['edition']})
+                          'cells': list(celule), 'edition': t['edition'], 'stale': t['stale']})
     return (exacte + prefix)[:MAX_REZ_COD]
 
 
@@ -1203,7 +1220,7 @@ def vault_family():
         'family': familie, 'title': nume.get(familie), 'notes': notele,
         'projects': [p for p in proiecte if familie in p['families']],
         'manuals': [{k: e[k] for k in ('path', 'name', 'ext', 'size', 'pages', 'doc', 'rev')} for e in manuale],
-        'tables': {cheie: ({'path': t['path'], 'edition': t['edition'], 'rows': t['rows']}
+        'tables': {cheie: ({'path': t['path'], 'edition': t['edition'], 'stale': t['stale'], 'rows': t['rows']}
                            if t and not (exclus and exclus(t['path'])) else None) for cheie, t in tabele.items()}})
 
 

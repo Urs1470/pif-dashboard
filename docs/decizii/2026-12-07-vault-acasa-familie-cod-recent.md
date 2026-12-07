@@ -25,3 +25,7 @@ e aceeasi pe telefon si pe desktop. APK-ul instalat nu se schimba: rutele sunt n
 6. **Numele familiei** vine din `references/data/familii.json` din oglinda (`{"<slug>": "<nume>"}`), citit o data pe HEAD; lipsa, JSON stricat sau
    valoare nevalida (nu text, gol, peste 80 de caractere) = `null`. Fisierul e in minimul de excluderi (`obsidian.FAMILII_FILE`): serverul il citeste,
    dispozitivul nu.
+7. **`stale` pe tabelele generate.** `edition` taie explicatia de dupa ` — `, iar in ea sta „Tabelul nu se mai intretine” (baza e inghetata din mai 2026).
+   Ca Torqa sa poata avertiza, `tables.<tabel>.stale` (`/api/vault/family`) si `rows[].stale` (`/api/vault/code`, mostenit de la tabelul randului) sunt
+   true cand antetul (liniile dinaintea primului rand `|`) contine fraza, fara sa conteze diacriticele, majusculele, marcajul markdown sau ruperea pe doua
+   randuri; parsat o data pe HEAD, odata cu `edition`. La 2026-12-07 pe vault-ul real: 14 tabele `true`, 2 `false` (ACS880, compilate din ledger).
