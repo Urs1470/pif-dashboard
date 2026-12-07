@@ -17,6 +17,7 @@ import subprocess
 import threading
 import time
 import unicodedata
+from datetime import datetime, timedelta, timezone
 
 from flask import Blueprint, g, jsonify, request
 
@@ -159,7 +160,8 @@ def _obsidian_config_dict():
 # La un `git reset --hard` fisierul lipseste o clipa: cat timp l-am citit in ultimele 60 s, se tine lista veche.
 
 EXCLUDE_FILE = 'references/vault-exclude.txt'
-_EXCLUDE_MINIM = ('tools', '.claude', '.git', EXCLUDE_FILE)      # lista isi numeste caile sensibile: nici ea nu se citeste de pe telefon
+FAMILII_FILE = 'references/data/familii.json'                    # numele afisate ale familiilor; il citeste serverul (blueprints/vault.py), nu telefonul
+_EXCLUDE_MINIM = ('tools', '.claude', '.git', EXCLUDE_FILE, FAMILII_FILE)      # lista isi numeste caile sensibile: nici ea nu se citeste de pe telefon
 _EXCLUDE_MAX_BYTES = 256 * 1024
 _EXCLUDE_GRATIE_S = 60
 _exclude_cache = {'vault': None, 'sig': None, 'reguli': (), 'vazut': 0.0}
@@ -351,6 +353,25 @@ def _git(args, cwd=None, timeout=90):
     return r.returncode, _scrub_secrets(r.stdout.strip()), _scrub_secrets(r.stderr.strip())
 
 
+# Oglinda se aduce cu istoric de VAULT_HISTORY_DAYS zile (nu `--depth 1`): „nou in vault” (`blueprints/vault.py`, `_schimbari`) cere sa
+# vada in `git log` ce s-a adaugat si modificat in ultimele 30 de zile; 45 = cele 30 + o marja pentru comitul de la granita, care iese
+# fara parinte. Costul la 2026-12-07: ~2.000 de comituri in 45 de zile.
+VAULT_HISTORY_DAYS = 45
+
+
+def _fetch_vault(branch, cwd):
+    """`git fetch` al oglinzii cu istoric de VAULT_HISTORY_DAYS zile (`--shallow-since`, data calculata acum, UTC). Daca pica (un vault fara
+    comituri in fereastra: „no commits selected for shallow requests”; un git vechi fara optiune; reteaua), cade pe `--depth 1`, ca inainte,
+    ca oglinda sa ramana la zi. O oglinda cu adancimea 1 se adanceste singura la primul fetch: `--shallow-since` extinde si istoricul unui
+    depozit superficial. Intoarce (cod, stdout, stderr) al ultimei incercari, ca `_git`."""
+    de_la = (datetime.now(timezone.utc) - timedelta(days=VAULT_HISTORY_DAYS)).strftime('%Y-%m-%d')
+    rez = _git(['fetch', '--shallow-since=' + de_la, '--', 'origin', branch], cwd=cwd)
+    if rez[0] == 0:
+        return rez
+    logger.warning('vault: fetch --shallow-since=%s a esuat (%s); incerc --depth 1', de_la, (rez[2] or rez[1])[-160:])
+    return _git(['fetch', '--depth', '1', '--', 'origin', branch], cwd=cwd)
+
+
 def _default_vault_repo():
     """SSH cu deploy key dacă există, altfel https (merge doar pe repo public)."""
     return DEFAULT_VAULT_REPO_SSH if os.path.isfile(VAULT_DEPLOY_KEY) else DEFAULT_VAULT_REPO_HTTPS
@@ -382,7 +403,7 @@ def _maybe_refresh_vault(vault):
     def _refresh():
         global _vault_refreshing
         try:
-            rc, _o, _e = _git(['fetch', '--depth', '1', 'origin', DEFAULT_VAULT_BRANCH], cwd=vault)
+            rc, _o, _e = _fetch_vault(DEFAULT_VAULT_BRANCH, vault)
             if rc == 0:
                 _git(['reset', '--hard', f'origin/{DEFAULT_VAULT_BRANCH}'], cwd=vault)
                 _obsidian_cache.update({'path': None, 'sig': None, 'notes': None})
@@ -478,13 +499,13 @@ def obsidian_vault_sync():
             if rc0 == 0 and cur != repo:
                 _git(['remote', 'set-url', 'origin', repo], cwd=dest)
                 steps.append(f'remote set-url: {cur} -> {repo}')
-            rc, out, err = _git(['fetch', '--depth', '1', '--', 'origin', branch], cwd=dest)
+            rc, out, err = _fetch_vault(branch, dest)
             steps.append(f'fetch: rc={rc} {err or out}')
             if rc == 0:
                 rc, out, err = _git(['reset', '--hard', f'origin/{branch}'], cwd=dest)
                 steps.append(f'reset: rc={rc} {err or out}')
         else:
-            action = 'clone'
+            action = 'clone'        # clone-ul ramane `--depth 1`: nu exista FETCH_HEAD, deci primul acces la vault face fetch-ul care il adanceste
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             rc, out, err = _git(['clone', '--depth', '1', '--branch', branch, '--', repo, dest])
             steps.append(f'clone: rc={rc} {err or out}')
@@ -612,7 +633,7 @@ def sync_project_frontmatter(vault_folder, fields):
                 return
             is_git = os.path.isdir(os.path.join(vault, '.git'))
             if is_git:
-                rc, _o, _e = _git(['fetch', '--depth', '1', 'origin', DEFAULT_VAULT_BRANCH], cwd=vault)
+                rc, _o, _e = _fetch_vault(DEFAULT_VAULT_BRANCH, vault)
                 if rc == 0:
                     _git(['reset', '--hard', f'origin/{DEFAULT_VAULT_BRANCH}'], cwd=vault)
             absdir = _obsidian_safe_dir(vault, folder)

@@ -121,9 +121,9 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| POST | `/api/obsidian/vault-key` | `obsidian_vault_key` | 411 |
-| POST | `/api/obsidian/vault-sync` | `obsidian_vault_sync` | 448 |
-| GET | `/api/proiecte/<project_id>/wiki` | `project_wiki_notes` | 530 |
+| POST | `/api/obsidian/vault-key` | `obsidian_vault_key` | 432 |
+| POST | `/api/obsidian/vault-sync` | `obsidian_vault_sync` | 469 |
+| GET | `/api/proiecte/<project_id>/wiki` | `project_wiki_notes` | 551 |
 
 ## blueprints/outlook.py (1 rute)
 
@@ -216,16 +216,16 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 | GET | `/api/vault/tree` | `vault_tree` | 448 |
 | GET | `/api/vault/raw` | `vault_raw` | 601 |
 | GET | `/api/vault/note` | `vault_note` | 653 |
-| GET | `/api/vault/home` | `vault_home` | 1108 |
-| GET | `/api/vault/family` | `vault_family` | 1147 |
-| GET | `/api/vault/code` | `vault_code` | 1177 |
-| GET | `/api/vault/recent` | `vault_recent_get` | 1302 |
-| PUT | `/api/vault/recent` | `vault_recent_put` | 1314 |
-| GET | `/api/vault/link` | `vault_link` | 1830 |
-| GET | `/vault-file/<path:rel>` | `vault_file` | 1884 |
-| GET | `/pdfjs/<path:rel>` | `pdfjs` | 1976 |
-| GET | `/katex/<path:rel>` | `katex` | 1995 |
-| GET | `/mermaid/<path:rel>` | `mermaid` | 2002 |
+| GET | `/api/vault/home` | `vault_home` | 1139 |
+| GET | `/api/vault/family` | `vault_family` | 1179 |
+| GET | `/api/vault/code` | `vault_code` | 1210 |
+| GET | `/api/vault/recent` | `vault_recent_get` | 1335 |
+| PUT | `/api/vault/recent` | `vault_recent_put` | 1347 |
+| GET | `/api/vault/link` | `vault_link` | 1863 |
+| GET | `/vault-file/<path:rel>` | `vault_file` | 1917 |
+| GET | `/pdfjs/<path:rel>` | `pdfjs` | 2009 |
+| GET | `/katex/<path:rel>` | `katex` | 2028 |
+| GET | `/mermaid/<path:rel>` | `mermaid` | 2035 |
 
 ## app.py (7 rute)
 

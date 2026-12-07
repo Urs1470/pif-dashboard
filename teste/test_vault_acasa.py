@@ -105,6 +105,8 @@ NOTE = {
         "---\nfamilii: ['demo-drive-x1']\nstatus: \"pregatire\"\ndashboard_id: 'id-vechi_01'\n---\nfara heading aici\n"),
     'wiki/job/projects/zeta-secret/2026-privat/README.md': (
         '---\nfamilii: [demo-drive-x1]\nstatus: pregatire\ndashboard_id: zzz\n---\n# Privat\nF07801 aici.\n'),
+    'references/data/familii.json': json.dumps({'demo-drive-x1': '  Demo Drive X1 ', 'demo-drive-x2': 'x' * 81, 'demo-secret': 'Secret',
+                                                'demo-drive-y2': '   ', 'meta': 5, 'alta': None}),
     'wiki/personal/x.md': '# Personal\n',
     'references/privat.md': '# Privat\n',
     'references/vault-exclude.txt': LISTA,
@@ -185,7 +187,7 @@ def iso(epoch):
 def reseteaza_cache():
     obsidian._exclude_cache.update(vault=None, sig=None, reguli=(), vazut=0.0)
     vault._tree_cache.update(vault=None, commit=None, notes=None, files=None)
-    vault._deriv.update(vault=None, commit=None, proiecte=None, familii=None, tabele={}, schimbari=None)
+    vault._deriv.update(vault=None, commit=None, proiecte=None, familii=None, tabele={}, schimbari=None, nume=None, nume_sig=None)
     vault._corp_cache.update(vault=None, commit=None, fisiere={})
     vault._manifest_cache.update(vault=None, sig=None, meta=None, disc=None, existente=None, verificat=0.0)
     vault._filtrat_cache.update(cheie=None, lista=None)
@@ -431,6 +433,146 @@ class Acasa(CuOglinda):
         self.comite_nou('notes/atomic/n3.md', '# Atomic 3\n')
         ch = self.get('/api/vault/home', token=FULL).get_json()['changes']
         self.assertEqual(ch[0]['path'], 'notes/atomic/n3.md')
+
+
+class NumeFamilii(CuOglinda):
+
+    def titluri(self, token=DEVICE):
+        return {f['family']: f['title'] for f in self.get('/api/vault/home', token=token).get_json()['families']}
+
+    def test_numele_din_fisier_taiat_si_cu_null_unde_nu_e_valid(self):
+        t = self.titluri(token=FULL)
+        self.assertEqual(t, {'demo-drive-x1': 'Demo Drive X1', 'demo-drive-x2': None, 'demo-drive-y2': None, 'demo-secret': 'Secret'})
+        self.assertEqual(self.get('/api/vault/family', query_string={'family': 'demo-drive-x1'}).get_json()['title'], 'Demo Drive X1')
+        self.assertIsNone(self.get('/api/vault/family', query_string={'family': 'demo-drive-x2'}).get_json()['title'], '81 de caractere: null')
+        self.assertIsNone(self.get('/api/vault/family', query_string={'family': 'demo-drive-y2'}).get_json()['title'], 'doar spatii: null')
+
+    def test_slug_absent_din_fisier(self):
+        self.comite_nou('references/data/familii.json', json.dumps({'altceva': 'X'}))
+        self.assertEqual(set(self.titluri().values()), {None})
+
+    def test_fisier_lipsa(self):
+        git(self.vault, 'rm', '-q', '--', 'references/data/familii.json')
+        git(self.vault, 'commit', '-q', '-m', 'scoate', la=self.acum)
+        self.assertEqual(set(self.titluri().values()), {None})
+        r = self.get('/api/vault/family', query_string={'family': 'demo-drive-x1'})
+        self.assertEqual((r.status_code, r.get_json()['title']), (200, None))
+
+    def test_json_stricat_sau_nu_e_obiect(self):
+        for continut in ('{nu e json', '["demo-drive-x1"]', '"text"', ''):
+            with self.subTest(continut=continut):
+                self.comite_nou('references/data/familii.json', continut)
+                with self.assertLogs('pif_dashboard', 'WARNING') if continut in ('{nu e json', '') else self.subTest('fara log'):
+                    t = self.titluri()
+                self.assertEqual(set(t.values()), {None})
+                self.assertEqual(self.get('/api/vault/family', query_string={'family': 'demo-drive-x1'}).status_code, 200)
+
+    def test_fisierul_recitit_cand_se_schimba_HEAD(self):
+        self.titluri()
+        self.comite_nou('references/data/familii.json', json.dumps({'demo-drive-x1': 'Alt nume'}))
+        self.assertEqual(self.titluri()['demo-drive-x1'], 'Alt nume')
+
+    def test_dispozitivul_nu_citeste_fisierul_dar_sesiunea_si_masina_da(self):
+        cale = '/vault-file/references/data/familii.json'
+        self.assertEqual(self.get(cale).status_code, 403)
+        self.assertEqual(self.get(cale, token=FULL).status_code, 200)
+        self.assertNotIn('references/data/familii.json', [f['path'] for f in self.get('/api/vault/tree').get_json()['files']])
+        self.assertIn('references/data/familii.json', [f['path'] for f in self.get('/api/vault/tree', token=FULL).get_json()['files']])
+
+
+class IstoricOglinda(CuOglinda):
+    """`obsidian._fetch_vault`: oglinda adusa cu istoric de 45 de zile, ca „nou in vault” sa mearga si pe server (unde era `--depth 1`)."""
+
+    def setUp(self):
+        super().setUp()
+        self.origin = os.path.join(self.radacina, 'origin')
+        os.makedirs(self.origin)
+        git(self.origin, 'init', '-q', '-b', 'main')
+        self.cm = {}
+        for nume, zile, rel, text in (('baza', 60, 'wiki/job/demo-drive-x1/commissioning.md', '# C\n'),
+                                      ('vechi', 40, 'wiki/job/demo-drive-x1/vechi.md', '# Vechi\n'),
+                                      ('nou', 10, 'wiki/job/demo-drive-x1/nou.md', '# Nou\n')):
+            scrie(self.origin, rel, text)
+            comite(self.origin, nume, self.acum - zile * ZI, rel)
+        self.mirror = os.path.join(self.radacina, 'mirror')
+        subprocess.run(['git', 'clone', '-q', '--depth', '1', 'file://' + self.origin, self.mirror], check=True, capture_output=True)
+
+    def numar(self):
+        return int(git(self.mirror, 'rev-list', '--count', 'origin/main'))
+
+    def sincronizeaza(self):
+        rc, out, err = obsidian._fetch_vault('main', self.mirror)
+        self.assertEqual(rc, 0, err)
+        git(self.mirror, 'reset', '-q', '--hard', 'origin/main')
+
+    def test_git_are_optiunea(self):
+        r = subprocess.run(['git', 'fetch', '-h'], capture_output=True, text=True)
+        self.assertIn('shallow-since', r.stdout + r.stderr)   # `git fetch -h` o scrie `--[no-]shallow-since`
+
+    def test_oglinda_adancimii_1_se_adanceste_singura_si_home_are_schimbari(self):
+        self.assertEqual(self.numar(), 1, 'clone --depth 1: un singur comit')
+        scrie(self.origin, 'wiki/job/demo-drive-x1/nou.md', '# Nou\nmai mult\n')
+        comite(self.origin, 'modifica', self.acum - 2 * ZI, 'wiki/job/demo-drive-x1/nou.md')
+        self.sincronizeaza()
+        self.assertEqual(self.numar(), 3, 'comitul de acum 40 de zile (granita) + 10 zile + 2 zile; cel de 60 de zile nu')
+        self.seteaza_oglinda(self.mirror)
+        d = self.get('/api/vault/home', token=FULL).get_json()
+        self.assertTrue(d['changes_available'])
+        self.assertEqual([(c['path'], c['kind'], c['at']) for c in d['changes']],
+                         [('wiki/job/demo-drive-x1/nou.md', 'added', iso(self.acum - 2 * ZI))])
+
+    def test_cade_pe_depth_1_cand_shallow_since_pica_simulat(self):
+        scrie(self.origin, 'wiki/job/demo-drive-x1/nou.md', '# Nou\nmai mult\n')
+        comite(self.origin, 'modifica', self.acum - 2 * ZI, 'wiki/job/demo-drive-x1/nou.md')
+        real = obsidian._git
+        apeluri = []
+
+        def pica(args, cwd=None, timeout=90):
+            apeluri.append(list(args))
+            if any(a.startswith('--shallow-since') for a in args):
+                return 128, '', 'fatal: no commits selected for shallow requests'
+            return real(args, cwd=cwd, timeout=timeout)
+        with mock.patch.object(obsidian, '_git', pica), self.assertLogs('pif_dashboard', 'WARNING') as jurnal:
+            self.sincronizeaza()
+        self.assertTrue(apeluri[0][1].startswith('--shallow-since='), 'intai istoricul')
+        self.assertEqual(apeluri[1][:3], ['fetch', '--depth', '1'], 'apoi ca inainte')
+        self.assertIn('no commits selected', '\n'.join(jurnal.output))
+        self.assertEqual(git(self.mirror, 'rev-parse', 'origin/main'), git(self.origin, 'rev-parse', 'HEAD'), 'oglinda ramane la zi')
+        self.assertEqual(self.numar(), 1)
+        with open(os.path.join(self.mirror, 'wiki/job/demo-drive-x1/nou.md'), encoding='utf-8') as fh:
+            self.assertEqual(fh.read(), '# Nou\nmai mult\n')
+
+    def test_cade_pe_depth_1_si_cand_git_refuza_pe_bune_vault_fara_comituri_in_fereastra(self):
+        scrie(self.origin, 'wiki/job/demo-drive-x1/vechi.md', '# Vechi 2\n')
+        # un origin in care nu mai e niciun comit in ultimele 45 de zile: sterg ce era recent si pun un comit vechi
+        git(self.origin, 'reset', '-q', '--hard', 'HEAD~1')
+        scrie(self.origin, 'wiki/job/demo-drive-x1/vechi.md', '# Vechi 2\n')
+        comite(self.origin, 'altul vechi', self.acum - 50 * ZI, 'wiki/job/demo-drive-x1/vechi.md')
+        with self.assertLogs('pif_dashboard', 'WARNING') as jurnal:
+            rc, out, err = obsidian._fetch_vault('main', self.mirror)
+        self.assertIn('--shallow-since', '\n'.join(jurnal.output))
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(git(self.mirror, 'rev-parse', 'origin/main'), git(self.origin, 'rev-parse', 'HEAD'))
+
+    def test_trei_fetch_uri_si_nicio_adancime_1_in_afara_de_cadere(self):
+        import inspect
+        sursa = inspect.getsource(obsidian)
+        self.assertEqual(sursa.count("_fetch_vault("), 4, 'definitia si cele trei locuri de fetch')
+        self.assertEqual(sursa.count("['fetch'"), 2, 'doar in `_fetch_vault`: istoricul si caderea pe --depth 1')
+
+    def test_actualizarea_la_acces_foloseste_istoricul_si_apoi_reset(self):
+        apeluri = []
+        self.patch(obsidian, '_git', lambda args, cwd=None, timeout=90: (apeluri.append(list(args)) or (0, '', '')))
+        fh = os.path.join(self.mirror, '.git', 'FETCH_HEAD')
+        if os.path.exists(fh):
+            os.remove(fh)                                  # clone-ul nu are FETCH_HEAD: primul acces face fetch-ul
+        obsidian._maybe_refresh_vault(self.mirror)
+        for _ in range(100):
+            if not obsidian._vault_refreshing:
+                break
+            time.sleep(0.05)
+        self.assertTrue(apeluri[0][1].startswith('--shallow-since='), apeluri)
+        self.assertEqual(apeluri[1][:2], ['reset', '--hard'])
 
 
 class Familie(CuOglinda):

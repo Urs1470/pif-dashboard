@@ -66,7 +66,7 @@ from blueprints.asistent import (
     EXTENSII_ATASAMENT, _RE_ATASAMENT, _gaseste_atasament, _info_dupa_cale,
 )
 from blueprints.obsidian import (
-    _filtru_exclus, _git_env, _maybe_refresh_vault, _nota_raspuns, _obsidian_vault, _este_dispozitiv,
+    FAMILII_FILE, _filtru_exclus, _git_env, _maybe_refresh_vault, _nota_raspuns, _obsidian_vault, _este_dispozitiv,
     _rel_oglinda,
 )
 from blueprints.torqa_web import TIPURI, TIP_IMPLICIT
@@ -672,7 +672,8 @@ TEME_JOB = frozenset(('contacte', 'meta', 'motoare', 'ofertare-support', 'projec
                       'team', 'theory'))
 DIR_JOB = 'wiki/job/'
 RE_PROIECT = re.compile(r'^wiki/job/projects/([^/]+)/([^/]+)/README\.md$')       # dosarul unui proiect: <client>/<slug>/README.md
-NOTE_INDEX = ('index.md', '_index.md', 'README.md')       # nota-index a unei familii (ii da titlul); la 2026-12-07 nicio familie n-are una
+MAX_NUME_FAMILIE = 80                                      # cat poate avea numele afisat al unei familii (`references/data/familii.json`)
+MAX_FAMILII_JSON = 256 * 1024
 TABELE = (('faults', 'fault-codes.md'), ('parameters', 'parameters.md'))        # tabelele generate ale unei familii
 ZILE_NOU, MAX_NOU, MAX_NOU_TINUT = 30, 20, 300             # „nou in vault”: fereastra, cat se intoarce, cat se tine in cache (dupa filtrul dispozitivului)
 REINNOIRE_NOU_S = 3600                                     # fereastra de 30 de zile aluneca: lista se reface cel mult odata pe ora si la fiecare HEAD nou
@@ -684,7 +685,7 @@ CAI_TABELE = frozenset(nume for _, nume in TABELE)
 
 _deriv_lock = threading.RLock()
 # Ce se deriva din oglinda, cheiat pe commit-ul HEAD (ca `_tree_cache`): proiectele, familiile, tabelele parsate pe familie, „nou in vault”.
-_deriv = {'vault': None, 'commit': None, 'proiecte': None, 'familii': None, 'tabele': {}, 'schimbari': None}
+_deriv = {'vault': None, 'commit': None, 'proiecte': None, 'familii': None, 'tabele': {}, 'schimbari': None, 'nume': None, 'nume_sig': None}
 _corp_lock = threading.Lock()
 # Notele din wiki/job/ (bytes), pentru mentiuni; pastrate peste commit-uri cat fisierul are aceeasi data si marime.
 _corp_cache = {'vault': None, 'commit': None, 'fisiere': {}}
@@ -693,7 +694,7 @@ _corp_cache = {'vault': None, 'commit': None, 'fisiere': {}}
 def _cache_deriv(vault, commit):
     """Cache-ul derivat, golit cand se schimba oglinda sau HEAD. Apelantul tine `_deriv_lock`."""
     if _deriv['vault'] != vault or _deriv['commit'] != commit:
-        _deriv.update(vault=vault, commit=commit, proiecte=None, familii=None, tabele={}, schimbari=None)
+        _deriv.update(vault=vault, commit=commit, proiecte=None, familii=None, tabele={}, schimbari=None, nume=None, nume_sig=None)
     return _deriv
 
 
@@ -769,8 +770,9 @@ def _lista_familii(valoare):
 def _proiecte_si_familii(vault, commit, note):
     """(proiecte, familii) pentru HEAD, FARA filtrul dispozitivului (il aplica ruta).
     proiecte: [{path, title, client, slug, status, families, dashboard_id}], dupa cale; client si slug sunt din cale, restul din
-    frontmatter-ul README-ului (primul heading da titlul). familii: {slug: {'notes': [{path,title,role,mtime}], 'title'}}; o nota e orice
-    `.md` urmarit de git sub `wiki/job/<familie>/`, `role` = calea fata de dosarul familiei fara `.md` (`commissioning`, `cases/<nume>`)."""
+    frontmatter-ul README-ului (primul heading da titlul). familii: {slug: {'notes': [{path,title,role,mtime}]}}; o nota e orice
+    `.md` urmarit de git sub `wiki/job/<familie>/`, `role` = calea fata de dosarul familiei fara `.md` (`commissioning`, `cases/<nume>`).
+    Numele afisat al familiei nu e aici: il da `_nume_familii`."""
     with _deriv_lock:
         c = _cache_deriv(vault, commit)
         if c['proiecte'] is not None:
@@ -790,16 +792,45 @@ def _proiecte_si_familii(vault, commit, note):
             if len(parti) < 4 or parti[2] in TEME_JOB or not RE_FAMILIE.match(parti[2]):
                 continue
             rest = '/'.join(parti[3:])
-            f = familii.setdefault(parti[2], {'notes': [], 'title': None})
+            f = familii.setdefault(parti[2], {'notes': []})
             f['notes'].append({'path': cale, 'title': n['title'], 'role': rest[:-3], 'mtime': n['mtime']})
-            if rest in NOTE_INDEX and n['title'] != rest[:-3] and (f['title'] is None or NOTE_INDEX.index(rest) < f['_idx']):
-                f['title'], f['_idx'] = n['title'], NOTE_INDEX.index(rest)       # titlul = primul heading; fara heading, titlul e numele fisierului: nu conteaza
         proiecte.sort(key=lambda p: p['path'].lower())
         for f in familii.values():
             f['notes'].sort(key=lambda x: x['path'].lower())
-            f.pop('_idx', None)
         c['proiecte'], c['familii'] = proiecte, familii
         return proiecte, familii
+
+
+def _nume_familii(vault, commit):
+    """{slug: nume afisat} din `references/data/familii.json` (un obiect `{"<slug>": "<nume>"}`), citit o data pe HEAD (si recitit daca
+    fisierul isi schimba data sau marimea). Doar valorile care sunt text nevid de cel mult MAX_NUME_FAMILIE caractere; fisier lipsa, ilizibil,
+    care iese din oglinda sau JSON stricat = {} (titlurile ies null), fara eroare. Fisierul e doar al serverului: `FAMILII_FILE` e in minimul
+    de excluderi, deci dispozitivul nu-l citeste ca fisier."""
+    cale = os.path.join(vault, *FAMILII_FILE.split('/'))
+    try:
+        st = os.stat(cale)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        sig = None
+    with _deriv_lock:
+        c = _cache_deriv(vault, commit)
+        if c['nume'] is not None and c['nume_sig'] == sig:
+            return c['nume']
+        nume = {}
+        if sig is not None and st.st_size <= MAX_FAMILII_JSON:
+            try:
+                real = os.path.realpath(cale)
+                if not real.startswith(os.path.realpath(vault) + os.sep):
+                    raise OSError('in afara oglinzii')
+                with open(real, 'r', encoding='utf-8-sig') as fh:
+                    brut = json.load(fh)
+                if isinstance(brut, dict):
+                    nume = {k: v.strip() for k, v in brut.items()
+                            if isinstance(k, str) and isinstance(v, str) and v.strip() and len(v) <= MAX_NUME_FAMILIE}
+            except (OSError, ValueError):
+                logger.warning('vault: %s nu se poate citi; numele familiilor raman null', FAMILII_FILE)
+        c['nume'], c['nume_sig'] = nume, sig
+        return nume
 
 
 def _manuale_pe_familie(existente):
@@ -819,8 +850,8 @@ def _schimbari(vault, commit, note):
     cele mai noi intai, o cale o data: [{path, title, kind, at}]. `at` = ultima atingere (ISO UTC); `kind` = 'added' daca cea mai veche
     atingere din fereastra a adaugat fisierul, altfel 'modified'. Redenumirile apar ca fisier adaugat (`--no-renames`). Doar caile care
     exista acum in arbore.
-    Oglinda de pe server se aduce cu `fetch --depth 1` (`obsidian_vault_sync`, `_maybe_refresh_vault`): un depozit superficial are ca radacina
-    comitul de la granita, care „adauga” tot vault-ul. Acolo comitul fara parinte se sare; daca nu ramane niciun comit folosibil,
+    Oglinda de pe server se aduce cu istoric de 45 de zile (`obsidian._fetch_vault`), deci superficiala: radacina ei e comitul de la granita,
+    care „adauga” tot vault-ul (si cu `--depth 1`, daca `--shallow-since` pica). Acolo comitul fara parinte se sare; daca nu ramane niciun comit folosibil,
     `disponibila` e False si lista goala, ca o lista inventata sa nu treaca drept adevar."""
     acum = time.time()
     with _deriv_lock:
@@ -1109,7 +1140,7 @@ def _familie_ceruta(vault, exclus, note_si_commit):
 @login_required
 def vault_home():
     """Pagina de pornire a cititorului: `{commit, projects, families, changes, changes_available}`. `projects` = toate dosarele de
-    proiect; `families` = familiile de echipament cu numarul de note, de proiecte si de manuale si tabelele generate pe care le au;
+    proiect; `families` = familiile de echipament (`title` = numele din `references/data/familii.json`, altfel null) cu numarul de note, de proiecte si de manuale si tabelele generate pe care le au;
     `changes` = „nou in vault” (cel mult 20, `_schimbari`); `changes_available` e False cand oglinda n-are istoric (depozit
     superficial) si lista nu se poate calcula. Dispozitivul nu vede nicio cale exclusa."""
     try:
@@ -1119,6 +1150,7 @@ def vault_home():
         proiecte, familii = _proiecte_si_familii(vault, commit, note)
         sig, existente, verificat = _manifest_raw(vault)
         schimbari, disponibila = _schimbari(vault, commit, note)
+        nume = _nume_familii(vault, commit)
     except Refuz as e:
         return _refuz(e)
     exclus = _filtru_dispozitiv(vault)
@@ -1136,7 +1168,7 @@ def vault_home():
         if exclus and exclus(DIR_JOB + slug):
             continue
         cai = {n['path'] for n in familii[slug]['notes'] if not exclus or not exclus(n['path'])}
-        lista.append({'family': slug, 'title': familii[slug]['title'], 'notes': len(cai),
+        lista.append({'family': slug, 'title': nume.get(slug), 'notes': len(cai),
                       'projects': proiecte_pe_familie.get(slug, 0), 'manuals': manuale.get(slug, 0),
                       'has_faults': '%s%s/fault-codes.md' % (DIR_JOB, slug) in cai,
                       'has_parameters': '%s%s/parameters.md' % (DIR_JOB, slug) in cai})
@@ -1156,6 +1188,7 @@ def vault_family():
         _maybe_refresh_vault(vault)
         familie, proiecte, familii, commit, note = _familie_ceruta(vault, exclus, _arbore(vault))
         tabele = _tabele_familie(vault, commit, note, familie)
+        nume = _nume_familii(vault, commit)
         sig, existente, verificat = _manifest_raw(vault)
     except Refuz as e:
         return _refuz(e)
@@ -1167,7 +1200,7 @@ def vault_family():
     prefix = 'raw/%s/' % familie
     manuale = sorted((e for e in existente if e['path'].startswith(prefix)), key=lambda e: e['path'].lower())
     return jsonify({
-        'family': familie, 'title': f['title'], 'notes': notele,
+        'family': familie, 'title': nume.get(familie), 'notes': notele,
         'projects': [p for p in proiecte if familie in p['families']],
         'manuals': [{k: e[k] for k in ('path', 'name', 'ext', 'size', 'pages', 'doc', 'rev')} for e in manuale],
         'tables': {cheie: ({'path': t['path'], 'edition': t['edition'], 'rows': t['rows']}
