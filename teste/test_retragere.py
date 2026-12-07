@@ -210,13 +210,13 @@ class RuteleFaraApelantScoaseDupaRetragere(CuAplicatia):
         self.assertEqual(self.client.get('/api/stats', headers=self.bearer()).status_code, 200)
         self.assertEqual(self.client.get('/api/healthz').status_code, 200)
 
-    def test_nota_din_vault_nu_se_mai_scrie_prin_server(self):
-        # `PUT /api/obsidian/note` a plecat pe 2026-10-03 si ruta intreaga pe 2026-12-06 (404); `/api/vault/note`
-        # (butonul Wiki din Torqa) ramane doar GET, deci o scriere da 405.
+    def test_nota_din_vault_nu_se_mai_scrie_ca_pe_vremea_obsidian(self):
+        # `PUT /api/obsidian/note` a plecat pe 2026-10-03 si ruta intreaga pe 2026-12-06 (404). `PUT /api/vault/note` a venit pe 2026-12-07
+        # (editarea unei note din Torqa, `test_vault_scriere.py`): vechiul corp {path, content}, fara `base`, nu mai scrie nimic (400).
         r = self.client.put('/api/obsidian/note', json={'path': 'a.md', 'content': 'x'}, headers=self.bearer())
         self.assertEqual(r.status_code, 404)
         r = self.client.put('/api/vault/note', json={'path': 'a.md', 'content': 'x'}, headers=self.bearer())
-        self.assertEqual(r.status_code, 405)
+        self.assertEqual(r.status_code, 400)
 
     def test_snapshotul_proiectului_fara_client_si_calcule(self):
         # `clienti` si `calcule` au plecat in v43; snapshotul (pasul 0A al debrief-ului) da

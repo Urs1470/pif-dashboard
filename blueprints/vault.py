@@ -10,7 +10,9 @@
 #                                 urmarit de git, cu orice extensie sau fara, fara componente ascunse); cache pe commit-ul HEAD
 #   /api/vault/raw?dir=           raw/ dupa DISC: foldere cu numar de fisiere si fisiere cu size de pe disc; manifestul
 #                                 (references/data/raw-manifest.jsonl) doar adauga pagini, doc, rev (null daca lipsesc)
-#   /api/vault/note?path=         o nota: {path, title, content, mtime}
+#   /api/vault/note?path=         o nota: {path, title, content, mtime, rev, editable} (`rev` = sha256 al octetilor fisierului)
+#   PUT /api/vault/note           {path, content, base}: salveaza o nota .md din wiki/, notes/ sau inbox/ (commit + push in Knowledge); doar
+#                                 sesiunea si tokenul de masina, NICIODATA dispozitivul; 409 cu continutul curent cand `base` nu mai e `rev`-ul de acum
 #   /api/vault/search?q&kind&n    `tools/vaultq.py` din oglinda, parsat
 #   /api/vault/term?q&family&n    `tools/kb.py find --json` din oglinda: claims, noduri de cuprins, pagini din manuale
 #   /api/vault/link?path=         URL semnat (2 ore) pentru un fisier din oglinda; `?src=asistent&id=a_...` pentru un atasament
@@ -27,7 +29,8 @@
 #
 # Acces: login_required (sesiune sau Bearer) pe /api/vault/*. Sesiunea si tokenul de masina vad tot; tokenul de dispozitiv
 # nu vede ce e pe lista de excluderi (`_exclus`, obsidian.py), la TOATE rutele, pe calea reala si inainte de `isfile`.
-# Dispozitivul doar citeste (`utils.DEVICE_TOKEN_READ_ONLY_PREFIX`), in afara de `PUT /api/vault/recent` (`DEVICE_TOKEN_WRITE_EXCEPTIONS`). `/vault-file/` accepta, in ordinea asta: o semnatura valida
+# Dispozitivul doar citeste (`utils.DEVICE_TOKEN_READ_ONLY_PREFIX`), in afara de `PUT /api/vault/recent` (`DEVICE_TOKEN_WRITE_EXCEPTIONS`); un telefon pierdut
+# nu rescrie note (`PUT /api/vault/note` da 401 dispozitivului, nu exista exceptie). `/vault-file/` accepta, in ordinea asta: o semnatura valida
 # (emisa de /api/vault/link, poarta scope-ul celui care a cerut-o), sesiunea, un Bearer valid. O semnatura prezenta dar gresita
 # sau expirata da 403 fara sa incerce restul.
 #
@@ -66,9 +69,10 @@ from werkzeug.security import safe_join
 from blueprints.asistent import (
     EXTENSII_ATASAMENT, _RE_ATASAMENT, _gaseste_atasament, _info_dupa_cale,
 )
+from blueprints import obsidian
 from blueprints.obsidian import (
-    FAMILII_FILE, _filtru_exclus, _git_env, _maybe_refresh_vault, _nota_raspuns, _obsidian_vault, _este_dispozitiv,
-    _rel_oglinda,
+    DEFAULT_VAULT_BRANCH, FAMILII_FILE, MAX_NOTA_EDITARE, VAULT_COMMIT_AUTHOR, _filtru_exclus, _git_env, _maybe_refresh_vault,
+    _nota_raspuns, _obsidian_vault, _este_dispozitiv, _rel_oglinda, blocare_vault, motiv_needitabila, text_nota,
 )
 from blueprints.torqa_web import TIPURI, TIP_IMPLICIT
 from cors import ORIGINI
@@ -662,7 +666,222 @@ def vault_note():
     except Refuz as e:
         return _refuz(e)
     _maybe_refresh_vault(vault)
-    return _nota_raspuns(vault, rel)
+    return _nota_raspuns(vault, rel, _editabila)
+
+
+# --------------------------------------------------------------------------- salvarea unei note (PUT /api/vault/note)
+
+# Bugetul unei cereri e sub 25 s cu totul: asteptarea lacatului si toate comenzile git impart BUGET_SCRIERE_S (fiecare comanda primeste
+# min(timeoutul ei, ce a ramas)); curatarea de dupa un esec (`reset --hard`) are inca CURATARE_S, deci cel mult 20 + 4 = 24 s.
+BUGET_SCRIERE_S = 20
+CURATARE_S = 4
+ASTEPTARE_BLOCARE_S = 5              # cat asteapta o cerere o alta scriere (alta nota, frontmatter, reimprospatare)
+TIMEOUT_FETCH_S = 8
+TIMEOUT_PUSH_S = 8
+TIMEOUT_GIT_LOCAL_S = 4              # reset, ls-files, add, commit, rev-parse: comenzi locale, de ordinul milisecundelor
+CAMPURI_NOTA = frozenset(('path', 'content', 'base'))
+MAX_CORP_NOTA = 6 * MAX_NOTA_EDITARE + 16 * 1024      # 1 MiB de caractere scapate `\\uXXXX` ocupa 6 MiB in JSON
+_RE_REV = re.compile(r'[0-9a-f]{64}')
+LITERAL = ['--literal-pathspecs']                     # o nota numita `[x] *.md` nu e un glob: git add / commit / ls-files iau calea ca atare
+_RE_PUSH_RESPINS = re.compile(r'\[rejected\]|non-fast-forward|fetch first')
+
+
+class Conflict(Refuz):
+    """409: `base` nu mai e `rev`-ul fisierului. Poarta continutul si `rev`-ul de acum, ca clientul sa-si refaca editarea."""
+
+    def __init__(self, rev, content):
+        super().__init__(409, 'conflict', 'conflict')
+        self.rev, self.content = rev, content
+
+
+def _editabila(rel_real, octeti, cerut):
+    """`editable` din `GET /api/vault/note`: identitatea asta poate salva calea asta. Dispozitivul niciodata (e refuzat si de regula de prefix)."""
+    return not _este_dispozitiv() and motiv_needitabila(rel_real, octeti, cerut) is None
+
+
+def _corp_nota():
+    """(calea normalizata, octetii de scris, base) din corpul cererii, sau Refuz. Cheile necunoscute, tipurile gresite, `base` care nu e un sha256
+    hex, NUL in `content`, un surogat izolat dau 400; `content` peste 1 MiB (dupa normalizare, in octeti UTF-8) da 413. Sfarsiturile de linie
+    ajung LF (`\\r\\n` si `\\r`) si nota se termina cu un newline."""
+    if request.content_length is not None and request.content_length > MAX_CORP_NOTA:
+        raise Refuz(413, 'corp_prea_mare', 'corpul depaseste %d MiB' % (MAX_CORP_NOTA // MAX_NOTA_EDITARE))
+    brut = request.stream.read(MAX_CORP_NOTA + 1)
+    if len(brut) > MAX_CORP_NOTA:
+        raise Refuz(413, 'corp_prea_mare', 'corpul depaseste %d MiB' % (MAX_CORP_NOTA // MAX_NOTA_EDITARE))
+    try:
+        corp = json.loads(brut.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        corp = None
+    if not isinstance(corp, dict):
+        raise Refuz(400, 'corp_invalid', 'corpul trebuie sa fie {"path", "content", "base"}')
+    for camp in corp:
+        if camp not in CAMPURI_NOTA:
+            raise Refuz(400, 'camp_necunoscut', 'camp necunoscut: %s' % str(camp)[:40].encode('ascii', 'backslashreplace').decode())
+    for camp in sorted(CAMPURI_NOTA):
+        if not isinstance(corp.get(camp), str):
+            raise Refuz(400, 'camp_invalid', '%s lipseste sau nu e text' % camp)
+    if not _RE_REV.fullmatch(corp['base']):
+        raise Refuz(400, 'base_invalid', 'base: sha256 in hex (64 de caractere), `rev`-ul din GET /api/vault/note')
+    try:
+        corp['path'].encode('utf-8')
+        octeti = corp['content'].replace('\r\n', '\n').replace('\r', '\n').encode('utf-8')
+    except UnicodeEncodeError:
+        raise Refuz(400, 'text_invalid', 'path si content trebuie sa fie UTF-8 valid (fara surogate izolate)') from None
+    if '\x00' in corp['content'] or '\x00' in corp['path']:
+        raise Refuz(400, 'nul', 'textul nu poate avea caractere NUL')
+    if not octeti.endswith(b'\n'):
+        octeti += b'\n'
+    if len(octeti) > MAX_NOTA_EDITARE:
+        raise Refuz(413, 'nota_prea_mare', 'nota depaseste 1 MiB')
+    return _normalizeaza(corp['path']), octeti, corp['base']
+
+
+def _fisier_nota(vault, rn):
+    """(calea reala, octetii) ai notei `rn` din oglinda, sau Refuz. 403 (cu motivul in cuvinte) cand calea sau continutul nu se salveaza (zona, tip,
+    legatura simbolica, fisier generat, nu e UTF-8), 404 cand nota nu exista: notele noi nu se creeaza pe ruta asta. Verificarea cailor vine inaintea
+    existentei, ca la citire."""
+    motiv = motiv_needitabila(rn, None, rn)
+    if motiv is None:
+        real = os.path.realpath(os.path.join(os.path.realpath(vault), *rn.split('/')))
+        rel_real = _rel_oglinda(vault, real)
+        motiv = 'calea iese din oglinda vault-ului' if rel_real is None else motiv_needitabila(rel_real, None, rn)
+    if motiv is not None:
+        raise Refuz(403, 'nu_se_salveaza', motiv)
+    if not os.path.isfile(real):
+        raise Refuz(404, 'nu_exista', 'nota nu exista (notele noi nu se creeaza pe ruta asta)')
+    try:
+        with open(real, 'rb') as fh:
+            octeti = fh.read(MAX_NOTA_EDITARE + 1)
+    except OSError:
+        logger.exception('vault: nota nu se poate citi pentru salvare')
+        raise Refuz(500, 'citire', 'Eroare la citire') from None
+    motiv = motiv_needitabila(rel_real, octeti, rn)
+    if motiv is not None:
+        raise Refuz(403, 'nu_se_salveaza', motiv)
+    return real, octeti
+
+
+class _EsecGit(Exception):
+    """O comanda git a esuat sau a depasit bugetul: 503. `pas` spune care; mesajul git (curatat de credentiale) merge doar in log."""
+
+    def __init__(self, pas, detaliu='', cod='git_esuat'):
+        super().__init__(pas)
+        self.pas, self.detaliu, self.cod = pas, detaliu, cod
+
+
+def _salveaza_nota(vault, rn, octeti, base, inceput):
+    """Scrie nota `rn` in oglinda si o impinge in Knowledge, sub `blocare_vault`; intoarce {path, rev, mtime, commit} sau ridica Refuz/Conflict.
+
+    Pasii: fetch + `reset --hard origin/main`; verificarile pe fisierul de ACUM (nu pe cel de la inceputul cererii); continut identic cu cel de pe disc =
+    200 fara commit (si o cerere repetata dupa un raspuns pierdut); `rev` de acum != `base` = 409; scriere, `git add <calea>`, commit ca „PIF Dashboard”,
+    `push origin HEAD:main`. Un push respins (`[rejected]`) -> `reset --hard origin/main` si o singura reincercare de la capat (fetch, `base` din nou);
+    al doilea esec, orice alta eroare git, timeoutul sau lacatul ocupat -> `reset --hard origin/main` si 503: oglinda ramane curata, iar clientul isi pastreaza textul."""
+    limita = inceput + BUGET_SCRIERE_S
+    ramura = DEFAULT_VAULT_BRANCH
+
+    def git(args, timeout, curatare=False):
+        ramas = limita + (CURATARE_S if curatare else 0) - time.monotonic()
+        if ramas <= 0:
+            raise subprocess.TimeoutExpired(['git', args[0]], 0)
+        return obsidian._git(args, cwd=vault, timeout=min(timeout, ramas))
+
+    def curata():
+        try:
+            rc, _o, err = git(['reset', '--hard', 'origin/' + ramura], TIMEOUT_GIT_LOCAL_S, curatare=True)
+            if rc != 0:
+                logger.error('vault: curatarea oglinzii dupa o salvare esuata a dat cod %d: %s', rc, _scurt(err, 160))
+        except (subprocess.TimeoutExpired, OSError):
+            logger.error('vault: curatarea oglinzii dupa o salvare esuata nu s-a terminat; urmatoarea scriere o reface')
+
+    def ruleaza(pas, args, timeout):
+        try:
+            rc, out, err = git(args, timeout)
+        except subprocess.TimeoutExpired:
+            raise _EsecGit(pas, 'depasit', 'timeout') from None
+        if rc != 0:
+            raise _EsecGit(pas, err or out)
+        return out, err
+
+    if not os.path.isdir(os.path.join(vault, '.git')):
+        raise Refuz(503, 'fara_git', 'oglinda vault-ului nu e un depozit git')
+    asteapta = min(ASTEPTARE_BLOCARE_S, max(0.0, limita - time.monotonic()))
+    with blocare_vault(vault, asteapta) as luat:
+        if not luat:
+            raise Refuz(503, 'ocupat', 'oglinda vault-ului e ocupata cu alta scriere, reincearca')
+        murdar = False
+        try:
+            for incercare in (1, 2):
+                ruleaza('fetch', ['fetch', '--', 'origin', ramura], TIMEOUT_FETCH_S)
+                ruleaza('reset', ['reset', '--hard', 'origin/' + ramura], TIMEOUT_GIT_LOCAL_S)
+                real, curent = _fisier_nota(vault, rn)
+                try:
+                    ruleaza('ls-files', LITERAL + ['ls-files', '--error-unmatch', '--', rn], TIMEOUT_GIT_LOCAL_S)
+                except _EsecGit:
+                    raise Refuz(404, 'nu_exista', 'nota nu exista (notele noi nu se creeaza pe ruta asta)') from None
+                rev_curent = hashlib.sha256(curent).hexdigest()
+                if curent == octeti:                                  # nimic de scris; o cerere repetata dupa un raspuns pierdut ajunge aici
+                    head, _ = ruleaza('rev-parse', ['rev-parse', 'HEAD'], TIMEOUT_GIT_LOCAL_S)
+                    return {'path': rn, 'rev': rev_curent, 'mtime': os.path.getmtime(real), 'commit': head}
+                if rev_curent != base:
+                    raise Conflict(rev_curent, text_nota(curent))
+                murdar = True
+                with open(real, 'wb') as fh:
+                    fh.write(octeti)
+                ruleaza('add', LITERAL + ['add', '--', rn], TIMEOUT_GIT_LOCAL_S)
+                ruleaza('commit', LITERAL + VAULT_COMMIT_AUTHOR + ['commit', '-m', 'torqa: edit ' + rn, '--', rn], TIMEOUT_GIT_LOCAL_S)
+                sha, _ = ruleaza('rev-parse', ['rev-parse', 'HEAD'], TIMEOUT_GIT_LOCAL_S)
+                try:
+                    ruleaza('push', ['push', 'origin', 'HEAD:' + ramura], TIMEOUT_PUSH_S)
+                except _EsecGit as e:
+                    if e.cod == 'git_esuat' and _RE_PUSH_RESPINS.search(e.detaliu):
+                        logger.warning('vault: push respins la salvarea unei note (incercarea %d)', incercare)
+                        if incercare == 1:
+                            murdar = False
+                            curata()
+                            continue
+                        e.cod = 'push_respins'
+                    raise
+                # un `reset --hard` din alt proces (vault-sync) intre commit si push ar fi trimis un HEAD vechi: push-ul „reuseste”, fara sa fi trimis nota
+                head, _ = ruleaza('rev-parse', ['rev-parse', 'HEAD'], TIMEOUT_GIT_LOCAL_S)
+                if head != sha:
+                    raise _EsecGit('verificare', 'HEAD s-a mutat dupa commit')
+                murdar = False
+                return {'path': rn, 'rev': hashlib.sha256(octeti).hexdigest(), 'mtime': os.path.getmtime(real), 'commit': sha}
+        finally:
+            if murdar:
+                curata()
+            obsidian._obsidian_cache.update({'path': None, 'sig': None, 'notes': None})
+
+
+@vault_bp.route('/api/vault/note', methods=['PUT'])
+@login_required
+def vault_note_put():
+    """`PUT {path, content, base}`: salveaza nota `path` (un `.md` care exista, sub wiki/, notes/ sau inbox/; nu `fault-codes.md`, `parameters.md` sau o nota care
+    se declara generata) cu commit si push in Knowledge. `base` = `rev`-ul din `GET /api/vault/note`; daca fisierul s-a schimbat intre timp, 409
+    `{error: conflict, code, rev, content}` cu continutul de acum si nimic nu se scrie. 200 `{path, rev, mtime, commit}`; acelasi continut de doua ori (sau continut
+    identic cu cel de pe disc) = 200 fara commit nou. 403 cu motivul in cuvinte, 404 la o nota care nu exista (nu se creeaza), 400/413 la un corp gresit,
+    503 daca git esueaza, depaseste bugetul de 25 s sau oglinda e ocupata: oglinda ramane curata, clientul isi pastreaza textul si poate retrimite.
+    Sesiune (cu CSRF) sau token de masina; tokenul de dispozitiv da 401 (`/api/vault/` e doar citire pentru el). Fara continut sau `base` in log."""
+    inceput = time.monotonic()
+    try:
+        if _este_dispozitiv():                      # plasa a doua: regula de prefix din `utils` il opreste deja
+            raise Refuz(403, 'doar_citire', 'tokenul de dispozitiv doar citeste')
+        vault = _vault_sau_eroare()
+        rn, octeti, base = _corp_nota()
+        _fisier_nota(vault, rn)                      # raspuns repede (403/404) fara fetch; verificarea de dinaintea scrierii se face din nou, pe oglinda reimprospatata
+        rezultat = _salveaza_nota(vault, rn, octeti, base, inceput)
+    except Conflict as e:
+        logger.warning('vault: PUT %s -> 409 conflict', request.path)
+        return jsonify({'error': 'conflict', 'code': 'conflict', 'rev': e.rev, 'content': e.content}), 409
+    except Refuz as e:
+        return _refuz(e)
+    except _EsecGit as e:
+        logger.warning('vault: salvarea unei note a esuat la pasul %s (%s): %s', e.pas, e.cod, _scurt((e.detaliu or '').splitlines()[0] if e.detaliu else '', 160))
+        return _eroare(503, e.cod, 'oglinda vault-ului nu a putut fi actualizata (%s); nu s-a scris nimic, retrimite' % e.pas)
+    except OSError:
+        logger.exception('vault: salvarea unei note a esuat pe disc')
+        return _eroare(503, 'disc', 'oglinda vault-ului nu se poate scrie; nu s-a scris nimic, retrimite')
+    return jsonify(rezultat), 200
 
 
 # --------------------------------------------------------------------------- acasa, familie, cod

@@ -6,9 +6,14 @@
 #   - le citeste pe toate pentru cititorul de vault din Torqa (`blueprints/vault.py`): tokenul de dispozitiv
 #     vede tot ce nu e pe lista de excluderi (`_exclus`, mai jos), sesiunea si tokenul de masina vad tot;
 #   - scrie inapoi frontmatter-ul README-ului unui proiect (statusul), cu commit + push;
-#   - NU mai rescrie note: `PUT /api/obsidian/note` a plecat pe 2026-10-03, iar `GET /api/obsidian/note` (alias al lui `/api/vault/note`) pe 2026-12-06.
+#   - salveaza o nota editata in Torqa (`PUT /api/vault/note`, `blueprints/vault.py`, decizia 2026-12-07-chip-vault-editare-nota-reguli.md),
+#     tot cu commit + push; cele doua scrieri si reimprospatarea oglinzii se exclud prin `blocare_vault` (lacat de fisier, comun workerilor);
+#   - `PUT /api/obsidian/note` a plecat pe 2026-10-03, iar `GET /api/obsidian/note` (alias al lui `/api/vault/note`) pe 2026-12-06.
 # Oglinda se reimprospateaza din git (fetch + reset --hard), deci repo-ul ramane sursa adevarului.
 
+import contextlib
+import errno
+import hashlib
 import logging
 import os
 import posixpath
@@ -23,6 +28,11 @@ from flask import Blueprint, g, jsonify, request
 
 from database import get_db
 from utils import get_app_setting, set_app_setting, login_required
+
+try:
+    import fcntl
+except ImportError:                    # Windows (masina de dezvoltare): doar blocarea pe fir
+    fcntl = None
 
 obsidian_bp = Blueprint('obsidian', __name__)
 logger = logging.getLogger('pif_dashboard')
@@ -284,8 +294,86 @@ def _rel_oglinda(vault, real):
     return None
 
 
-def _nota_raspuns(vault, rel):
-    """Raspunsul `GET /api/vault/note` (in `blueprints/vault.py`): {path, title, content, mtime}.
+# --------------------------------------------------------------------------- ce se poate salva dintr-o nota (v. `PUT /api/vault/note`)
+
+# Notele se editeaza doar in aceste zone; `references/`, `tools/`, `.claude/`, `raw/` si radacina nu (instructiunile si uneltele nu se rescriu din telefon).
+ZONE_EDITARE = ('wiki', 'notes', 'inbox')
+MAX_NOTA_EDITARE = 1024 * 1024                         # octeti UTF-8; o nota mai mare nu se citeste ca editabila si nu se salveaza
+FISIERE_GENERATE = frozenset(('fault-codes.md', 'parameters.md'))     # tabelele generate din baza sau din ledger (`tools/export_wiki_from_db.py`, `tools/claims.py`)
+# Marcajul „generat” al unei note, cel din vault-ul Knowledge (cautat in 815 de note la 2026-12-07; 70 se potrivesc: 52 de harti, 16 tabele de familie, indexul de
+# proiecte, backlog-ul evolve):
+#   1. frontmatter `generated: {by: process:<script>, at: ...}`: `process:` e actorul unei unelte deterministe (vault-standard.md, „Actorii”), spre deosebire
+#      de `generated: {by: claude/...}`, care spune doar cine a scris o nota scrisa de mana (acelea se pot edita);
+#   2. un rand de citat (`>`), in primele 40 de randuri de dupa frontmatter, care INCEPE cu „Generat”, „Generated” sau „Fisier GENERAT” si spune pe acelasi rand
+#      „nu edita”, „nu se editeaza”, „nu-l edita” sau „do not edit” (ex. `> **Generated:** 2026-09-25 · AUTO-GENERATED — do not edit by hand`,
+#      `> **Fișier GENERAT** din ... nu-l edita de mână`, `> Generat de tools/gen-harti-index.py ...; nu se editează de mână.`). Randul trebuie sa
+#      inceapa cu „Generat”: un rand care doar trimite la un tabel generat („Referinta e in parameters.md (generat din DB, nu se editeaza)”) nu o face.
+_RE_GENERAT_PROCES = re.compile(r'^generated:\s*\{[^}]*\bby:\s*process:', re.M)
+_RE_GENERAT_INCEPUT = re.compile(r'^>[\s*_`]*(fisier\s+)?(auto-)?generat(ed)?\b')
+_RE_NU_EDITA = re.compile(r'\b(do not edit|nu(-l| se)? edit(a|eaza))\b')
+_CAP_MARCAJ = 4096
+
+
+def _fara_diacritice(text):
+    return unicodedata.normalize('NFKD', text).encode('ascii', 'ignore').decode('ascii').casefold()
+
+
+def nota_generata(octeti):
+    """True daca nota se declara generata (marcajul de mai sus), cautat in primii 4 KB. Nu se pune pe nume: `fault-codes.md` si `parameters.md` au regula lor."""
+    linii = octeti[:_CAP_MARCAJ].decode('utf-8', errors='ignore').replace('\r\n', '\n').split('\n')
+    start = 0
+    if linii and linii[0].strip() == '---':
+        for i in range(1, len(linii)):
+            if linii[i].strip() == '---':
+                if _RE_GENERAT_PROCES.search('\n'.join(linii[1:i])):
+                    return True
+                start = i + 1
+                break
+    for linie in linii[start:start + 40]:
+        forma = _fara_diacritice(linie.lstrip())
+        if _RE_GENERAT_INCEPUT.match(forma) and _RE_NU_EDITA.search(forma):
+            return True
+    return False
+
+
+def motiv_needitabila(rel_real, octeti, cerut=None):
+    """None daca nota se poate salva, altfel motivul in cuvinte (mesajul unui 403). `rel_real`: calea reala, relativa la oglinda; `cerut`: calea ceruta,
+    normalizata (o legatura simbolica nu e o nota care se salveaza: cele doua trebuie sa fie la fel); `octeti`: continutul de acum, sau None cand nu se cunoaste
+    (atunci se verifica doar calea)."""
+    parti = rel_real.split('/')
+    if not rel_real.lower().endswith('.md'):
+        return 'se salveaza doar notele .md'
+    if len(parti) < 2 or parti[0] not in ZONE_EDITARE:
+        return 'se salveaza doar notele din %s' % ', '.join(z + '/' for z in ZONE_EDITARE)
+    if any(p.startswith('.') for p in parti) or (cerut is not None and cerut != rel_real):
+        return 'calea trece printr-un folder ascuns sau printr-o legatura simbolica'
+    if parti[-1] in FISIERE_GENERATE:
+        return 'tabelul e generat (%s): corectia se face in baza sau in ledger, nu in nota' % parti[-1]
+    if octeti is None:
+        return None
+    if len(octeti) > MAX_NOTA_EDITARE:
+        return 'nota are peste 1 MiB: nu se poate salva din Torqa'
+    if b'\x00' in octeti:
+        return 'nota are octeti NUL: nu e text'
+    try:
+        octeti.decode('utf-8')
+    except UnicodeDecodeError:
+        return 'nota nu e UTF-8 valid: salvarea ar pierde octeti'
+    if nota_generata(octeti):
+        return 'nota se declara generata (nu se editeaza de mana): corectia se face in sursa ei'
+    return None
+
+
+def text_nota(octeti):
+    """Continutul unei note ca il da `GET /api/vault/note`: octetii invalizi cad, `\\r\\n` si `\\r` devin `\\n` (ca la `open(..., 'r', errors='ignore')`)."""
+    return octeti.decode('utf-8', errors='ignore').replace('\r\n', '\n').replace('\r', '\n')
+
+
+def _nota_raspuns(vault, rel, editabila=None):
+    """Raspunsul `GET /api/vault/note` (in `blueprints/vault.py`): {path, title, content, mtime, rev, editable}.
+
+    `rev` = sha256 (hex) al OCTETILOR fisierului, nu al lui `content` (care are sfarsiturile de linie aduse la LF): e ce trimite clientul inapoi ca `base`
+    la `PUT /api/vault/note`. `editable`: `editabila(rel_real, octeti, cerut)` -> bool, pus de `vault.py` (identitatea poate salva calea asta); fara el, false.
 
     Dispozitivul citeste doar ce nu e exclus. Verificarea vine INAINTE de `isfile`, ca 403 vs 404 sa nu arate dispozitivului ce
     fisiere exista; se cearca atat calea ceruta (normalizata), cat si calea reala (o legatura simbolica nu scoate o nota din lista)."""
@@ -294,26 +382,30 @@ def _nota_raspuns(vault, rel):
     abspath = _obsidian_safe_path(vault, rel)
     if not abspath:
         return jsonify({'error': 'Nota nu a fost găsită', 'code': 'nu_exista'}), 404
+    cerut = posixpath.normpath(str(rel).replace('\\', '/').lstrip('/'))
+    rel_real = _rel_oglinda(vault, abspath) or ''
     if _este_dispozitiv():
         exclus = _filtru_exclus(vault)
-        cerut = posixpath.normpath(str(rel).replace('\\', '/').lstrip('/'))
-        if exclus(cerut) or exclus(_rel_oglinda(vault, abspath) or ''):
+        if exclus(cerut) or exclus(rel_real):
             return jsonify({'error': 'Nota nu se da tokenului de dispozitiv', 'code': 'exclus'}), 403
     if not os.path.isfile(abspath):
         return jsonify({'error': 'Nota nu a fost găsită', 'code': 'nu_exista'}), 404
     try:
-        with open(abspath, 'r', encoding='utf-8', errors='ignore') as fh:
-            content = fh.read()
+        with open(abspath, 'rb') as fh:
+            octeti = fh.read()
         mtime = os.path.getmtime(abspath)
     except OSError as e:
         logger.warning('vault: citirea unei note a esuat: %s', e.__class__.__name__)
         return jsonify({'error': 'Eroare la citire', 'code': 'citire'}), 500
+    content = text_nota(octeti)
     rel_norm = str(rel).replace('\\', '/').lstrip('/')
     return jsonify({
         'path': rel_norm,
         'title': os.path.basename(rel_norm)[:-3],
         'content': content,
         'mtime': mtime,
+        'rev': hashlib.sha256(octeti).hexdigest(),
+        'editable': bool(editabila(rel_real, octeti, cerut)) if editabila else False,
     })
 
 
@@ -351,6 +443,47 @@ def _git(args, cwd=None, timeout=90):
     r = subprocess.run(['git'] + args, cwd=cwd, capture_output=True, text=True,
                        timeout=timeout, env=_git_env())
     return r.returncode, _scrub_secrets(r.stdout.strip()), _scrub_secrets(r.stderr.strip())
+
+
+# Cine scrie in oglinda (salvarea unei note, frontmatter-ul unui proiect) sau o muta (fetch + reset --hard din `_maybe_refresh_vault`) tine acest lacat: fara el,
+# un `reset --hard` din alt fir sau din celalalt worker gunicorn poate sterge fisierul scris sau comitul facut inainte de push (si un push care "reuseste" fara sa
+# trimita nimic). Un lacat de fisier (flock) in `.git/` al oglinzii, deci comun proceselor, plus un `threading.Lock`: pe Windows sau fara `.git` ramane doar
+# lacatul pe fir. Se asteapta cel mult `asteapta_s` (0 = nu se asteapta); `with blocare_vault(...) as luat:` -> `luat` e False cand n-a fost luat.
+NUME_BLOCARE_VAULT = 'pif-dashboard-write.lock'
+_blocare_vault_fir = threading.Lock()
+
+
+@contextlib.contextmanager
+def blocare_vault(vault, asteapta_s):
+    limita = time.monotonic() + max(0.0, asteapta_s)
+    if not _blocare_vault_fir.acquire(timeout=max(0.0, asteapta_s)):
+        yield False
+        return
+    fd, luat = None, True
+    try:
+        git_dir = os.path.join(vault, '.git')
+        if fcntl is not None and os.path.isdir(git_dir):
+            fd = os.open(os.path.join(git_dir, NUME_BLOCARE_VAULT), os.O_RDWR | os.O_CREAT, 0o600)
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as e:
+                    if e.errno not in (errno.EAGAIN, errno.EACCES):
+                        raise
+                    if time.monotonic() >= limita:
+                        luat = False
+                        break
+                    time.sleep(0.05)
+        yield luat
+    finally:
+        if fd is not None:
+            try:
+                if luat:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+        _blocare_vault_fir.release()
 
 
 # Oglinda se aduce cu istoric de VAULT_HISTORY_DAYS zile (nu `--depth 1`): „nou in vault” (`blueprints/vault.py`, `_schimbari`) cere sa
@@ -417,10 +550,13 @@ def _maybe_refresh_vault(vault):
     def _refresh():
         global _vault_refreshing
         try:
-            rc, _o, _e = _fetch_vault(DEFAULT_VAULT_BRANCH, vault)
-            if rc == 0:
-                _git(['reset', '--hard', f'origin/{DEFAULT_VAULT_BRANCH}'], cwd=vault)
-                _obsidian_cache.update({'path': None, 'sig': None, 'notes': None})
+            with blocare_vault(vault, 0) as luat:
+                if not luat:                  # o scriere tine oglinda: reimprospatarea de la urmatoarea cerere o aduce la zi
+                    return
+                rc, _o, _e = _fetch_vault(DEFAULT_VAULT_BRANCH, vault)
+                if rc == 0:
+                    _git(['reset', '--hard', f'origin/{DEFAULT_VAULT_BRANCH}'], cwd=vault)
+                    _obsidian_cache.update({'path': None, 'sig': None, 'notes': None})
         except Exception:
             pass
         finally:
@@ -624,6 +760,60 @@ VAULT_COMMIT_AUTHOR = ['-c', 'user.name=PIF Dashboard',
                        '-c', 'user.email=101929685+Urs1470@users.noreply.github.com']
 
 
+def _scrie_frontmatter(vault, folder, updates):
+    """Corpul lui `sync_project_frontmatter`, sub `blocare_vault`: fetch + reset, o linie rescrisa in README, add, commit, push; la un esec, reset --hard."""
+    is_git = os.path.isdir(os.path.join(vault, '.git'))
+    if is_git:
+        rc, _o, _e = _fetch_vault(DEFAULT_VAULT_BRANCH, vault)
+        if rc == 0:
+            _git(['reset', '--hard', f'origin/{DEFAULT_VAULT_BRANCH}'], cwd=vault)
+    absdir = _obsidian_safe_dir(vault, folder)
+    if not absdir:
+        return
+    readme = os.path.join(absdir, 'README.md')
+    if not os.path.isfile(readme):
+        return
+    with open(readme, 'r', encoding='utf-8') as fh:
+        content = fh.read()
+    if not content.startswith('---\n'):
+        return  # fără frontmatter — nu inventăm unul din fundal
+    end = content.find('\n---\n', 4)
+    if end == -1:
+        return
+    fm_lines = content[4:end].split('\n')
+    changed = False
+    for key, val in updates.items():
+        line = f'{key}: {val}'
+        for i, existing in enumerate(fm_lines):
+            if existing.startswith(key + ':'):
+                if existing != line:
+                    fm_lines[i] = line
+                    changed = True
+                break
+        else:
+            fm_lines.append(line)
+            changed = True
+    if not changed:
+        return
+    new_content = '---\n' + '\n'.join(fm_lines) + content[end:]
+    with open(readme, 'w', encoding='utf-8', newline='\n') as fh:
+        fh.write(new_content)
+    if is_git:
+        rel = f'{folder}/README.md'
+        rc, _o, _e = _git(['add', '--', rel], cwd=vault)
+        if rc == 0:
+            rc, out, err = _git(VAULT_COMMIT_AUTHOR + ['commit', '-m',
+                                f'dashboard: sync frontmatter {folder.rsplit("/", 1)[-1]}'], cwd=vault)
+            if rc == 0:
+                rc, out, err = _git(['push', 'origin', f'HEAD:{DEFAULT_VAULT_BRANCH}'], cwd=vault)
+        if rc != 0:
+            _git(['reset', '--hard', f'origin/{DEFAULT_VAULT_BRANCH}'], cwd=vault)
+    _obsidian_cache.update({'path': None, 'sig': None, 'notes': None})
+
+
+FRONTMATTER_ASTEPTARE_S = 40
+
+
 def sync_project_frontmatter(vault_folder, fields):
     """Dashboard -> wiki: mirror project fields (status) into the
     frontmatter of the project's README in the vault, then commit + push.
@@ -645,53 +835,11 @@ def sync_project_frontmatter(vault_folder, fields):
             vault = _obsidian_vault()
             if not vault:
                 return
-            is_git = os.path.isdir(os.path.join(vault, '.git'))
-            if is_git:
-                rc, _o, _e = _fetch_vault(DEFAULT_VAULT_BRANCH, vault)
-                if rc == 0:
-                    _git(['reset', '--hard', f'origin/{DEFAULT_VAULT_BRANCH}'], cwd=vault)
-            absdir = _obsidian_safe_dir(vault, folder)
-            if not absdir:
-                return
-            readme = os.path.join(absdir, 'README.md')
-            if not os.path.isfile(readme):
-                return
-            with open(readme, 'r', encoding='utf-8') as fh:
-                content = fh.read()
-            if not content.startswith('---\n'):
-                return  # fără frontmatter — nu inventăm unul din fundal
-            end = content.find('\n---\n', 4)
-            if end == -1:
-                return
-            fm_lines = content[4:end].split('\n')
-            changed = False
-            for key, val in updates.items():
-                line = f'{key}: {val}'
-                for i, existing in enumerate(fm_lines):
-                    if existing.startswith(key + ':'):
-                        if existing != line:
-                            fm_lines[i] = line
-                            changed = True
-                        break
-                else:
-                    fm_lines.append(line)
-                    changed = True
-            if not changed:
-                return
-            new_content = '---\n' + '\n'.join(fm_lines) + content[end:]
-            with open(readme, 'w', encoding='utf-8', newline='\n') as fh:
-                fh.write(new_content)
-            if is_git:
-                rel = f'{folder}/README.md'
-                rc, _o, _e = _git(['add', '--', rel], cwd=vault)
-                if rc == 0:
-                    rc, out, err = _git(VAULT_COMMIT_AUTHOR + ['commit', '-m',
-                                        f'dashboard: sync frontmatter {folder.rsplit("/", 1)[-1]}'], cwd=vault)
-                    if rc == 0:
-                        rc, out, err = _git(['push', 'origin', f'HEAD:{DEFAULT_VAULT_BRANCH}'], cwd=vault)
-                if rc != 0:
-                    _git(['reset', '--hard', f'origin/{DEFAULT_VAULT_BRANCH}'], cwd=vault)
-            _obsidian_cache.update({'path': None, 'sig': None, 'notes': None})
+            # Aceeasi blocare ca `PUT /api/vault/note`: cele doua scrieri nu se calca. O scriere de nota dureaza cel mult ~25 s; daca lacatul nu se
+            # elibereaza in FRONTMATTER_ASTEPTARE_S, se renunta (best-effort: urmatoarea actualizare a proiectului reincearca).
+            with blocare_vault(vault, FRONTMATTER_ASTEPTARE_S) as luat:
+                if luat:
+                    _scrie_frontmatter(vault, folder, updates)
         except Exception:
             pass  # best-effort — următorul update reîncearcă
 

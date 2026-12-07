@@ -467,12 +467,13 @@ class NoteleDinVaultSiDispozitivul(CuAplicatia):
 
     # ---------------------------------------------------------------- scrierea (PUT)
 
-    def test_nimeni_nu_mai_scrie_nota_prin_server(self):
-        # Nota nu se scrie prin server (`PUT /api/obsidian/note` a plecat pe 2026-10-03; `/api/vault/note` e doar GET): 405 cu orice credentiala; nimic scris.
+    def test_o_scriere_fara_base_nu_scrie_nimic_si_dispozitivul_nu_scrie_deloc(self):
+        # `PUT /api/vault/note` exista din 2026-12-07 (editarea unei note din Torqa; salvarile reale sunt in `test_vault_scriere.py`), dar cere `base`:
+        # vechiul corp {path, content} da 400 cu tokenul de masina, iar dispozitivul primeste 401 (doar citeste, fara exceptie); nimic scris.
         for path in (INAUNTRU, AFARA, 'wiki/job/projects/acme/pompa/nu-exista.md'):
-            for token in (DEVICE, FULL):
+            for token, asteptat in ((DEVICE, 401), (FULL, 400)):
                 with self.subTest(cale=path, token=token):
-                    self.assertEqual(self.scrie(path, token=token).status_code, 405)
+                    self.assertEqual(self.scrie(path, token=token).status_code, asteptat)
         self.assertEqual(self.pe_disc(INAUNTRU), 'Pompa: README', 'nimic nu s-a scris')
         self.assertEqual(self.pe_disc(AFARA), NOTE_VAULT[AFARA])
         self.assertFalse(os.path.exists(os.path.join(self.vault, 'wiki', 'job', 'projects', 'acme', 'pompa',
@@ -486,13 +487,13 @@ class NoteleDinVaultSiDispozitivul(CuAplicatia):
                 self.assertIn(r.status_code, (401, 405))
         self.assertEqual(self.pe_disc(INAUNTRU), 'Pompa: README')
 
-    def test_sesiunea_cu_pin_nu_mai_scrie_nota(self):
+    def test_sesiunea_cu_pin_fara_base_nu_scrie_nota(self):
         self.assertEqual(self.login().status_code, 200)
         self.client.get('/api/stats')                       # cookie-ul csrf apare pe un raspuns autentificat
         token = self.client.get_cookie('csrf_token').value
         r = self.client.put('/api/vault/note', json={'path': INAUNTRU, 'content': 'Pompa: din sesiune'},
                             headers={'X-CSRF-Token': token})
-        self.assertEqual(r.status_code, 405)
+        self.assertEqual(r.status_code, 400)
         self.assertEqual(self.pe_disc(INAUNTRU), 'Pompa: README')
 
     # ------------------------------------------ `vault_folder`: cheia regulii de mai sus
