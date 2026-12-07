@@ -30,6 +30,8 @@
 # s-a intamplat) si `anulare` (cum se desface, in cuvinte, cel mult 200 de caractere). (3) `POST /api/sistem/decizie` primeste id-ul `regula:<slug>` cu optiunile
 # fixe `opreste` si `porneste`, doar pentru un slug aflat acum in `reguli` al snapshot-ului serverului (409 altfel), ca `backlog:E-NNN`; decizia merge la sursa
 # `server`, pe acelasi drum (`/decizii`, `/preluat`, `/consumat`, `/anulare`). Snapshot-urile vechi (fara `reguli`, fara `la`) raman valide.
+# Cat o decizie `regula:<slug>` e in asteptare, `reguli[].activa` din `GET /api/sistem` o arata deja aplicata (executorii o aplica pe loc, snapshot-ul se schimba abia la fold);
+# anulata sau consumata, regula se arata ca in snapshot.
 #
 # Validarea e STRICTA (contractul v1): orice camp in plus sau lipsa, orice tip gresit da 400 cu
 # calea campului, iar snapshot-ul existent ramane neatins.
@@ -617,10 +619,18 @@ def _backlog_vedere(surse, in_asteptare):
     return iesire
 
 
-def _reguli_vedere(surse):
-    """`reguli` din snapshot-ul sursei `server` (v1.4), sau None cand sursa server nu are cheia."""
+def _reguli_vedere(surse, in_asteptare=None):
+    """`reguli` din snapshot-ul sursei `server` (v1.4), sau None cand sursa server nu are cheia. O regula cu o decizie `regula:<slug>` in asteptare (neconsumata,
+    neanulata; `in_asteptare` = {id: decizia}) se arata cu `activa` pe care o va avea dupa ea (`opreste` -> false, `porneste` -> true): executorii aplica decizia pe loc,
+    iar snapshot-ul se schimba abia la urmatorul fold. Copii ale randurilor, cu aceleasi chei; snapshot-ul stocat ramane neatins."""
     snap = next((s for sursa, s in surse if sursa == 'server'), None)
-    return None if snap is None else snap.get('reguli')
+    if snap is None or 'reguli' not in snap:
+        return None
+    iesire = []
+    for r in snap['reguli']:
+        d = (in_asteptare or {}).get(PREFIX_REGULA + r['id'])
+        iesire.append(dict(r, activa=d['optiune'] == 'porneste') if d is not None and d.get('optiune') in OPTIUNI_REGULA else dict(r))
+    return iesire
 
 
 def vedere(acum=None):
@@ -660,7 +670,7 @@ def vedere(acum=None):
         'automat': automat,
         'istoric': _istoric(randuri),
         'backlog': _backlog_vedere(surse, in_asteptare),
-        'reguli': _reguli_vedere(surse),
+        'reguli': _reguli_vedere(surse, in_asteptare),
     }
 
 

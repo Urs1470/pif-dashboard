@@ -157,14 +157,14 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| PUT | `/api/sistem/sursa/<sursa>` | `put_sursa` | 685 |
-| GET | `/api/sistem` | `get_sistem` | 715 |
-| POST | `/api/sistem/decizie` | `post_decizie` | 771 |
-| GET | `/api/sistem/decizii` | `get_decizii` | 834 |
-| POST | `/api/sistem/decizii/<uid>/consumat` | `post_consumat` | 852 |
-| POST | `/api/sistem/decizii/<uid>/preluat` | `post_preluat` | 905 |
-| POST | `/api/sistem/decizie/<uid>/anulare` | `post_anulare` | 937 |
-| POST | `/api/sistem/amanare` | `post_amanare` | 968 |
+| PUT | `/api/sistem/sursa/<sursa>` | `put_sursa` | 695 |
+| GET | `/api/sistem` | `get_sistem` | 725 |
+| POST | `/api/sistem/decizie` | `post_decizie` | 781 |
+| GET | `/api/sistem/decizii` | `get_decizii` | 844 |
+| POST | `/api/sistem/decizii/<uid>/consumat` | `post_consumat` | 862 |
+| POST | `/api/sistem/decizii/<uid>/preluat` | `post_preluat` | 915 |
+| POST | `/api/sistem/decizie/<uid>/anulare` | `post_anulare` | 947 |
+| POST | `/api/sistem/amanare` | `post_amanare` | 978 |
 
 ## blueprints/sync.py (1 rute)
 

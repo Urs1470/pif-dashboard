@@ -46,7 +46,7 @@ opri sau porni. Totul e aditiv: APK-ul instalat nu trimite tipul nou si nu cites
    `GET /api/sistem` il da la nivelul de sus (`reguli`, null fara el). `automat[]` poate purta `la` (ISO Z) si `anulare` (<= 200). `POST /api/sistem/decizie` cu
    `regula:<slug>` si optiunile fixe `opreste` / `porneste`, doar pentru un slug aflat acum in `reguli` al snapshot-ului serverului (409 altfel; 400 la slug,
    optiune sau nota gresite, nota <= 400 si fara caractere de control, ca la `backlog:`); decizia merge la sursa `server`, pe `/decizii`, `/preluat`, `/consumat`,
-   `/anulare`. Spre deosebire de backlog, o regula nu dispare din `reguli` cat decizia e in asteptare: starea o schimba snapshot-ul urmator al serverului.
+   `/anulare`. Spre deosebire de backlog, o regula nu dispare din `reguli` cat decizia e in asteptare, dar `activa` o arata deja aplicata (`opreste` -> false, `porneste` -> true; executorii o aplica pe loc, iar snapshot-ul se schimba abia la fold, pana la 15 min); anulata sau consumata, regula se arata ca in snapshot. Chei neschimbate, snapshot-ul stocat neatins.
 
 ## Ce ramane inchis, si de ce
 

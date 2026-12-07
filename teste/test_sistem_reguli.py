@@ -337,10 +337,84 @@ class DecizieRegula(Baza):
         self.assertEqual(self.decide('regula:citeste-wiki', 'opreste', token=DEVICE).status_code, 201)
 
     def test_regula_nu_dispare_din_vedere_cat_decizia_e_in_asteptare(self):
-        """Spre deosebire de backlog, o regula ramane in `reguli` pana vine snapshot-ul urmator al serverului."""
+        """Spre deosebire de backlog, o regula ramane in `reguli` (cu aceleasi chei) pana vine snapshot-ul urmator al serverului."""
         self.pune_ok(server())
         self.decide('regula:citeste-wiki', 'opreste')
+        self.assertEqual([r['id'] for r in self.citeste()['reguli']], ['citeste-wiki', 'ruleaza-teste'])
+        self.assertEqual([set(r) for r in self.citeste()['reguli']], [set(regula())] * 2)
+
+
+class ActivaCatDecizieEInAsteptare(Baza):
+    """`reguli[].activa` din GET arata decizia `regula:<slug>` inca in asteptare (executorii o aplica pe loc, snapshot-ul se schimba la fold)."""
+
+    def activa(self):
+        return {r['id']: r['activa'] for r in self.citeste()['reguli']}
+
+    def test_opreste_in_asteptare_da_activa_false(self):
+        self.pune_ok(server())
+        self.assertEqual(self.activa(), {'citeste-wiki': True, 'ruleaza-teste': False})
+        self.decide('regula:citeste-wiki', 'opreste')
+        self.assertEqual(self.activa(), {'citeste-wiki': False, 'ruleaza-teste': False})
+
+    def test_porneste_in_asteptare_peste_o_regula_oprita_da_true(self):
+        self.pune_ok(server())
+        self.decide('regula:ruleaza-teste', 'porneste')
+        self.assertEqual(self.activa(), {'citeste-wiki': True, 'ruleaza-teste': True})
+
+    def test_ultima_decizie_castiga(self):
+        self.pune_ok(server())
+        self.decide('regula:citeste-wiki', 'opreste')
+        self.decide('regula:citeste-wiki', 'porneste')
+        self.assertEqual(self.activa()['citeste-wiki'], True)
+
+    def test_decizie_anulata_nu_schimba_nimic(self):
+        self.pune_ok(server())
+        uid = self.decide('regula:citeste-wiki', 'opreste').get_json()['uid']
+        self.assertIs(self.activa()['citeste-wiki'], False)
+        r = self.client.post('/api/sistem/decizie/%s/anulare' % uid, json={}, headers=self.bearer(FULL))
+        self.assertEqual(r.status_code, 200)
         self.assertEqual(self.citeste()['reguli'], reguli())
+
+    def test_decizie_consumata_nu_schimba_nimic(self):
+        self.pune_ok(server())
+        uid = self.decide('regula:citeste-wiki', 'opreste').get_json()['uid']
+        r = self.client.post('/api/sistem/decizii/%s/consumat' % uid, json={'rezultat': 'done', 'stare': 'ok'}, headers=self.bearer(FULL))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.citeste()['reguli'], reguli(), 'de acum conteaza snapshot-ul')
+
+    def test_regula_fara_decizie_ramane_neschimbata_si_cheile_la_fel(self):
+        self.pune_ok(server())
+        self.decide('regula:citeste-wiki', 'opreste')
+        j = self.citeste()['reguli']
+        self.assertEqual(j[1], reguli()[1])
+        self.assertEqual(set(j[0]), {'id', 'titlu', 'zona', 'activa', 'folosita', 'de_la', 'ultima'})
+        self.assertEqual({k: v for k, v in j[0].items() if k != 'activa'}, {k: v for k, v in reguli()[0].items() if k != 'activa'})
+
+    def test_decizia_altui_item_nu_atinge_regulile(self):
+        item = {'id': 'x:1', 'grup': 'decide', 'titlu': 't', 'motiv': '', 'etichete': [],
+                'optiuni': [{'id': 'aprob', 'label': 'Approve', 'stil': 'filled'}]}
+        self.pune_ok(corp('server', item, reguli=reguli()))
+        self.decide('x:1', 'aprob')
+        self.assertEqual(self.citeste()['reguli'], reguli())
+
+    def test_snapshot_fara_reguli_ramane_null(self):
+        self.pune_ok(corp('server'))
+        self.assertIsNone(self.citeste()['reguli'])
+        self.assertEqual(self.decide('regula:citeste-wiki', 'opreste').status_code, 409)
+        self.assertIsNone(self.citeste()['reguli'])
+
+    def test_snapshotul_stocat_ramane_neatins(self):
+        self.pune_ok(server())
+        self.decide('regula:citeste-wiki', 'opreste')
+        self.citeste()
+        sursa = sistem._citeste_snapshot('server')
+        self.assertEqual(sursa['reguli'], reguli(), 'pe disc ramane `activa: true`')
+        surse = sistem._surse()
+        din_vedere = sistem._reguli_vedere(surse, {'regula:citeste-wiki': {'optiune': 'opreste'}})
+        self.assertIs(din_vedere[0]['activa'], False)
+        self.assertIs(dict(surse)['server']['reguli'][0]['activa'], True, 'copie, nu mutare pe loc')
+        self.assertIsNot(din_vedere[0], dict(surse)['server']['reguli'][0])
+
 
     def test_decizia_pe_item_obisnuit_si_pe_backlog_merge_ca_inainte(self):
         item = {'id': 'x:1', 'grup': 'decide', 'titlu': 't', 'motiv': '', 'etichete': [],
