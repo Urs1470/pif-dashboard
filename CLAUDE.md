@@ -48,6 +48,7 @@ blueprints/
   admin.py          # /api/calendar, /api/stats, backup/restore, db-upload / db-dump
   obsidian.py       # citeste vault-ul si scrie frontmatter inapoi in el; lista de excluderi a tokenului de dispozitiv (`_exclus`)
   vault.py          # cititorul de vault din Torqa: /api/vault/* (arbore, nota, cautare, termen, link semnat), /vault-file/ (Range, Office -> PDF cu LibreOffice, atasamentele asistentului), /pdfjs/, /katex/, /mermaid/ (viewerul din `vendor/pdfjs/`)
+  vault_legaturi.py # legaturile dintre note (extragere `[x](cale.md)` si `[[nota]]`, rezolvare ca in Torqa) pentru `/api/vault/backlinks`; functii pure, fara rute
   sync.py           # /api/sync/snapshot — imaginea completa pentru Torqa
   outlook.py        # PUT /api/outlook/calendar: snapshot-ul Outlook (fisier, nu tabela); il citeste /api/calendar
   actualizari.py    # butonul „Update now” din Torqa: POST /api/actualizari/<sursa> (materiale|mail) deschide o cerere (fisier uploads/actualizari/stare.json), PC-ul de job o preia (/<uid>/preluat, /<uid>/gata, doar masina), ruleaza jobul si raporteaza; expira la 10/40 min

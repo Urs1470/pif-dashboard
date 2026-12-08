@@ -13,6 +13,8 @@
 #   /api/vault/note?path=         o nota: {path, title, content, mtime, rev, editable} (`rev` = sha256 al octetilor fisierului)
 #   PUT /api/vault/note           {path, content, base}: salveaza o nota .md din wiki/, notes/ sau inbox/ (commit + push in Knowledge); doar
 #                                 sesiunea si tokenul de masina, NICIODATA dispozitivul; 409 cu continutul curent cand `base` nu mai e `rev`-ul de acum
+#   /api/vault/backlinks?path=   {path, links: [{path, title}]}: notele care leaga spre o nota (`[x](cale.md#ancora)` si `[[nota]]`/`[[nota|text]]`,
+#                                 rezolvate ca in Torqa; `blueprints/vault_legaturi.py`), unice, dupa cale, cel mult 50; indexul se tine pe HEAD
 #   /api/vault/search?q&kind&n    `tools/vaultq.py` din oglinda, parsat
 #   /api/vault/term?q&family&n    `tools/kb.py find --json` din oglinda: claims, noduri de cuprins, pagini din manuale
 #   /api/vault/link?path=         URL semnat (2 ore) pentru un fisier din oglinda; `?src=asistent&id=a_...` pentru un atasament
@@ -69,10 +71,10 @@ from werkzeug.security import safe_join
 from blueprints.asistent import (
     EXTENSII_ATASAMENT, _RE_ATASAMENT, _gaseste_atasament, _info_dupa_cale,
 )
-from blueprints import obsidian
+from blueprints import obsidian, vault_legaturi
 from blueprints.obsidian import (
     DEFAULT_VAULT_BRANCH, FAMILII_FILE, MAX_NOTA_EDITARE, VAULT_COMMIT_AUTHOR, _filtru_exclus, _git_env, _maybe_refresh_vault,
-    _nota_raspuns, _obsidian_vault, _este_dispozitiv, _rel_oglinda, blocare_vault, motiv_needitabila, text_nota,
+    _nota_raspuns, _obsidian_safe_path, _obsidian_vault, _este_dispozitiv, _rel_oglinda, blocare_vault, motiv_needitabila, text_nota,
 )
 from blueprints.torqa_web import TIPURI, TIP_IMPLICIT
 from cors import ORIGINI
@@ -667,6 +669,113 @@ def vault_note():
         return _refuz(e)
     _maybe_refresh_vault(vault)
     return _nota_raspuns(vault, rel, _editabila)
+
+
+# --------------------------------------------------------------------------- note care leaga spre o nota (GET /api/vault/backlinks)
+
+MAX_BACKLINKS = 50
+_leg_lock = threading.Lock()
+# `parsate`: calea sursei -> (mtime, size, hrefuri markdown deja rezolvate, tinte `[[...]]` nerezolvate); ce s-a citit din fisier se
+# pastreaza peste commit-uri cat nota are aceeasi data si marime. `inverse`: 'f' (sesiune, masina) / 'd' (dispozitiv) -> (cheie, {tinta: {surse}}),
+# refacut cand se schimba HEAD sau lista de excluderi; rezolvarea `[[...]]` depinde de TOATE notele, deci nu se tine pe fisier.
+_leg_cache = {'vault': None, 'parsate': {}, 'inverse': {}}
+
+
+def _citeste_legaturile(vault, rel):
+    """(hrefuri rezolvate, tinte `[[...]]`) din nota `rel`, sau None daca nu se poate citi. Textul vine ca la `GET /api/vault/note`."""
+    try:
+        with open(os.path.join(vault, *rel.split('/')), 'rb') as fh:
+            octeti = fh.read(MAX_NOTA_CORP)
+    except OSError:
+        return None
+    hrefuri, tinte = vault_legaturi.extrage(text_nota(octeti))
+    rezolvate = {vault_legaturi.rezolva_href(rel, h) for h in hrefuri}
+    return tuple(sorted(c for c in rezolvate if c and c.lower().endswith('.md'))), tinte
+
+
+def _inversul_legaturilor(vault, commit, note, exclus):
+    """{nota tinta: {notele care leaga spre ea}} pentru scope-ul cererii (`exclus` = filtrul dispozitivului, None = tot vault-ul). Surse = notele
+    din arbore (pe dispozitiv, fara cele excluse); `[[...]]` se rezolva pe aceleasi note, ca in aplicatie. Fara autolegaturi."""
+    scop = 'd' if exclus else 'f'
+    cheie = (commit, exclus.reguli if exclus else None)
+    with _leg_lock:
+        c = _leg_cache
+        if c['vault'] != vault:
+            c.update(vault=vault, parsate={}, inverse={})
+        gata = c['inverse'].get(scop)
+        if gata and gata[0] == cheie:
+            return gata[1]
+        surse = [n for n in note if not exclus(n['path'])] if exclus else note
+        parsate, noi = c['parsate'], {}
+        for n in surse:
+            v = parsate.get(n['path'])
+            if v and v[0] == n['mtime'] and v[1] == n['size']:
+                noi[n['path']] = v
+                continue
+            legaturi = _citeste_legaturile(vault, n['path'])
+            if legaturi is not None:
+                noi[n['path']] = (n['mtime'], n['size']) + legaturi
+        parsate.update(noi)
+        in_arbore = {n['path'] for n in note}
+        for k in [k for k in parsate if k not in in_arbore]:          # o nota care a iesit din arbore iese si din cache
+            del parsate[k]
+        rez = vault_legaturi.Rezolvator(surse)
+        inverse = {}
+        for cale, v in noi.items():
+            tinte = set(v[2])
+            tinte.update(rez.rezolva(t, cale) for t in v[3])
+            tinte.discard(None)
+            tinte.discard(cale)
+            for t in tinte:
+                inverse.setdefault(t, set()).add(cale)
+        c['inverse'][scop] = (cheie, inverse)
+        return inverse
+
+
+def _cale_backlinks(rel):
+    """Calea ceruta, normalizata (`/`, fara `.` si `..`), sau Refuz 400: lipsa, prea lunga, caractere de control, iesita din vault, nu e `.md`."""
+    if not isinstance(rel, str) or not rel or len(rel) > MAX_CALE:
+        raise Refuz(400, 'lipseste_path', 'path lipseste sau e prea lung')
+    if any(ord(c) < 32 for c in rel):
+        raise Refuz(400, 'cale_invalida', 'cale invalida')
+    rel = rel.replace('\\', '/').lstrip('/')
+    if re.match(r'^[A-Za-z]:', rel):
+        raise Refuz(400, 'cale_invalida', 'calea trebuie sa fie relativa la vault')
+    norm = posixpath.normpath(rel)
+    if norm in ('.', '..') or norm.startswith('../'):
+        raise Refuz(400, 'cale_invalida', 'calea iese din vault')
+    if not norm.lower().endswith('.md'):
+        raise Refuz(400, 'nu_e_nota', 'path trebuie sa fie o nota .md')
+    return norm
+
+
+@vault_bp.route('/api/vault/backlinks', methods=['GET'])
+@login_required
+def vault_backlinks():
+    """`{path, links: [{path, title}]}`: notele care leaga spre `?path=` (legaturi markdown `[x](cale.md#ancora)` si `[[nota]]`/`[[nota|text]]`),
+    unice, dupa cale, cel mult 50; fara nota insasi. 400 cale invalida, 403 exclusa pentru dispozitiv (inainte de 404, ca `GET /api/vault/note`),
+    404 nota nu exista. Aceleasi note si acelasi acces ca arborele: dispozitivul nu vede ca sursa o nota exclusa."""
+    try:
+        vault = _vault_sau_eroare()
+        rn = _cale_backlinks(request.args.get('path'))
+    except Refuz as e:
+        return _refuz(e)
+    _maybe_refresh_vault(vault)
+    exclus = _filtru_dispozitiv(vault)
+    abspath = _obsidian_safe_path(vault, rn)
+    if not abspath:
+        return _eroare(404, 'nu_exista', 'Nota nu a fost gasita')
+    if exclus and (exclus(rn) or exclus(_rel_oglinda(vault, abspath) or '')):
+        return _eroare(403, 'exclus', 'Nota nu se da tokenului de dispozitiv')
+    if not os.path.isfile(abspath):
+        return _eroare(404, 'nu_exista', 'Nota nu a fost gasita')
+    try:
+        commit, note, _ = _arbore(vault)
+        surse = _inversul_legaturilor(vault, commit, note, exclus).get(rn, ())
+    except Refuz as e:
+        return _refuz(e)
+    titluri = {n['path']: n['title'] for n in note}
+    return jsonify({'path': rn, 'links': [{'path': p, 'title': titluri.get(p, '')} for p in sorted(surse)[:MAX_BACKLINKS]]})
 
 
 # --------------------------------------------------------------------------- salvarea unei note (PUT /api/vault/note)
