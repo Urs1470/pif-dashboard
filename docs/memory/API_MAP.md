@@ -42,33 +42,33 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| PUT | `/api/asistent/registru` | `put_registru` | 2153 |
-| GET | `/api/asistent/actiuni` | `get_actiuni` | 2179 |
-| POST | `/api/asistent/actiuni/<uid>/consumat` | `post_consumat` | 2194 |
-| GET | `/api/asistent/fir/noi` | `get_fir_noi` | 2227 |
-| GET | `/api/asistent/fir/<id_>/oprire` | `get_oprire` | 2245 |
-| POST | `/api/asistent/fir/<id_>/stare` | `post_stare` | 2268 |
-| PUT | `/api/asistent/fir/<id_>` | `put_mesaj` | 2310 |
-| PUT | `/api/asistent/fir/<id_>/detalii` | `put_detalii` | 2367 |
-| PUT | `/api/asistent/fir/<id_>/live` | `put_live` | 2411 |
-| PUT | `/api/asistent/prezenta/<masina>` | `put_prezenta` | 2464 |
-| GET | `/api/asistent` | `get_asistent` | 2517 |
-| GET | `/api/asistent/setari` | `get_setari` | 2596 |
-| PUT | `/api/asistent/setari` | `put_setari` | 2604 |
-| GET | `/api/asistent/fir/<id_>/detalii` | `get_detalii` | 2636 |
-| GET | `/api/asistent/fir/<id_>/live` | `get_live` | 2661 |
-| GET | `/api/asistent/fir/<id_>/live/flux` | `get_live_flux` | 2690 |
-| GET | `/api/asistent/evenimente` | `get_evenimente` | 2716 |
-| POST | `/api/asistent/actiune` | `post_actiune` | 2742 |
-| POST | `/api/asistent/fir` | `post_fir` | 2983 |
-| POST | `/api/asistent/fir/<id_>/carduri/<card_id>` | `post_card` | 3011 |
-| POST | `/api/asistent/fir/<id_>/oprire` | `post_oprire` | 3072 |
-| POST | `/api/asistent/fir/voce` | `post_voce` | 3126 |
-| POST | `/api/asistent/atasamente` | `post_atasament` | 3174 |
-| GET | `/api/asistent/atasamente/<id_>` | `get_atasament` | 3239 |
-| GET | `/api/asistent/atasamente/<id_>/info` | `get_atasament_info` | 3261 |
-| POST | `/api/asistent/push/token` | `post_token` | 3297 |
-| DELETE | `/api/asistent/push/token` | `sterge_token` | 3333 |
+| PUT | `/api/asistent/registru` | `put_registru` | 2155 |
+| GET | `/api/asistent/actiuni` | `get_actiuni` | 2181 |
+| POST | `/api/asistent/actiuni/<uid>/consumat` | `post_consumat` | 2196 |
+| GET | `/api/asistent/fir/noi` | `get_fir_noi` | 2229 |
+| GET | `/api/asistent/fir/<id_>/oprire` | `get_oprire` | 2247 |
+| POST | `/api/asistent/fir/<id_>/stare` | `post_stare` | 2270 |
+| PUT | `/api/asistent/fir/<id_>` | `put_mesaj` | 2312 |
+| PUT | `/api/asistent/fir/<id_>/detalii` | `put_detalii` | 2369 |
+| PUT | `/api/asistent/fir/<id_>/live` | `put_live` | 2413 |
+| PUT | `/api/asistent/prezenta/<masina>` | `put_prezenta` | 2466 |
+| GET | `/api/asistent` | `get_asistent` | 2519 |
+| GET | `/api/asistent/setari` | `get_setari` | 2598 |
+| PUT | `/api/asistent/setari` | `put_setari` | 2606 |
+| GET | `/api/asistent/fir/<id_>/detalii` | `get_detalii` | 2638 |
+| GET | `/api/asistent/fir/<id_>/live` | `get_live` | 2663 |
+| GET | `/api/asistent/fir/<id_>/live/flux` | `get_live_flux` | 2692 |
+| GET | `/api/asistent/evenimente` | `get_evenimente` | 2718 |
+| POST | `/api/asistent/actiune` | `post_actiune` | 2744 |
+| POST | `/api/asistent/fir` | `post_fir` | 2987 |
+| POST | `/api/asistent/fir/<id_>/carduri/<card_id>` | `post_card` | 3015 |
+| POST | `/api/asistent/fir/<id_>/oprire` | `post_oprire` | 3076 |
+| POST | `/api/asistent/fir/voce` | `post_voce` | 3130 |
+| POST | `/api/asistent/atasamente` | `post_atasament` | 3178 |
+| GET | `/api/asistent/atasamente/<id_>` | `get_atasament` | 3243 |
+| GET | `/api/asistent/atasamente/<id_>/info` | `get_atasament_info` | 3265 |
+| POST | `/api/asistent/push/token` | `post_token` | 3301 |
+| DELETE | `/api/asistent/push/token` | `sterge_token` | 3337 |
 
 ## blueprints/calculator.py (5 rute)
 
@@ -113,9 +113,9 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| PUT | `/api/materiale` | `put_materiale` | 697 |
-| GET | `/api/materiale` | `get_materiale` | 771 |
-| PUT | `/api/materiale/bifa` | `put_bifa` | 800 |
+| PUT | `/api/materiale` | `put_materiale` | 736 |
+| GET | `/api/materiale` | `get_materiale` | 810 |
+| PUT | `/api/materiale/bifa` | `put_bifa` | 839 |
 
 ## blueprints/obsidian.py (3 rute)
 

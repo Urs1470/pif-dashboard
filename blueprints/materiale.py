@@ -59,6 +59,7 @@ MAX_CORP = 2 * 1024 * 1024
 MAX_PROIECTE = 200
 MAX_RANDURI = 5000          # pe lista, pe proiect
 MAX_TEXT = 1000
+MAX_ZILE_PONTAJ = 3000      # randuri in `pontaj_mele.zile`
 
 # Termene care in BC nu sunt date reale (Ion, 2026-11-06: „pune data bruta si cu atentionare ca
 # este neregula"). Data ramane cum vine; randul primeste `termen_neregulat: true`.
@@ -195,9 +196,42 @@ SECTIUNI = (('lm', _lm), ('termene', _termen), ('necomandate', _necomandat),
             ('mailuri', _mail), ('alerte', _alerta))
 
 
+def _pontaj_mele(corp):
+    """`pontaj_mele` (optional, la nivelul snapshot-ului): zilele din pontajul lui Ion, pentru Torqa.
+    Lipsa sau null -> None (nu se scrie in snapshot). Doar cele patru chei cunoscute trec mai departe.
+    Nu se compara cu `proiecte` si nu intra in marcajele fata de ziua anterioara."""
+    v = corp.get('pontaj_mele')
+    if v is None:
+        return None
+    if not isinstance(v, dict):
+        raise EroareCorp('pontaj_mele: trebuie sa fie obiect sau null')
+    for camp in ('de_la', 'pana_la'):
+        if _data(v.get(camp)) is None:
+            raise EroareCorp('pontaj_mele.%s: trebuie sa fie YYYY-MM-DD' % camp)
+    if v['de_la'] > v['pana_la']:
+        raise EroareCorp('pontaj_mele.pana_la: nu poate fi inaintea lui de_la')
+    if v.get('zile') is None:
+        raise EroareCorp('pontaj_mele.zile: trebuie sa fie o lista')
+    zile = []
+    for ix, z in enumerate(_lista(v, 'zile', 'pontaj_mele', MAX_ZILE_PONTAJ)):
+        cale = 'pontaj_mele.zile[%d]' % ix
+        if _data(z.get('zi')) is None:
+            raise EroareCorp('%s.zi: trebuie sa fie YYYY-MM-DD' % cale)
+        for camp in ('cod', 'linie'):
+            _text(z, camp, cale)
+            if z.get(camp) is not None and not z[camp].strip():
+                raise EroareCorp('%s.%s: nu poate fi gol (sau null)' % (cale, camp))
+        _numar(z, 'ore', cale, obligatoriu=True)
+        if not 0 <= z['ore'] <= 24:             # si NaN / Infinity, pe care json.loads le accepta, cad aici
+            raise EroareCorp('%s.ore: intre 0 si 24' % cale)
+        zile.append({'zi': z['zi'], 'cod': z.get('cod'), 'linie': z.get('linie'), 'ore': z['ore']})
+    return {'de_la': v['de_la'], 'pana_la': v['pana_la'], 'zile': zile}
+
+
 def valideaza_snapshot(corp):
-    """Corpul JSON -> snapshot de scris (campurile in plus se pastreaza, sectiunile lipsa devin
-    []), sau EroareCorp cu calea campului. Nu scrie nimic."""
+    """Corpul JSON -> snapshot de scris (campurile in plus ale proiectelor se pastreaza, sectiunile
+    lipsa devin []; la varf trec doar `generat`, `sursa`, `proiecte` si `pontaj_mele`), sau EroareCorp
+    cu calea campului. Nu scrie nimic."""
     if not isinstance(corp, dict):
         raise EroareCorp('corpul trebuie sa fie un obiect JSON')
     if _data_ora(corp.get('generat')) is None:
@@ -231,7 +265,11 @@ def valideaza_snapshot(corp):
                 valideaza(r, '%s.%s[%d]' % (cale, sectiune, jx))
             proiect[sectiune] = randuri
         iesire.append(proiect)
-    return {'generat': corp['generat'], 'sursa': sursa or {}, 'proiecte': iesire}
+    rezultat = {'generat': corp['generat'], 'sursa': sursa or {}, 'proiecte': iesire}
+    pontaj = _pontaj_mele(corp)
+    if pontaj is not None:
+        rezultat['pontaj_mele'] = pontaj
+    return rezultat
 
 
 # --------------------------------------------------------------------------- discul
@@ -667,7 +705,7 @@ def vedere(curent, anterior, acum=None, bife=None):
     """Raspunsul GET din cele doua snapshot-uri (oricare poate fi None) si bifele manuale
     ({proiect_id: {cod_bc: {stare, la}}}, vezi `aplica_bife`)."""
     if curent is None:
-        return {'generat': None, 'comparat_cu': None, 'vechi': True, 'sursa': {}, 'proiecte': []}
+        return {'generat': None, 'comparat_cu': None, 'vechi': True, 'sursa': {}, 'proiecte': [], 'pontaj_mele': None}
     prev_pe_id = {}
     if anterior is not None:
         for p in anterior.get('proiecte', []):
@@ -689,6 +727,7 @@ def vedere(curent, anterior, acum=None, bife=None):
         'vechi': e_vechi(curent['generat'], acum),
         'sursa': curent.get('sursa') or {},
         'proiecte': proiecte,
+        'pontaj_mele': curent.get('pontaj_mele'),     # trece neschimbat; None cand colectorul nu l-a trimis
     }
 
 

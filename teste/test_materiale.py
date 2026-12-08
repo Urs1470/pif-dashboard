@@ -141,6 +141,108 @@ class Materiale(CuAplicatia):
                 self.assertIn(mesaj, r.get_json()['error'])
         self.assertEqual(self.fisier('snapshot.json'), inainte)
 
+    # ----------------------------------------------------------------------- pontaj_mele
+
+    PONTAJ = {'de_la': '2026-11-02', 'pana_la': '2026-11-06', 'zile': [
+        {'zi': '2026-11-02', 'cod': '26_230', 'linie': '751', 'ore': 8},
+        {'zi': '2026-11-03', 'cod': None, 'linie': None, 'ore': 7.5},
+        {'zi': '2026-11-04', 'cod': '26_231', 'linie': None, 'ore': 0},
+    ]}
+
+    def pontaj(self, **schimbari):
+        return dict(copy.deepcopy(self.PONTAJ), **schimbari)
+
+    def zi(self, **schimbari):
+        return self.pontaj(zile=[dict(self.PONTAJ['zile'][0], **schimbari)])
+
+    def test_pontaj_mele_valid_se_pastreaza_si_GET_il_intoarce_neschimbat(self):
+        r = self.pune(dict(corp(proiect()), pontaj_mele=self.pontaj()))
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(json.loads(self.fisier('snapshot.json').decode('utf-8'))['pontaj_mele'], self.PONTAJ)
+        self.assertEqual(self.citeste()['pontaj_mele'], self.PONTAJ)
+        self.assertEqual(self.citeste(DEVICE)['pontaj_mele'], self.PONTAJ, 'dispozitivul il citeste')
+
+    def test_pontaj_mele_lipsa_sau_null_nu_intra_in_fisier_si_GET_da_null(self):
+        for cuprins in (corp(proiect()), dict(corp(proiect()), pontaj_mele=None)):
+            with self.subTest(cuprins=cuprins.get('pontaj_mele', 'lipsa')):
+                self.assertEqual(self.pune(cuprins).status_code, 200)
+                self.assertNotIn('pontaj_mele', json.loads(self.fisier('snapshot.json').decode('utf-8')))
+                self.assertIsNone(self.citeste()['pontaj_mele'])
+
+    def test_pontaj_mele_se_inlocuieste_si_dispare_la_urmatoarea_colectare_fara_el(self):
+        self.pune(dict(corp(proiect()), pontaj_mele=self.pontaj()))
+        self.pune(corp(proiect()))
+        self.assertIsNone(self.citeste()['pontaj_mele'])
+
+    def test_pontaj_mele_nu_atinge_marcajele_si_rotatia(self):
+        self.pune(dict(corp(proiect(PID2, '26_088', termene=[termen('CT1', 'A', '2026-11-10')]),
+                            generat='2026-11-05T08:01:00+02:00'), pontaj_mele=self.pontaj()))
+        r = self.pune(corp(proiect(PID2, '26_088', termene=[termen('CT1', 'A', '2026-11-12')])))
+        self.assertTrue(r.get_json()['rotit'])
+        j = self.citeste()
+        self.assertEqual(j['proiecte'][0]['termene'][0]['schimbare'], 'mutat')
+        self.assertIsNone(j['pontaj_mele'])
+        anterior = json.loads(self.fisier('snapshot.prev.json').decode('utf-8'))
+        self.assertEqual(anterior['pontaj_mele'], self.PONTAJ, 'anteriorul ramane cum a fost scris')
+
+    def test_pontaj_mele_gresit_da_400_cu_calea_si_nu_atinge_snapshotul(self):
+        self.pune(corp(proiect(necomandate=[NECOMANDAT])))
+        inainte = self.fisier('snapshot.json')
+        ore_multe = {'zi': '2026-11-02', 'cod': None, 'linie': None, 'ore': 1}
+        cazuri = [
+            ('x', 'pontaj_mele: trebuie sa fie obiect sau null'),
+            ([], 'pontaj_mele: trebuie sa fie obiect sau null'),
+            (self.pontaj(de_la='02.11.2026'), 'pontaj_mele.de_la'),
+            (self.pontaj(de_la=None), 'pontaj_mele.de_la'),
+            (self.pontaj(pana_la='2026-13-01'), 'pontaj_mele.pana_la'),
+            (self.pontaj(de_la='2026-11-07'), 'pontaj_mele.pana_la: nu poate fi inaintea'),
+            (self.pontaj(zile=None), 'pontaj_mele.zile: trebuie sa fie o lista'),
+            (self.pontaj(zile={}), 'pontaj_mele.zile: trebuie sa fie o lista'),
+            (self.pontaj(zile=['x']), 'pontaj_mele.zile[0]: trebuie sa fie obiect'),
+            (self.pontaj(zile=[ore_multe] * 3001), 'pontaj_mele.zile: maximum 3000'),
+            (self.zi(zi='3 nov'), 'pontaj_mele.zile[0].zi'),
+            (self.zi(zi=None), 'pontaj_mele.zile[0].zi'),
+            (self.zi(ore=25), 'pontaj_mele.zile[0].ore: intre 0 si 24'),
+            (self.zi(ore=-0.5), 'pontaj_mele.zile[0].ore: intre 0 si 24'),
+            (self.zi(ore='8'), 'pontaj_mele.zile[0].ore: trebuie sa fie numar'),
+            (self.zi(ore=True), 'pontaj_mele.zile[0].ore: trebuie sa fie numar'),
+            (self.zi(ore=None), 'pontaj_mele.zile[0].ore: trebuie sa fie numar'),
+            (self.zi(cod=230), 'pontaj_mele.zile[0].cod: trebuie sa fie text'),
+            (self.zi(cod=''), 'pontaj_mele.zile[0].cod: nu poate fi gol'),
+            (self.zi(cod='x' * 1001), 'pontaj_mele.zile[0].cod: maximum'),
+            (self.zi(linie=751), 'pontaj_mele.zile[0].linie: trebuie sa fie text'),
+            (self.zi(linie=['751']), 'pontaj_mele.zile[0].linie: trebuie sa fie text'),
+            (self.pontaj(zile=[dict(self.PONTAJ['zile'][0]), dict(self.PONTAJ['zile'][1], ore=24.5)]),
+             'pontaj_mele.zile[1].ore'),
+        ]
+        for pontaj, mesaj in cazuri:
+            with self.subTest(mesaj=mesaj):
+                r = self.pune(dict(corp(proiect()), pontaj_mele=pontaj))
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                self.assertIn(mesaj, r.get_json()['error'])
+        self.assertEqual(self.fisier('snapshot.json'), inainte)
+
+    def test_pontaj_mele_ore_nan_sau_infinit_da_400(self):
+        for valoare in (b'NaN', b'Infinity', b'-Infinity'):
+            with self.subTest(valoare=valoare):
+                brut = (b'{"generat": "2026-11-06T08:02:11+02:00", "proiecte": [], "pontaj_mele": {"de_la": "2026-11-02", '
+                        b'"pana_la": "2026-11-06", "zile": [{"zi": "2026-11-02", "cod": null, "linie": null, "ore": ' + valoare + b'}]}}')
+                r = self.client.put('/api/materiale', data=brut, headers=dict(self.bearer(), **{'Content-Type': 'application/json'}))
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                self.assertIn('pontaj_mele.zile[0].ore', r.get_json()['error'])
+
+    def test_pontaj_mele_la_limita_trece(self):
+        zile = [{'zi': '2026-11-02', 'cod': None, 'linie': None, 'ore': 24}] * 3000
+        r = self.pune(dict(corp(proiect()), pontaj_mele=self.pontaj(zile=zile)))
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(len(self.citeste()['pontaj_mele']['zile']), 3000)
+
+    def test_pontaj_mele_fara_token_sau_cu_tokenul_de_dispozitiv_nu_scrie(self):
+        c = dict(corp(proiect()), pontaj_mele=self.pontaj())
+        self.assertEqual(self.pune(c, token=None).status_code, 401)
+        self.assertEqual(self.pune(c, token=DEVICE).status_code, 401)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'snapshot.json')))
+
     def test_json_invalid_da_400(self):
         r = self.client.put('/api/materiale', data=b'{nu', headers=dict(self.bearer(), **{'Content-Type': 'application/json'}))
         self.assertEqual(r.status_code, 400)
@@ -176,7 +278,7 @@ class Materiale(CuAplicatia):
     # ----------------------------------------------------------------------- GET si rotatia
 
     def test_fara_snapshot_sau_cu_fisier_stricat_get_da_200_gol(self):
-        gol = {'generat': None, 'comparat_cu': None, 'vechi': True, 'sursa': {}, 'proiecte': []}
+        gol = {'generat': None, 'comparat_cu': None, 'vechi': True, 'sursa': {}, 'proiecte': [], 'pontaj_mele': None}
         self.assertEqual(self.citeste(), gol)
         os.makedirs(self.dir)
         with open(os.path.join(self.dir, 'snapshot.json'), 'w', encoding='utf-8') as fh:
