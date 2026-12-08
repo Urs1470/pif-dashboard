@@ -222,7 +222,9 @@ STARI_ACTIVE = ('nou', 'vazut')
 INCREDERI = ('proprie', 'straina')
 ACTIUNI_ITEM = ('gata', 'amana', 'ignora', 'claude')
 ACTIUNI_POST = ACTIUNI_ITEM + ('nu_util',)
-DIN = ('pagina', 'notificare')
+# `torq`: asistentul (conducatorul) a decis singur itemul, sub regula „Always allowed” pe care Ion o poate opri (decizia din vault
+# 2026-12-08-torq-decide-registrul); doar masina o poate trimite, ca o decizie a lui Ion sa nu para a lui Torq
+DIN = ('pagina', 'notificare', 'torq')
 VIA = ('sesiune', 'dispozitiv', 'masina')
 TIPURI_ASISTENT = ('brief', 'alerta', 'raspuns', 'lucreaza', 'rezultat', 'info', 'intrebare', 'asteapta')
 TIPURI_CU_OPTIUNI = asistent_fir.TIPURI_INTREBARE
@@ -2765,6 +2767,8 @@ def post_actiune():
         elif actiune == 'amana':
             zile = 1
         din = _enum(corp, 'din', 'corpul', DIN) if 'din' in corp else 'pagina'
+        if din == 'torq' and ('authenticated' in session or _este_dispozitiv()):
+            raise EroareCorp('corpul.din: torq vine doar de la masina')
     except EroareCorp as e:
         return _eroare(400, str(e))
     registru = _citeste_registru()

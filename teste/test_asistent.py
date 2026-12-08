@@ -512,6 +512,15 @@ class Actiuni(Baza):
         super().setUp()
         self.pune_ok(item(), item('mail:5', actiuni=['gata']), item('vault:2', actiuni=[]))
 
+    def test_din_torq_doar_de_la_masina(self):
+        """Torq decide singur un item (din=torq): masina poate, telefonul nu (decizia lui Ion n-ar trebui sa para a lui Torq)."""
+        r = self.actiune('torqa:task-9', 'gata', token=FULL, din='torq')
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertEqual(self.actiuni().get_json()[0]['din'], 'torq')
+        r = self.actiune('mail:5', 'gata', token=DEVICE, din='torq')
+        self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+        self.assertIn('torq vine doar de la masina', r.get_json()['error'])
+
     def test_ciclul_asteapta_consumat(self):
         r = self.actiune('torqa:task-9', 'claude', din='notificare')
         self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
