@@ -113,10 +113,10 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| PUT | `/api/materiale` | `put_materiale` | 790 |
-| GET | `/api/materiale` | `get_materiale` | 864 |
-| PUT | `/api/materiale/incercare` | `put_incercare` | 877 |
-| PUT | `/api/materiale/bifa` | `put_bifa` | 927 |
+| PUT | `/api/materiale` | `put_materiale` | 797 |
+| GET | `/api/materiale` | `get_materiale` | 871 |
+| PUT | `/api/materiale/incercare` | `put_incercare` | 884 |
+| PUT | `/api/materiale/bifa` | `put_bifa` | 934 |
 
 ## blueprints/obsidian.py (3 rute)
 
