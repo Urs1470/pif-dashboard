@@ -58,9 +58,9 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `93:preluare_permisa`, `107:_acum`, `111:_z`, `115:_moment`, `125:_eroare`, `134:_eroare_stocare`, `141:_cale`, `145:_dir`, `149:_scrie_atomic`, `166:_scrie_json`, `170:_citeste_json`, `191:_sterge`, `200:_blocat`, `225:releu_ascultat`, `236:_livrat_de_releu`, `246:_cadre_livrate`, `251:_sesiuni_predate`, `259:_fara_preluare`, `263:_incarca`, `279:_activa`, `283:_expirata`, `287:_vedere_preluare`, `294:_bilet_folosit`, `299:_scrie_preluare`, `303:_intrebarea_expirarii`, `318:_vedere`, `350:aplica_expirarea`, `362:_text_curat`, `369:_stat_cadru`, `376:_citeste_browser`, `402:_citeste_cadru_brut`, `418:_bilet_nou`, `432:_raspuns_bilet`, `442:_corp`, `454:_origine`, `473:_host`, `481:get_calculator`, `492:get_cadru`, `514:post_preluare`, `546:post_bilet`, `563:_raspuns_predare`, `572:_mesaj_dupa_id`, `583:post_predare`, `630:_repetare_predare`
 
-## blueprints/clase_randuri.py (192 linii)
+## blueprints/clase_randuri.py (199 linii)
 
-`46:_norm`, `53:_slug`, `57:_moment`, `68:_cheie_valida`, `72:_dupa_item`, `96:_implicit`, `101:clasa_de_baza`, `149:clasa_item`, `157:clasifica`
+`47:_norm`, `54:_slug`, `58:_moment`, `69:_cheie_valida`, `73:_dupa_item`, `97:_implicit`, `102:clasa_de_baza`, `150:clasa_item`, `164:clasifica`
 
 ## blueprints/echipa.py (1231 linii)
 
