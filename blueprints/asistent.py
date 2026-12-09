@@ -127,6 +127,12 @@
 # la alt tip e camp necunoscut, 400). `titlu` ramane obligatoriu (<= 140): textul chipului. `GET /api/asistent` il anunta in `ref_tipuri`, `fir/noi` si GET il dau neschimbat.
 # Aditiv, fara capabilitate noua (`ref_tipuri` e anuntul), fara schema; un Torqa vechi nu trimite tipul si nu-l afiseaza.
 #
+# v1.21 (clasele randurilor pentru Work; decizia 2026-12-09-clasa-randurilor.md, `blueprints/clase_randuri.py`): fiecare mesaj `alerta|info|rezultat` din `GET /api/asistent` primeste
+# `clasa` (decizie|aprobare|mana|jurnal), `cheie` (cheia stabila a problemei sau null) si `repetari` (mesaje cu aceeasi cheie in 7 zile pana la `ts`, inclusiv el; null fara cheie), iar
+# o problema de jurnal care revine a doua oara in 7 zile ridica pe cel mai nou mesaj al ei la `decizie` cu `escaladat: true`; chatul si restul mesajelor nu primesc nimic. Fiecare item din
+# `registru.items[]` primeste `clasa`. Mesajul asistentului poate trimite `clasa` si/sau `cheie` explicit (validate: 400), care bat tabelul. Calculat la citire din ce poarta firul, deci
+# fara schema, fara migrare; `?dupa=` da aceleasi clase ca raspunsul complet (se calculeaza pe toata fereastra de 100). Aditiv: un Torqa vechi ignora cheile noi.
+#
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
 
@@ -160,7 +166,7 @@ except ImportError:                               # Windows
 from flask import Blueprint, Response, g, jsonify, request, send_file, session, stream_with_context
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from blueprints import asistent_fir, asistent_loc, fcm
+from blueprints import asistent_fir, asistent_loc, clase_randuri, fcm
 from blueprints.sistem import EroareCorp, _corp_json as _corp_json_brut, _lista, _obiect, _text
 from utils import get_app_setting, login_required, set_app_setting, UPLOAD_FOLDER
 
@@ -324,7 +330,7 @@ CAMPURI_PICAT = frozenset(('nume', 'detaliu'))
 CAMPURI_ACTIUNE = frozenset(('item_id', 'actiune', 'zile', 'din'))
 CAMPURI_CONSUMAT = frozenset(('rezultat', 'mesaj'))
 CAMPURI_FIR_ASISTENT = frozenset(('cine', 'tip', 'text', 'titlu', 'item_id', 'task_id', 'link', 'butoane',
-                                  'raspuns_la', 'push', 'optiuni', 'masina', 'ref', 'detalii', 'sugestii', 'pasi', 'pasi_total', 'durata_s', 'carduri', 'atasamente', 'loc'))
+                                  'raspuns_la', 'push', 'optiuni', 'masina', 'ref', 'detalii', 'sugestii', 'pasi', 'pasi_total', 'durata_s', 'carduri', 'atasamente', 'loc', 'clasa', 'cheie'))
 CAMPURI_FIR_ION = frozenset(('cine', 'text', 'sursa', 'raspuns_la', 'ref', 'tinta', 'alegere', 'atasamente', 'loc'))   # `loc` de la Ion se ignora: mesajul lui e mereu `chat` (v1.14)
 CAMPURI_PAS = frozenset(('unealta', 'eticheta'))
 CAMPURI_CARD = frozenset(('id', 'titlu', 'text', 'propunere'))
@@ -2547,16 +2553,22 @@ def get_asistent():
             dupa = int(brut_dupa) if brut_dupa is not None else 0
             delta = 1 <= dupa <= fir_rev
             fereastra = asistent_fir.fereastra(conn, FIR_IN_VEDERE, dupa if delta else None, locuri)
+            # v1.21: clasele se socotesc pe fereastra INTREAGA de 100 (aceeasi pe care o citeste ruta), ca `repetari` si escaladarea sa nu depinda de `?dupa=`;
+            # la delta, fereastra intreaga se mai citeste o data doar cand delta are un mesaj care primeste clasa
+            context = fereastra
+            if delta and any(r.get('tip') in clase_randuri.TIPURI for r in fereastra):
+                context = asistent_fir.fereastra(conn, FIR_IN_VEDERE, None, locuri)
     except sqlite3.Error:
         logger.exception('Asistent: firul nu se poate citi')
         return _eroare(500, 'Eroare la citirea firului.')
+    clase = clase_randuri.clasifica(context)
     registru = _citeste_registru()
     if registru is None:
         vedere_registru, veghe = {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}}, None
     else:
         vechime = int(max(0.0, (acum - _moment(registru['generat'], 'generat')).total_seconds()) // 60)
         vedere_registru = {'generat': registru['generat'], 'vechime_min': vechime,
-                           'items': [it for it in registru['items'] if _activ(it, acum)],
+                           'items': [dict(it, clasa=clase_randuri.clasa_item(it)) for it in registru['items'] if _activ(it, acum)],
                            'surse': registru['surse']}
         veghe = registru['veghe']
     corp = {
@@ -2566,7 +2578,7 @@ def get_asistent():
         'capabilitati': list(CAPABILITATI) + (['preluare'] if _calculator().preluare_permisa() else []),
         'registru': vedere_registru,
         'veghe': veghe,
-        'fir': [_mesaj(r, cu_detalii) for r in fereastra],
+        'fir': [{**_mesaj(r, cu_detalii), **clase.get(r['id'], {})} for r in fereastra],
         'fir_rev': fir_rev,
         'fir_delta': delta,
         'actiuni_in_asteptare': [{'uid': r['uid'], 'item_id': r.get('item_id'), 'actiune': r.get('actiune')}
@@ -2920,6 +2932,15 @@ def _fir_asistent(corp):
         atasamente = _atasamente(corp, 'corpul') if corp.get('atasamente') is not None else []     # v1.13: aceleasi reguli si erori ca la mesajul lui Ion
         detalii = _detalii_text(corp, 'corpul') if corp.get('detalii') is not None else None
         loc = _enum(corp, 'loc', 'corpul', LOCURI) if corp.get('loc') is not None else None     # v1.14: explicit bate regulile
+        clasa = cheie = None                                   # v1.21: explicite bat tabelul din `clase_randuri` (doar la tipurile care primesc clasa)
+        for camp in ('clasa', 'cheie'):
+            if corp.get(camp) is not None and tip not in clase_randuri.TIPURI:
+                raise EroareCorp('corpul.%s: doar la %s' % (camp, '|'.join(clase_randuri.TIPURI)))
+        if corp.get('clasa') is not None:
+            clasa = _enum(corp, 'clasa', 'corpul', clase_randuri.CLASE)
+        if corp.get('cheie') is not None:
+            cheie = _text(corp, 'cheie', 'corpul', clase_randuri.MAX_CHEIE, nevid=True)
+            _fara_control(cheie, 'corpul.cheie')
         prioritate = None
         if corp.get('push') is not None:
             push = _obiect(corp['push'], 'corpul.push', CAMPURI_PUSH)
@@ -2939,6 +2960,9 @@ def _fir_asistent(corp):
                 rand['pasi_total'] = pasi_total
             if loc is not None:                                    # fara `loc` in corp il hotaraste `fir.adauga`, dupa reguli
                 rand['loc'] = loc
+            for camp, valoare in (('clasa', clasa), ('cheie', cheie)):
+                if valoare is not None:                            # ca `loc`: doar cand corpul le are; `GET` calculeaza restul din tabel
+                    rand[camp] = valoare
             if carduri:
                 rand['carduri'] = carduri
             if atasamente:                                         # ca `carduri`: mesajele fara atasamente isi pastreaza randul de pe disc

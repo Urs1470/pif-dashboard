@@ -433,7 +433,8 @@ class Vedere(Baza):
         self.assertEqual(set(fir[0]), {'id', 'ts', 'cine', 'tip', 'titlu', 'text', 'sursa', 'item_id', 'task_id',
                                         'link', 'butoane', 'raspuns_la', 'stare', 'stare_detaliu', 'via',
                                         'ref', 'tinta', 'alegere', 'optiuni', 'masina', 'raspuns', 'carduri', 'card', 'are_detalii', 'sugestii', 'actualizat',
-                                    'pasi', 'durata_s', 'oprire_ceruta', 'atasamente', 'fisiere', 'conversatie', 'n', 'rev', 'loc'})
+                                    'pasi', 'durata_s', 'oprire_ceruta', 'atasamente', 'fisiere', 'conversatie', 'n', 'rev', 'loc',
+                                    'clasa', 'cheie', 'repetari'})      # v1.21: alerta|info|rezultat poarta clasa (test_clase_randuri.py)
         self.assertEqual(fir[0]['butoane'], [])
 
     def test_sesiunea_si_tokenul_de_masina_citesc_la_fel(self):

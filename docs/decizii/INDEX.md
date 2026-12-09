@@ -14,6 +14,10 @@ Unde aceeași decizie a fost scrisă de două ori (o dată în `CLAUDE.md`, o da
 din `CLAUDE.md`; un fișier de aici poate descrie o stare depășită (multe chiar o fac — vezi
 toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
+## 2026-12-09
+
+- [2026-12-09 Clasa fiecarui rand din fir](2026-12-09-clasa-randurilor.md) — `GET /api/asistent` v1.21: `clasa` (decizie|aprobare|mana|jurnal), `cheie`, `repetari` pe fiecare alerta|info|rezultat si `clasa` pe `registru.items[]`, calculate de server (`blueprints/clase_randuri.py`, tabel intr-un singur loc, fara schema); o problema de jurnal care revine a doua oara in 7 zile ridica cel mai nou mesaj la `decizie` cu `escaladat: true`; `clasa`/`cheie` explicite pe `POST /fir` (400 la valoare gresita); `?dupa=` da aceleasi clase ca raspunsul complet.
+
 ## 2026-12-07
 
 - [2026-12-07 Chipul de vault pe mesaj, editarea unei note, regulile „Always allowed”](2026-12-07-chip-vault-editare-nota-reguli.md) — `ref.tip: vault` + `pagina` pe mesajul lui Ion (`/api/asistent` v1.20, calea validata cu functiile cititorului si cu excluderile celui care trimite, un singur 400 pentru invalid/exclus/inexistent); `PUT /api/vault/note` {path, content, base} (sesiune sau masina, NU dispozitivul: 401; doar `.md` existente din wiki/notes/inbox, fara tabele generate si note care se declara generate; fetch + reset, 409 cu continutul curent la `base` vechi, commit „PIF Dashboard” + push, o reincercare la push respins, 503 cu oglinda curata la orice eroare git, buget 20 s + 4 s) cu `rev` si `editable` pe GET; lacat de fisier comun pentru salvare, `sync_project_frontmatter` si reimprospatarea oglinzii; `reguli`, `la`, `anulare` si decizia `regula:<slug>` (`opreste`/`porneste`) in `/api/sistem` v1.4.
