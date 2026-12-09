@@ -380,6 +380,22 @@ class Materiale(CuAplicatia):
         self.assertEqual(self.proiect_in(j)['proiect']['locatie'], 'Pitesti')     # E-446: Torqa o scrie sub nume
         self.assertIsNone(self.proiect_in(j, 'p-sters')['proiect'])
 
+    def test_proiectul_inchis_dupa_colectare_iese_din_lista_pe_loc(self):
+        # Ion, 2026-12-09: a inchis proiectul, iar lista de materiale l-a pastrat pana la colectarea urmatoare (in delegatie, zile)
+        r = self.client.post('/api/proiecte', json={'id': PID, 'nume': 'Service ventilator', 'tip': 'Service'},
+                             headers=self.bearer())
+        self.assertIn(r.status_code, (200, 201, 409), r.get_data(as_text=True))       # 409: proiectul e deja in baza testului
+        self.pune(corp(proiect(), proiect(PID2, '26_088')))
+        self.assertEqual({p['proiect_id'] for p in self.citeste()['proiecte']}, {PID, PID2})
+        r = self.client.put('/api/proiecte/' + PID, json={'status': 'finalizat', 'data_finalizare': '2026-12-09'},
+                            headers=self.bearer())
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual([p['proiect_id'] for p in self.citeste()['proiecte']], [PID2])
+        # redeschis, revine
+        r = self.client.put('/api/proiecte/' + PID, json={'status': 'pregatire'}, headers=self.bearer())
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual({p['proiect_id'] for p in self.citeste()['proiecte']}, {PID, PID2})
+
     def test_snapshotul_de_pe_disc_nu_primeste_marcajele(self):
         self.pune(corp(proiect(termene=[termen('CT1', 'A', '2030-12-31')])))
         self.citeste()

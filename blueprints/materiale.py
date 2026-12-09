@@ -497,6 +497,10 @@ def e_vechi(generat, acum=None):
     return (acum or _acum()) > _adauga_zi_lucratoare(moment) + MARJA_VECHI
 
 
+# Statusul unui proiect inchis (labels.PROJECT_STATUSES): materialele lui nu mai sunt de urmarit.
+STATUS_INCHIS = frozenset({'finalizat'})
+
+
 def _date_proiecte(ids):
     """{id: {nume, client, locatie, status}} din baza, doar citire. O eroare de baza nu strica GET-ul."""
     if not ids:
@@ -768,6 +772,9 @@ def vedere(curent, anterior, acum=None, bife=None):
     din_baza = _date_proiecte([p['proiect_id'] for p in curent['proiecte']])
     proiecte = []
     for p in curent['proiecte']:
+        # un proiect inchis dupa colectare iese din lista acum, nu la urmatoarea colectare (care poate intarzia zile, in delegatie)
+        if (din_baza.get(p['proiect_id']) or {}).get('status') in STATUS_INCHIS:
+            continue
         q = _proiect_cu_marcaje(p, prev_pe_id.get(p['proiect_id']))
         bife_proiect = bife.get(p['proiect_id']) if isinstance(bife, dict) else None
         aplica_bife(q, bife_proiect)
