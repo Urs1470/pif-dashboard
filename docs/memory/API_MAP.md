@@ -140,19 +140,19 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 | POST | `/api/proiecte` | `create_proiect` | 120 |
 | GET | `/api/proiecte/<project_id>` | `get_proiect` | 188 |
 | PUT | `/api/proiecte/<project_id>` | `update_proiect` | 216 |
-| DELETE | `/api/proiecte/<project_id>` | `delete_proiect` | 341 |
-| GET | `/api/proiecte/<project_id>/snapshot` | `get_project_snapshot` | 392 |
-| GET | `/api/proiecte/<project_id>/implementari` | `get_implementari` | 500 |
-| POST | `/api/proiecte/<project_id>/implementari` | `create_implementare` | 511 |
-| PUT | `/api/implementari/<impl_id>` | `update_implementare` | 542 |
-| DELETE | `/api/implementari/<impl_id>` | `delete_implementare` | 589 |
-| GET | `/api/proiecte/<project_id>/stari` | `get_stari` | 615 |
-| POST | `/api/proiecte/<project_id>/stari` | `create_stare` | 627 |
-| DELETE | `/api/stari/<stare_id>` | `delete_stare` | 669 |
-| GET | `/api/sabloane` | `get_sabloane` | 729 |
-| POST | `/api/sabloane` | `create_sablon` | 740 |
-| PUT | `/api/sabloane/<sablon_id>` | `update_sablon` | 766 |
-| DELETE | `/api/sabloane/<sablon_id>` | `delete_sablon` | 792 |
+| DELETE | `/api/proiecte/<project_id>` | `delete_proiect` | 352 |
+| GET | `/api/proiecte/<project_id>/snapshot` | `get_project_snapshot` | 403 |
+| GET | `/api/proiecte/<project_id>/implementari` | `get_implementari` | 511 |
+| POST | `/api/proiecte/<project_id>/implementari` | `create_implementare` | 522 |
+| PUT | `/api/implementari/<impl_id>` | `update_implementare` | 553 |
+| DELETE | `/api/implementari/<impl_id>` | `delete_implementare` | 600 |
+| GET | `/api/proiecte/<project_id>/stari` | `get_stari` | 626 |
+| POST | `/api/proiecte/<project_id>/stari` | `create_stare` | 638 |
+| DELETE | `/api/stari/<stare_id>` | `delete_stare` | 680 |
+| GET | `/api/sabloane` | `get_sabloane` | 740 |
+| POST | `/api/sabloane` | `create_sablon` | 751 |
+| PUT | `/api/sabloane/<sablon_id>` | `update_sablon` | 777 |
+| DELETE | `/api/sabloane/<sablon_id>` | `delete_sablon` | 803 |
 
 ## blueprints/sistem.py (8 rute)
 

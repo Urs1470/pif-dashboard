@@ -90,9 +90,9 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `49:EroareCorp`, `53:_data`, `66:_data_ora`, `91:_text`, `100:_bool`, `107:_eveniment`, `150:valideaza_snapshot`, `181:_cale`, `185:_scrie_atomic`, `208:citeste_snapshot`, `227:evenimente_in_fereastra`, `253:put_calendar`
 
-## blueprints/projects.py (803 linii)
+## blueprints/projects.py (814 linii)
 
-`31:status_proiect`, `44:dosar_de_incarcari`, `72:get_proiecte`, `122:create_proiect`, `190:get_proiect`, `218:update_proiect`, `343:delete_proiect`, `394:get_project_snapshot`, `482:_impl_row`, `502:get_implementari`, `513:create_implementare`, `544:update_implementare`, `591:delete_implementare`, `617:get_stari`, `629:create_stare`, `671:delete_stare`, `687:_eroare_continut`, `715:_continut_json`, `723:_sablon`, `731:get_sabloane`, `742:create_sablon`, `768:update_sablon`, `794:delete_sablon`
+`31:status_proiect`, `44:dosar_de_incarcari`, `72:get_proiecte`, `122:create_proiect`, `190:get_proiect`, `218:update_proiect`, `354:delete_proiect`, `405:get_project_snapshot`, `493:_impl_row`, `513:get_implementari`, `524:create_implementare`, `555:update_implementare`, `602:delete_implementare`, `628:get_stari`, `640:create_stare`, `682:delete_stare`, `698:_eroare_continut`, `726:_continut_json`, `734:_sablon`, `742:get_sabloane`, `753:create_sablon`, `779:update_sablon`, `805:delete_sablon`
 
 ## blueprints/sistem.py (1022 linii)
 

@@ -135,6 +135,26 @@ class StatusulProiectului(CuAplicatia):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(self.status_in_baza(pid), 'pregatire')
 
+    def test_inchiderea_scrie_in_wiki_si_an_si_inchis(self):
+        pid = self.proiect(vault_folder='wiki/job/projects/c/p').get_json()['id']
+        import database
+        conn = database.get_db()
+        try:
+            conn.execute('UPDATE proiecte SET vault_folder = ? WHERE id = ?', ('wiki/job/projects/c/p', pid))
+            conn.commit()
+        finally:
+            conn.close()
+        with mock.patch.object(obsidian_module, 'sync_project_frontmatter') as sync:
+            r = self.client.put('/api/proiecte/' + pid, json={'status': 'finalizat', 'data_finalizare': '2026-12-08'},
+                                headers=self.bearer())
+            self.assertEqual(r.status_code, 200)
+            sync.assert_called_once_with('wiki/job/projects/c/p',
+                                         {'status': 'finalizat', 'an': '2026', 'inchis': '2026-12-08'})
+            sync.reset_mock()
+            r = self.client.put('/api/proiecte/' + pid, json={'status': 'pregatire'}, headers=self.bearer())
+            self.assertEqual(r.status_code, 200)
+            sync.assert_called_once_with('wiki/job/projects/c/p', {'status': 'pregatire'})
+
     def test_put_fara_status_nu_cere_status(self):
         pid = self.proiect().get_json()['id']
         r = self.client.put('/api/proiecte/' + pid, json={'nume': 'Nou'}, headers=self.bearer(DEVICE))

@@ -327,11 +327,22 @@ def update_proiect(project_id):
     # proiect din vault (commit + push, în fundal, best-effort). Deadline-ul a
     # plecat in v30 — nu se lua nimeni dupa el.
     if data.get('status'):
-        cursor.execute('SELECT vault_folder, status FROM proiecte WHERE id = ?', (project_id,))
+        cursor.execute('SELECT vault_folder, status, data_finalizare FROM proiecte WHERE id = ?', (project_id,))
         fresh = cursor.fetchone()
         if fresh and fresh['vault_folder']:
             from blueprints.obsidian import sync_project_frontmatter
-            sync_project_frontmatter(fresh['vault_folder'], {'status': fresh['status']})
+            campuri = {'status': fresh['status']}
+            if fresh['status'] == 'finalizat':
+                # In wiki, inchiderea are trei campuri: `status: finalizat` singur e starea pe care lintul
+                # vault-ului o refuza („inchis, dar fara `an`”) si inroseste CI-ul. `an` si `inchis` se deriva
+                # din data_finalizare, ca in pif-sync (Knowledge: tools/pif-sync.py, _inchide_in_wiki).
+                inchis = (fresh['data_finalizare'] or '').strip()[:10]
+                if re.fullmatch(r'\d{4}-\d{2}-\d{2}', inchis):
+                    campuri.update(an=inchis[:4], inchis=inchis)
+                else:
+                    campuri = None  # fara data nu se poate deriva `an`: wiki-ul ramane cum e, pif-sync semnaleaza
+            if campuri:
+                sync_project_frontmatter(fresh['vault_folder'], campuri)
 
     conn.close()
 
