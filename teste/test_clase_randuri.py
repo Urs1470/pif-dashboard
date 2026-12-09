@@ -238,17 +238,37 @@ class Escaladare(unittest.TestCase):
         self.assertEqual((r['m_4']['clasa'], r['m_4']['repetari']), ('decizie', 2))
         self.assertFalse(any('escaladat' in v for v in r.values()))
 
-    def test_acelasi_item_termen_azi_a_doua_zi_se_escaladeaza(self):
+    def test_un_task_torqa_reluat_nu_se_escaladeaza(self):
+        # taskul e in Today; cand ii trece termenul devine „restant”, deci decizie dupa tabel, nu prin escaladare
         r = self.cl(msg('m_1', 'alerta', 'ANRE', 'termen azi', 'torqa:t1', ts=z(0)),
                     msg('m_2', 'alerta', 'ANRE', 'termen azi', 'torqa:t1', ts=z(1)))
-        self.assertEqual((r['m_1']['clasa'], r['m_2']['clasa'], r['m_2']['escaladat']), ('jurnal', 'decizie', True))
+        self.assertEqual((r['m_1']['clasa'], r['m_2']['clasa'], r['m_2']['repetari']), ('jurnal', 'jurnal', 2))
+        self.assertNotIn('escaladat', r['m_2'])
         self.assertEqual(r['m_2']['cheie'], 'item:torqa:t1')
 
-    def test_limita_pe_aceeasi_masina_se_escaladeaza_pe_masini_diferite_nu(self):
+    def test_un_item_de_sistem_care_revine_se_escaladeaza(self):
+        r = self.cl(msg('m_1', 'alerta', 'Santinela', 'pica', 'sistem:santinela:x', ts=z(0)),
+                    msg('m_2', 'alerta', 'Santinela', 'pica', 'sistem:santinela:x', ts=z(1)))
+        self.assertEqual((r['m_1']['clasa'], r['m_2']['clasa'], r['m_2']['escaladat']), ('jurnal', 'decizie', True))
+
+    def test_raportul_de_noapte_din_fiecare_noapte_nu_se_escaladeaza(self):
+        r = self.cl(msg('m_1', 'info', 'Raportul de noapte', 'Noaptea trecuta: 2 lucruri facute.', ts=z(0)),
+                    msg('m_2', 'info', 'Raportul de noapte', 'Noaptea trecuta: un lucru facut.', ts=z(1)))
+        self.assertEqual([r[i]['clasa'] for i in ('m_1', 'm_2')], ['jurnal', 'jurnal'])
+        self.assertEqual(r['m_2']['repetari'], 2)
+
+    def test_o_nota_din_inbox_care_imbatraneste_nu_se_escaladeaza(self):
+        r = self.cl(msg('m_1', 'alerta', 'In inbox de 3 zile: a', 'x', 'vault:inbox/a.md', ts=z(0)),
+                    msg('m_2', 'alerta', 'In inbox de 4 zile: a', 'x', 'vault:inbox/a.md', ts=z(1)))
+        self.assertEqual([r[i]['clasa'] for i in ('m_1', 'm_2')], ['jurnal', 'jurnal'])
+
+    def test_limita_nu_se_escaladeaza_nici_pe_aceeasi_masina(self):
         r = self.cl(msg('m_1', 'info', text=LIMITA.format('IONPC'), ts=z(0)), msg('m_2', 'info', text=LIMITA.format('server'), ts=z(1)))
         self.assertEqual([r[i]['clasa'] for i in ('m_1', 'm_2')], ['jurnal', 'jurnal'])
-        r = self.cl(msg('m_1', 'info', text=LIMITA.format('IONPC'), ts=z(0)), msg('m_2', 'info', text=LIMITA.format('IONPC'), ts=z(1)))
-        self.assertEqual([r[i]['clasa'] for i in ('m_1', 'm_2')], ['jurnal', 'decizie'])
+        # limita e un anunt: nici pe aceeasi masina nu se escaladeaza, dar repetarile se numara pe masina
+        r = self.cl(msg('m_1', 'info', text=LIMITA.format('IONPC'), ts=z(0)), msg('m_2', 'alerta', text=LIMITA.format('IONPC'), ts=z(1)))
+        self.assertEqual([r[i]['clasa'] for i in ('m_1', 'm_2')], ['jurnal', 'jurnal'])
+        self.assertEqual(r['m_2']['repetari'], 2)
 
     def test_fara_cheie_repetari_e_null_si_nu_se_escaladeaza(self):
         r = self.cl(msg('m_1', 'info', 'Ceva', 'x', ts=z(0)), msg('m_2', 'info', 'Ceva', 'x', ts=z(1)))

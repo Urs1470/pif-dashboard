@@ -13,7 +13,8 @@
 #
 # Escaladarea: o problema de baza `jurnal` care apare a doua oara in 7 zile nu mai e jurnal, dar Ion e intrebat o singura data, nu de N ori:
 # cel mai nou mesaj al cheii devine `decizie` (`escaladat: true`), cele mai vechi raman `jurnal`. Doua picari la 8 zile una de alta nu se
-# escaladeaza (fiecare vede o singura aparitie in fereastra ei).
+# escaladeaza (fiecare vede o singura aparitie in fereastra ei). Cheile din `CHEI_FARA_ESCALADARE` (anunturi si mementouri, nu caderi) nu se
+# escaladeaza niciodata; `repetari` li se numara la fel.
 #
 # Tabelul claselor de baza sta aici, o singura data (`clasa_de_baza`, `_dupa_item`). Un mesaj care poarta deja `clasa` si/sau `cheie` valide in
 # documentul stocat (le pune `POST /api/asistent/fir`) le pastreaza pe acelea, nu pe ale tabelului. Orice `alerta` pe care tabelul n-o
@@ -154,6 +155,12 @@ def clasa_item(it):
     return _dupa_item(it['id'], _norm(it.get('de_ce'))) or _implicit('rezultat' if it.get('sursa') == 'claude' else 'alerta')
 
 
+# Ce nu se escaladeaza, fiindca repetarea nu e o problema care pica a doua oara: limita contului Max e un anunt, un task Torqa se
+# reposteaza cand ii trece termenul (iar „restant” e deja decizie), o nota din inbox cand ii creste varsta, raportul de noapte vine
+# in fiecare noapte (o nereusita din el e in registru, cu cheia ei).
+CHEI_FARA_ESCALADARE = ('limita:', 'item:torqa:', 'item:vault:', 'noapte:')
+
+
 def clasifica(mesaje):
     """{id: {clasa, cheie, repetari[, escaladat]}} pentru mesajele `alerta|info|rezultat` din lista `mesaje` (dict-uri, in ordinea firului);
     celelalte nu apar. `repetari` si escaladarea se socotesc doar pe lista primita: pentru o vedere partiala (delta) apelantul da fereastra
@@ -187,6 +194,6 @@ def clasifica(mesaje):
             lista = momente[cheie]
             repetari = bisect.bisect_right(lista, moment) - bisect.bisect_left(lista, moment - FEREASTRA)
         iesire[id_] = {'clasa': clasa, 'cheie': cheie, 'repetari': repetari}
-        if clasa == 'jurnal' and repetari >= 2 and ultimul[cheie] == ix:
+        if clasa == 'jurnal' and repetari >= 2 and ultimul[cheie] == ix and not cheie.startswith(CHEI_FARA_ESCALADARE):
             iesire[id_].update(clasa='decizie', escaladat=True)
     return iesire
