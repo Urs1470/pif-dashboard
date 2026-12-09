@@ -28,6 +28,11 @@
 # noua (`mentine_bife`). Aceeasi colectare scoate bifele articolelor si proiectelor iesite din snapshot.
 # Decizia: docs/decizii/2026-11-25-materiale-bifa.md.
 #
+# Incercarea esuata (2026-12-09): cand PC-ul de job n-are retea (in deplasare, fara VPN) sau colectarea pica, colectorul
+# raporteaza asta la `PUT /api/materiale/incercare` ({la, rezultat, mesaj}); se scrie ca `incercare.json`, langa
+# snapshot, cu acelasi scriitor atomic. `GET /api/materiale` o arata (`incercare`) doar cat e mai noua decat `generat`:
+# o colectare reusita o ascunde singura, fara cod in plus la PUT.
+#
 # Colectorul inca evolueaza (LM-urile din E100 abia urmeaza), deci validarea e toleranta: campurile
 # din contract au tipul verificat, cele in plus se pastreaza cum vin.
 
@@ -75,6 +80,10 @@ CHEIE_BIFE = 'materiale_bife'
 NIVEL_BIFA = materiale_alerte.NIVEL_BIFA
 STARI_IN_CURS = ('in_tranzit', 'confirmat', 'comandat', 'din_stoc', 'necomandat')
 MAX_CORP_BIFA = 16 * 1024
+INCERCARE = 'incercare.json'
+MAX_CORP_INCERCARE = 4 * 1024
+MAX_MESAJ_INCERCARE = 300
+REZULTATE_INCERCARE = ('fara-retea', 'eroare')
 
 TIPURI_MAIL = ('comanda_mail', 'stare_lm', 'livrare', 'alt')
 _RE_ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
@@ -318,6 +327,51 @@ def _citeste(nume):
         logger.warning('Materiale: %s are alta forma decat cea scrisa; se ignora', nume)
         return None, None
     return snapshot, octeti
+
+
+def valideaza_incercare(corp):
+    """Corpul `PUT /api/materiale/incercare` -> {la, rezultat, mesaj} (cheile necunoscute se pierd; `mesaj` taiat de
+    spatii, null cand lipseste sau e gol). Ridica `EroareCorp` cu calea campului."""
+    if not isinstance(corp, dict):
+        raise EroareCorp('corpul trebuie sa fie un obiect JSON')
+    la = corp.get('la')
+    if _data_ora(la) is None:
+        raise EroareCorp('la: trebuie sa fie data si ora ISO cu offset, ex. 2026-12-09T13:00:05+02:00')
+    rezultat = corp.get('rezultat')
+    if not isinstance(rezultat, str) or rezultat not in REZULTATE_INCERCARE:
+        raise EroareCorp('rezultat: una din %s' % '|'.join(REZULTATE_INCERCARE))
+    mesaj = corp.get('mesaj')
+    if mesaj is not None:
+        if not isinstance(mesaj, str):
+            raise EroareCorp('mesaj: trebuie sa fie text sau null')
+        mesaj = mesaj.strip()
+        if len(mesaj) > MAX_MESAJ_INCERCARE:
+            raise EroareCorp('mesaj: maximum %d de caractere' % MAX_MESAJ_INCERCARE)
+    return {'la': la, 'rezultat': rezultat, 'mesaj': mesaj or None}
+
+
+def _citeste_incercare():
+    """Incercarea stocata, sau None daca lipseste, nu se poate citi ori nu mai respecta forma scrisa."""
+    try:
+        with open(_cale(INCERCARE), 'rb') as fh:
+            stocat = json.loads(fh.read().decode('utf-8'))
+        return valideaza_incercare(stocat)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError):        # EroareCorp e un ValueError
+        logger.warning('Materiale: %s nu se poate citi; se ignora', INCERCARE, exc_info=True)
+        return None
+
+
+def incercare_de_aratat(curent):
+    """Incercarea stocata cand `la` e strict dupa `generat` al snapshot-ului curent (comparate ca date cu fus), altfel None.
+    Fara snapshot curent, orice incercare valida se arata: nu mai e ce s-o ascunda."""
+    incercare = _citeste_incercare()
+    if incercare is None:
+        return None
+    if curent is not None and not _data_ora(incercare['la']) > _data_ora(curent['generat']):
+        return None
+    return incercare
 
 
 # --------------------------------------------------------------------------- marcajele
@@ -811,10 +865,44 @@ def put_materiale():
 @login_required
 def get_materiale():
     """Ultima colectare, cu marcajele fata de ultima colectare dintr-o zi anterioara. Fara
-    colectare (sau cu fisierul stricat): `generat` null, `proiecte` [], tot 200."""
+    colectare (sau cu fisierul stricat): `generat` null, `proiecte` [], tot 200. `incercare`: ultima incercare esuata a
+    colectorului cat e mai noua decat `generat`, altfel null (`incercare_de_aratat`)."""
     curent, _ = _citeste(CURENT)
     anterior, _ = _citeste(ANTERIOR) if curent is not None else (None, None)
-    return jsonify(vedere(curent, anterior, bife=citeste_bife() if curent is not None else None))
+    raspuns = vedere(curent, anterior, bife=citeste_bife() if curent is not None else None)
+    raspuns['incercare'] = incercare_de_aratat(curent)
+    return jsonify(raspuns)
+
+
+@materiale_bp.route('/api/materiale/incercare', methods=['PUT'])
+@login_required
+def put_incercare():
+    """Colectorul raporteaza o incercare esuata: `{la, rezultat: "fara-retea"|"eroare", mesaj?}` (`la` ISO cu offset, `mesaj`
+    cel mult 300 de caractere). Aceeasi autentificare ca `PUT /api/materiale` (sesiune sau Bearer `PIF_API_TOKEN`; tokenul de
+    dispozitiv doar citeste, `DEVICE_TOKEN_READ_ONLY`). Cheile necunoscute se pierd; 400 cu calea campului la corp invalid.
+    Se scrie ca `incercare.json` (atomic) si inlocuieste incercarea de dinainte; aceeasi cerere de doua ori lasa acelasi fisier.
+    Nu atinge snapshot-ul. `GET /api/materiale` o arata cat e mai noua decat `generat`.
+    Raspuns: {ok: true, incercare: {la, rezultat, mesaj}}."""
+    if request.content_length is not None and request.content_length > MAX_CORP_INCERCARE:
+        return jsonify({'error': 'corp prea mare'}), 413
+    brut = request.stream.read(MAX_CORP_INCERCARE + 1)
+    if len(brut) > MAX_CORP_INCERCARE:
+        return jsonify({'error': 'corp prea mare'}), 413
+    try:
+        corp = json.loads(brut.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return jsonify({'error': 'Body JSON invalid sau lipsa'}), 400
+    try:
+        incercare = valideaza_incercare(corp)
+    except EroareCorp as e:
+        logger.warning('Materiale: incercare respinsa: %s', e)
+        return jsonify({'error': str(e)}), 400
+    try:
+        _scrie_atomic(INCERCARE, json.dumps(incercare, ensure_ascii=False).encode('utf-8'))
+    except OSError:
+        logger.exception('Materiale: scrierea incercarii a esuat pe disc')
+        return jsonify({'error': 'Eroare pe disc la salvarea incercarii.'}), 500
+    return jsonify({'ok': True, 'incercare': incercare})
 
 
 def _eroare_bifa(mesaj, status):

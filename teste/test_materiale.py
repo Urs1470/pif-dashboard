@@ -278,7 +278,8 @@ class Materiale(CuAplicatia):
     # ----------------------------------------------------------------------- GET si rotatia
 
     def test_fara_snapshot_sau_cu_fisier_stricat_get_da_200_gol(self):
-        gol = {'generat': None, 'comparat_cu': None, 'vechi': True, 'sursa': {}, 'proiecte': [], 'pontaj_mele': None}
+        gol = {'generat': None, 'comparat_cu': None, 'vechi': True, 'sursa': {}, 'proiecte': [], 'pontaj_mele': None,
+               'incercare': None}
         self.assertEqual(self.citeste(), gol)
         os.makedirs(self.dir)
         with open(os.path.join(self.dir, 'snapshot.json'), 'w', encoding='utf-8') as fh:

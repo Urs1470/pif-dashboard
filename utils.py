@@ -202,8 +202,8 @@ DEVICE_TOKEN_DENIED = (
 # `/api/obsidian/note` a plecat pe 2026-12-06 (alias al lui `/api/vault/note`, iar Obsidian e retras). Ce nota se da dispozitivului
 # hotaraste lista de excluderi din vault (`references/vault-exclude.txt`, `_exclus` in `blueprints/obsidian.py`), nu lista asta.
 # `/api/materiale`: Torqa citeste centralizatorul; snapshot-ul il scrie doar colectorul de pe
-# PC-ul de job (blueprints/materiale.py).
-DEVICE_TOKEN_READ_ONLY = ('/api/materiale',)
+# PC-ul de job (blueprints/materiale.py); la fel incercarea esuata (`PUT /api/materiale/incercare`).
+DEVICE_TOKEN_READ_ONLY = ('/api/materiale', '/api/materiale/incercare')
 # La fel, pentru rute cu parametru in cale (potrivirea exacta de mai sus nu le prinde): cititorul de vault din Torqa
 # (`blueprints/vault.py`: `/api/vault/tree|note|search|term|link`, `/vault-file/<cale>`). Prefixul `/vault-file/` nu prinde
 # `/vault-file` si nici `/pdfjs/` (viewerul, cod static); orice metoda alta decat GET/HEAD/OPTIONS e refuzata dispozitivului.
