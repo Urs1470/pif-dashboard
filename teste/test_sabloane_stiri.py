@@ -526,7 +526,7 @@ class RefStiri(CuStiri):
     def test_get_anunta_stiri(self):
         for token in (DEVICE, FULL):
             v = self.client.get('/api/asistent', headers=self.h(token)).get_json()
-            self.assertEqual(v['ref_tipuri'][-1], 'stiri')
+            self.assertEqual(v['ref_tipuri'][-2:], ['stiri', 'stiri-articol'])
 
     def test_mesajul_lui_ion_cu_ref_stiri_de_pe_dispozitiv_si_de_pe_masina(self):
         for token in (DEVICE, FULL):

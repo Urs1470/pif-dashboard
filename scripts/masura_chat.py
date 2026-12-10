@@ -18,7 +18,7 @@ import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 
-LOCURI = ('chat', 'lucru', 'activitate', 'sistem', 'idei')
+LOCURI = ('chat', 'lucru', 'activitate', 'sistem', 'idei', 'stiri')
 TINTA_MEDIANA = 140
 
 

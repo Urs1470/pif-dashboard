@@ -16,6 +16,7 @@ toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
 ## 2026-12-10
 
+- [2026-12-10 Cititorul de articole din News](2026-12-10-reader-articole.md) — schema v52: tabelele `stiri_articole` (itemii adunati de rulant pentru un sablon, cu citit, Read later, rezumat) si `stiri_evidentieri` (pasaje marcate cu nota), rutele `/api/stiri/articole*` (preluare doar masina, lista cu cursor, PATCH citit/salvat, evidentieri, `rezuma`), `loc: stiri` si `ref.tip: stiri-articol` in firul asistentului; Ion a ales motorul A (sabloanele sunt feed-uri, articolele pe server); aditiva.
 - [2026-12-10 Sabloane de stiri pe server](2026-12-10-sabloane-stiri.md) — schema v51: tabela `sabloane_stiri` (sabloanele paginii News din Torqa si cererile lui Torq, cu `stirile-zilei` sadit), rutele `/api/stiri/sabloane*` (CRUD, `ruleaza`, `PUT .../rulare` doar masina) si `GET /api/stiri/rezultate`, `ref.tip: stiri` in firul asistentului; aditiva, APK-ul instalat nu o foloseste.
 
 ## 2026-12-09

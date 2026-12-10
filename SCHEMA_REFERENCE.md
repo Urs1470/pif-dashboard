@@ -202,7 +202,7 @@ tokenul de dispozitiv le poate folosi pe toate in afara de `PUT .../rulare`. Ero
 | `GET /api/stiri/sabloane` | 200 `{"sabloane": [obiect]}`, `sablon` inaintea lui `cerere`, apoi `ordine`, `creat` |
 | `POST /api/stiri/sabloane` `{id?, tip?, nume, cerinta?, surse?, sectiuni?, fereastra_ore?, program?, ordine?, context?}` | 201 obiectul; 409 `{"error": "Exista deja", "id"}` la acelasi id (clientul trece pe PUT); 400 |
 | `PUT /api/stiri/sabloane/<id>` (merge partial: nume, cerinta, surse, sectiuni, fereastra_ore, program, ordine, tip) | 200 obiectul; 404; 400. Pe `stirile-zilei` (sistem) tipul nu se schimba, `surse` si `sectiuni` se ignora |
-| `DELETE /api/stiri/sabloane/<id>` | 204; 404; 409 pe sablonul sistem |
+| `DELETE /api/stiri/sabloane/<id>` | 204; 404; 409 pe sablonul sistem. Din v52 sterge si articolele sablonului, in afara de cele salvate sau cu evidentieri |
 | `POST /api/stiri/sabloane/<id>/ruleaza` | 200: `cerut_la` = acum, `rulare` = `{stare: asteapta, la}`; 409 `Ruleaza deja` cat `rulare.stare` e `lucreaza` de sub 45 de minute; 404 |
 | `PUT /api/stiri/sabloane/<id>/rulare` `{stare, masina?, mesaj_id?, eroare?}` | doar masina/sesiune (dispozitiv 403); 200 obiectul, `rulare` = corpul + `la`; `stare` in `asteapta\|lucreaza\|gata\|esuat`; `mesaj_id` e id-ul mesajului din fir (`m_<hex>`) sau un intreg sau null |
 | `GET /api/stiri/rezultate?sablon=&zile=` | 200 `{"rezultate": [{id, at, titlu, text, has_detalii, sablon, loc}]}`: mesajele `rezultat` ale asistentului cu `ref` `{tip: stiri, id}` si cele vechi fara `ref` cu titlul „Știrile zilei, …”; fara „(probă)”; cele mai noi intai; `zile` 1-60 (14), `sablon` optional |
@@ -212,6 +212,31 @@ Obiectul: coloanele tabelei, cu `surse`, `sectiuni`, `program`, `context`, `rula
 `program`: `{tip: manual}`, `{tip: zilnic, ora: HH:MM}` sau `{tip: saptamanal, ora, zi 1-7}` (1 = luni, ora Europe/Chisinau). Campurile necunoscute dau 400; cele doar de citire
 (`id`, `sistem`, `context`, `cerut_la`, `rulare`, `creat`, `modificat`) se pot retrimite si se ignora la PUT. Chipul din chat: `ref.tip = stiri` pe `POST /api/asistent/fir`.
 Decizia: `docs/decizii/2026-12-10-sabloane-stiri.md`.
+
+## Articolele din News — `/api/stiri/articole*` (v52, din 2026-12-10)
+
+Cititorul din Torqa: un sablon de stiri (`tip: sablon`) e un feed, iar rulantul din Knowledge (`tools/stiri_zilnic.py`) isi pune itemii adunati aici ca ARTICOLE;
+citit, „Read later”, evidentierile cu nota si rezumatul lui Torq stau pe server. Doua tabele (coloanele: `docs/memory/DB_MAP.md`):
+`stiri_articole` (un rand pe articol; `id` = `a_` + 16 cifre hex din sha1(`sablon` + `\n` + `url`), UNIQUE(`sablon`, `url`), fara cheie straina spre sablon, ca
+articolele salvate sa ramana dupa stergerea lui) si `stiri_evidentieri` (un rand pe pasaj marcat, `id` = `e_` + 12 hex, sterse odata cu articolul). Toate rutele au
+`login_required`; tokenul de dispozitiv le poate folosi pe toate in afara de `POST /api/stiri/articole`. Eroarea e `{"error": text}`. Retentie: la fiecare
+`POST /api/stiri/articole` pleaca articolele cu `adus` mai vechi de 30 de zile, nesalvate si fara evidentieri. Tabelele nu sunt in `TABELE_BACKUP`.
+
+| ruta | raspuns |
+|---|---|
+| `POST /api/stiri/articole` `{sablon, articole: [{url, titlu, sursa, tip_sursa, grup?, extras?, continut?, autor?, publicat?, scor?, comentarii?}]}` | DOAR masina/sesiune (dispozitiv 403); 200 `{adaugate, actualizate, ignorate}`; pana la 300 de articole (400 peste); upsert dupa (`sablon`, `url`): unul nou intra cu `adus` = acum, unul existent isi primeste `titlu`, `extras`, `scor`, `comentarii` si `continut` doar daca cel nou e mai lung (citit, salvat, rezumat si evidentierile nu se ating); articolul nevalid se sare si se numara la `ignorate`; textele prea lungi se taie (titlu 300, extras 400, continut 20000, autor/sursa/grup 80), URL-ul de peste 600 de caractere sau fara http(s) nu e valid; `publicat` ISO cu fus, pastrat in UTC cu `Z`; 404 sablon necunoscut; 400 corp gresit |
+| `GET /api/stiri/articole?sablon=&vedere=&inainte=&limita=` | 200 `{articole: [{id, sablon, grup, sursa, tip_sursa, url, titlu, extras, autor, publicat, adus, scor, comentarii, citit, salvat, are_rezumat, evidentieri}], urmator, numar: {necitite, salvate, evidentiate, pe_sablon}}`; `vedere` = `necitite` (implicit) \| `toate` \| `salvate` \| `evidentiate`; ordinea `COALESCE(publicat, adus)` descrescator, apoi `id` descrescator; `inainte` = cursorul opac din `urmator` (`null` la ultima pagina); `limita` 1-100 (50); `numar` e pe tot depozitul, nu pe pagina (`pe_sablon` are si sabloanele cu 0 necitite); `evidentieri` = cate; 400 la parametru gresit |
+| `GET /api/stiri/articole/<id>` | 200 randul din lista plus `continut`, `rezumat`, `rezumat_la`, `rezumat_cerut` (cerut, inca nescris) si `evidentieri: [{id, text, inainte, dupa, nota, creat, modificat}]` (cele vechi intai); 404 |
+| `PATCH /api/stiri/articole/<id>` `{citit?, salvat?}` (booleeni; `PUT` la fel) | 200 randul din lista; pune momentul (acum) sau il scoate; aceeasi valoare a doua oara nu schimba nimic (momentul ramane cel dintai); 400 corp gol, camp necunoscut sau ne-boolean; 404 |
+| `POST /api/stiri/articole/citite` `{sablon?, pana_la}` | 200 `{marcate: n}`: necititele cu `COALESCE(publicat, adus) <= pana_la` (ISO 8601), ale sablonului dat sau ale tuturor; repetat da `marcate: 0`; 400 |
+| `POST /api/stiri/articole/<id>/evidentieri` `{text, inainte?, dupa?, nota?}` | 201 `{id, text, inainte, dupa, nota, creat, modificat}`; `text` 1-2000 (exact, cu spatii), `inainte`/`dupa` taiate la 40 de caractere spre pasaj, `nota` pana la 2000; aceeasi selectie (acelasi text si context) a doua oara: 200 cu evidentierea existenta, fara a doua; 404 articol; 400 |
+| `PATCH /api/stiri/evidentieri/<id>` `{nota: text \| null}` (`PUT` la fel) | 200 evidentierea; o nota goala = fara nota; 404; 400 |
+| `DELETE /api/stiri/evidentieri/<id>` | 204; a doua oara 404 |
+| `POST /api/stiri/articole/<id>/rezuma` (`?din_nou=1`) | 202 `{mesaj_id}`: scrie in firul asistentului, prin aceeasi magazie ca `POST /api/asistent/fir` (aceeasi limita de 30 pe ora, 429), un mesaj al lui Ion cu `loc: stiri`, text „Rezumă articolul: <titlu>” si `ref` `{tip: stiri-articol, id, titlu}`; cat cererea asteapta (sub 3 minute) acelasi `mesaj_id`, fara mesaj nou; 409 daca exista rezumat (`?din_nou=1` il goleste si cere altul); 404. Raspunsul `raspuns` al asistentului la acel mesaj (fara linia finala `SUGESTII:`) intra singur in `rezumat`; Torqa citeste `GET .../<id>` din 3 in 3 secunde |
+
+Firul asistentului: `loc` primeste valoarea `stiri` (un raspuns mosteneste locul parintelui, deci rezumatul nu apare in chat) si `ref.tip` primeste `stiri-articol` (`id` =
+id-ul articolului, `titlu` <= 140, `citat` optional <= 1000 de caractere: textul selectat de Ion, doar la acest tip; stocat si intors mereu, `null` cand lipseste).
+„Ask Torq” dintr-un articol e un mesaj obisnuit (`loc: chat`) cu acelasi `ref`. Decizia: `docs/decizii/2026-12-10-reader-articole.md`.
 
 ## Ce nu mai exista
 

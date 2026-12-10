@@ -383,7 +383,7 @@ class Vedere(Baza):
     def test_fara_registru_totul_e_gol(self):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
-                             'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri'],
+                             'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol'],
                              'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru'],
                              'fir_rev': 0, 'fir_delta': False,
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
@@ -1751,7 +1751,7 @@ class RefTaskProiectV16(Baza):
 
     def test_get_anunta_tipurile_de_ref(self):
         tipuri = self.vedere()['ref_tipuri']
-        self.assertEqual(tipuri, ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri'])
+        self.assertEqual(tipuri, ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol'])
         self.assertEqual(self.vedere(FULL)['ref_tipuri'], tipuri, 'la fel si cu tokenul de masina')
 
     def test_task_si_proiect_se_stocheaza_si_se_intorc_cum_au_fost_trimise(self):
@@ -1830,9 +1830,9 @@ class RefVaultV120(Baza):
 
     def test_get_anunta_vault_in_ref_tipuri(self):
         for token in (DEVICE, FULL):
-            self.assertEqual(self.vedere(token)['ref_tipuri'][-2], 'vault')
+            self.assertEqual(self.vedere(token)['ref_tipuri'][-3], 'vault')
             self.assertEqual(self.vedere(token)['ref_tipuri'],
-                             ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri'])
+                             ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol'])
 
     def test_nota_se_stocheaza_si_se_intoarce_peste_tot(self):
         for token in (DEVICE, FULL):
@@ -5119,7 +5119,7 @@ class CapabilitatiV17(Baza):
         for token in (DEVICE, FULL):
             v = self.vedere(token)
             self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru'])
-            self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri'])
+            self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol'])
 
     def test_un_client_vechi_scrie_ca_inainte(self):
         r = self.client.post('/api/asistent/fir', json={'text': 'Fa-mi un rezumat'}, headers=self.h(DEVICE))

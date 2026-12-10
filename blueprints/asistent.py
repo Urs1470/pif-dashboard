@@ -137,6 +137,13 @@
 # (fara verificare in baza: un sablon sters nu invalideaza mesajele vechi), `titlu` obligatoriu (<= 140, ex. „Știrile zilei · 10 dec”). Acelasi corp ca la
 # celelalte tipuri (fara `pagina`), pe mesajul lui Ion (dispozitiv sau masina) si pe cel al asistentului. `ref_tipuri` il anunta; fara schema noua.
 #
+# v1.23 (cititorul de articole din News; decizia 2026-12-10-reader-articole.md): `loc` primeste valoarea `stiri` (cererea de rezumat a unui articol si raspunsul lui Torq;
+# un raspuns mosteneste locul parintelui, deci ramane in afara chatului; plafonul 300 ca la celelalte locuri non-chat), iar `ref.tip` primeste `stiri-articol`: `id` = id-ul
+# articolului din `stiri_articole`, `titlu` (<= 140) si `citat` (optional, <= 1000: textul selectat de Ion; doar la acest tip, la altul e camp necunoscut; stocat si
+# intors mereu cu cheia `citat`, null cand lipseste). Mesajul cu `loc: stiri` il scrie `POST /api/stiri/articole/<id>/rezuma` (blueprints/stiri_articole.py) prin
+# aceeasi magazie a firului ca `POST /fir`; cand raspunsul `raspuns` al asistentului (cu `raspuns_la` = acel mesaj) intra in fir, textul lui (fara linia finala `SUGESTII:`)
+# se copiaza in `stiri_articole.rezumat` (blueprints/stiri_rezumat.py), in aceeasi tranzactie. Aditiv; schema v52 e a articolelor, nu a firului.
+#
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
 
@@ -170,7 +177,7 @@ except ImportError:                               # Windows
 from flask import Blueprint, Response, g, jsonify, request, send_file, session, stream_with_context
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from blueprints import asistent_fir, asistent_loc, clase_randuri, fcm
+from blueprints import asistent_fir, asistent_loc, clase_randuri, fcm, stiri_rezumat
 from blueprints.sistem import EroareCorp, _corp_json as _corp_json_brut, _lista, _obiect, _text
 from utils import get_app_setting, login_required, set_app_setting, UPLOAD_FOLDER
 
@@ -291,9 +298,10 @@ MAX_TEXT_MESAJ, MAX_TITLU_MESAJ = 2000, 140               # v1.5: limitele textu
 MASINI = (('server', 'Server'), ('pc-job', 'PC job'), ('ionpc', 'IONPC'))   # ordinea din `masini`
 IDS_MASINI = tuple(m for m, _ in MASINI)
 TINTE = ('auto',) + IDS_MASINI
-TIPURI_REF = ('item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri')   # v1.6: 'task' si 'proiect' (asistentul din orice ecran Torqa); v1.20: 'vault'; v1.22: 'stiri'
+TIPURI_REF = ('item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol')   # v1.6: 'task' si 'proiect' (asistentul din orice ecran Torqa); v1.20: 'vault'; v1.22: 'stiri'; v1.23: 'stiri-articol'
 MAX_ID_REF, MAX_ID_REF_VAULT = 160, 400             # v1.20: `ref.id` al tipului `vault` e o cale din vault; la celelalte tipuri e un id
 MAX_PAGINA_REF = 100000                             # v1.20: `ref.pagina` (doar la `vault`); o garda de tip, nu o regula de produs
+MAX_CITAT_REF = 1000                                # v1.23: `ref.citat` (doar la `stiri-articol`): textul selectat de Ion
 MODURI_REF = ('discuta', 'raspuns')
 BUTOANE = ('claude', 'gata', 'amana', 'ignora', 'deschide')
 BUTOANE_ACTIUNE = ACTIUNI_ITEM                    # butoanele care sunt actiuni (`deschide` doar deschide)
@@ -342,7 +350,7 @@ CAMPURI_PROPUNERE = frozenset(('actiune', 'descriere'))
 CAMPURI_RASPUNS_CARD = frozenset(('raspuns', 'motiv'))
 CAMPURI_VOCE = frozenset(('conversatie', 'randuri'))
 CAMPURI_RAND_VOCE = frozenset(('n', 'cine', 'text'))
-CAMPURI_REF = frozenset(('tip', 'id', 'titlu', 'sursa', 'masina', 'mod', 'pagina'))   # `pagina`: doar la tipul `vault` (v1.20)
+CAMPURI_REF = frozenset(('tip', 'id', 'titlu', 'sursa', 'masina', 'mod', 'pagina', 'citat'))   # `pagina`: doar la tipul `vault` (v1.20); `citat`: doar la `stiri-articol` (v1.23)
 CAMPURI_OPTIUNE = frozenset(('id', 'eticheta'))
 CAMPURI_PREZENTA = frozenset(('activ', 'idle_s', 'versiune', 'claude', 'resurse'))
 CAMPURI_CLAUDE = frozenset(('logat', 'expira', 'verificat'))
@@ -707,6 +715,8 @@ def _ref(v, cale, dispozitiv=False):
     tip = _enum(v, 'tip', cale, TIPURI_REF)
     if 'pagina' in v and tip != 'vault':
         raise EroareCorp('%s.pagina: camp necunoscut la tipul %s' % (cale, tip))
+    if 'citat' in v and tip != 'stiri-articol':
+        raise EroareCorp('%s.citat: camp necunoscut la tipul %s' % (cale, tip))
     id_ = _text(v, 'id', cale, MAX_ID_REF_VAULT if tip == 'vault' else MAX_ID_REF, nevid=True)
     _fara_control(id_, '%s.id' % cale)
     if tip == 'vault':
@@ -720,6 +730,11 @@ def _ref(v, cale, dispozitiv=False):
     ref = {'tip': tip, 'id': id_, 'titlu': titlu, 'sursa': sursa, 'masina': masina, 'mod': mod}
     if tip == 'vault':
         ref['pagina'] = _intreg(v, 'pagina', cale, 1, MAX_PAGINA_REF) if v.get('pagina') is not None else None
+    if tip == 'stiri-articol':
+        citat = _text(v, 'citat', cale, MAX_CITAT_REF, nevid=True) if v.get('citat') is not None else None
+        if citat is not None:
+            _fara_control(citat.replace('\n', ' ').replace('\t', ' ').replace('\r', ' '), '%s.citat' % cale)
+        ref['citat'] = citat
     return ref
 
 
@@ -2818,6 +2833,42 @@ def post_actiune():
     return jsonify({'uid': rand['uid']}), 201
 
 
+def _prea_multe_mesaje_ion(fir, acum):
+    """Limita de 30 de mesaje ale lui Ion pe ora (`MESAJE_PE_ORA`), pe tranzactia de scriere `fir`: None cand mai incape unul, altfel raspunsul 429
+    cu `Retry-After`. Mesajele din transcrierea vocala (v1.8) au limita lor (`voce=False`: doar mesajele obisnuite ale lui Ion). O folosesc
+    `POST /fir` si cererea de rezumat a unui articol (`blueprints/stiri_articole.py`): amandoua trezesc conducatorul."""
+    recente = sorted(m for m in map(_moment_sau_none, asistent_fir.ts_recente(fir.conn, _de_la_ora(acum), voce=False))
+                     if m is not None and m > acum - timedelta(hours=1))
+    if len(recente) >= MESAJE_PE_ORA:
+        # Se elibereaza un loc cand iese din fereastra al (len - 29)-lea cel mai vechi.
+        asteapta = int((recente[len(recente) - MESAJE_PE_ORA] + timedelta(hours=1) - acum).total_seconds()) + 1
+        return _eroare(429, 'prea multe mesaje (maxim %d pe ora)' % MESAJE_PE_ORA, **{'Retry-After': max(1, asteapta)})
+    return None
+
+
+def _rand_ion(fir, acum, text, sursa, raspuns_la, via, ref, tinta, alegere, atasamente, loc=None):
+    """Randul unui mesaj nou al lui Ion (stare `nou`: il preia conducatorul), cu id liber in tranzactia `fir`; il declara apelantul cu `fir.adauga`.
+    `loc` explicit (doar cererea de rezumat, `stiri`) bate regulile din `asistent_loc`, care la un mesaj al lui Ion dau mereu `chat`."""
+    rand = {'id': _id_mesaj(fir), 'ts': _z(acum), 'cine': 'ion', 'tip': 'mesaj', 'titlu': None,
+            'text': text, 'sursa': sursa, 'item_id': None, 'task_id': None, 'link': None,
+            'butoane': [], 'raspuns_la': raspuns_la, 'stare': 'nou', 'stare_detaliu': None, 'via': via,
+            'ref': ref, 'tinta': tinta, 'alegere': alegere, 'atasamente': atasamente}
+    if loc is not None:
+        rand['loc'] = loc
+    return rand
+
+
+def pune_mesaj_ion(fir, acum, text, ref, via, loc):
+    """Cererea scrisa de server in numele lui Ion (rezumatul unui articol): aceeasi limita pe ora si acelasi rand ca la `POST /fir`, scris cu
+    `fir.adauga` in tranzactia apelantului (`_fir_scriere()`), deci conducatorul o vede ca pe orice mesaj `nou`. Intoarce (rand, None) sau (None, 429)."""
+    depasit = _prea_multe_mesaje_ion(fir, acum)
+    if depasit is not None:
+        return None, depasit
+    rand = _rand_ion(fir, acum, text, 'scris', None, via, ref, 'auto', None, [], loc)
+    fir.adauga(rand)
+    return rand, None
+
+
 def _fir_ion(corp, via):
     """Mesajul lui Ion (sesiune, dispozitiv sau masina cu cine=ion). `via` il pune serverul, nu clientul:
     asistentul afla de unde vine mesajul. 201 {id} / 400 / 429."""
@@ -2856,17 +2907,10 @@ def _fir_ion(corp, via):
                 ids = [o.get('id') for o in intrebare.get('optiuni') or [] if isinstance(o, dict)]
                 if alegere not in ids:
                     return _eroare(400, 'corpul.alegere: una din %s' % '|'.join(map(str, ids)))
-            # randurile din transcrierea vocala (v1.8) au limita lor (`voce=False`: doar mesajele obisnuite ale lui Ion)
-            recente = sorted(m for m in map(_moment_sau_none, asistent_fir.ts_recente(fir.conn, _de_la_ora(acum), voce=False))
-                             if m is not None and m > acum - timedelta(hours=1))
-            if len(recente) >= MESAJE_PE_ORA:
-                # Se elibereaza un loc cand iese din fereastra al (len - 29)-lea cel mai vechi.
-                asteapta = int((recente[len(recente) - MESAJE_PE_ORA] + timedelta(hours=1) - acum).total_seconds()) + 1
-                return _eroare(429, 'prea multe mesaje (maxim %d pe ora)' % MESAJE_PE_ORA, **{'Retry-After': max(1, asteapta)})
-            rand = {'id': _id_mesaj(fir), 'ts': _z(acum), 'cine': 'ion', 'tip': 'mesaj', 'titlu': None,
-                    'text': text, 'sursa': sursa, 'item_id': None, 'task_id': None, 'link': None,
-                    'butoane': [], 'raspuns_la': raspuns_la, 'stare': 'nou', 'stare_detaliu': None, 'via': via,
-                    'ref': ref, 'tinta': tinta, 'alegere': alegere, 'atasamente': atasamente}
+            depasit = _prea_multe_mesaje_ion(fir, acum)
+            if depasit is not None:
+                return depasit
+            rand = _rand_ion(fir, acum, text, sursa, raspuns_la, via, ref, tinta, alegere, atasamente)
             if intrebare is not None:
                 intrebare['raspuns'] = {'optiune': alegere, 'ts': rand['ts']}
                 fir.salveaza(intrebare)                       # intai intrebarea, apoi mesajul: `rev` creste in ordinea firului
@@ -2972,6 +3016,8 @@ def _fir_asistent(corp):
             if atasamente:                                         # ca `carduri`: mesajele fara atasamente isi pastreaza randul de pe disc
                 rand['atasamente'] = atasamente
             fir.adauga(rand)
+            if raspuns_la is not None and tip == stiri_rezumat.TIP_RASPUNS:
+                stiri_rezumat.copiaza(fir.conn, raspuns_la, text, rand['ts'])      # v1.23: raspunsul la o cerere de rezumat din News intra si in `stiri_articole.rezumat`
             if detalii is not None:
                 # Fisierul se scrie cat tranzactia tine blocarea de scriere, inainte de COMMIT; daca scrierea fisierului sau COMMIT-ul pica,
                 # fisierul se scoate mai jos si cererea da 500 fara urme (asistentul reincearca); un fir fara fisier ar fi un mesaj fara

@@ -660,6 +660,162 @@ class MigrareaV51(CuBazaNoua):
         self.assertIn('mine', r)
 
 
+class MigrareaV52(CuBazaNoua):
+    """v51 -> v52: tabelele `stiri_articole` si `stiri_evidentieri` (cititorul de articole din News) si indexurile lor; aditiva, fara randuri sadite,
+    nicio alta tabela nu se atinge."""
+
+    _ruleaza_pe = MigrareaV44._ruleaza_pe
+    _tot = staticmethod(MigrareaV46._tot)
+
+    COLOANE_ARTICOLE = {'id', 'sablon', 'grup', 'sursa', 'tip_sursa', 'url', 'titlu', 'extras', 'continut', 'autor', 'publicat', 'adus', 'scor',
+                        'comentarii', 'citit', 'salvat', 'rezumat', 'rezumat_la', 'rezumat_mesaj'}
+    COLOANE_EVIDENTIERI = {'id', 'articol', 'text', 'inainte', 'dupa', 'nota', 'creat', 'modificat'}
+    INDEXURI = {'idx_stiri_articole_sablon_citit', 'idx_stiri_articole_data', 'idx_stiri_articole_salvat', 'idx_stiri_articole_rezumat_mesaj',
+                'idx_stiri_evidentieri_articol'}
+
+    def _baza_v51(self, versiune=51):
+        """Baza clasei coborata la v51 (fara cele doua tabele), cu randuri in alte tabele, ca sa se vada ca migrarea nu le atinge."""
+        import shutil
+        import tempfile
+        cale = os.path.join(tempfile.mkdtemp(prefix='pif-v51-'), 'v51.db')
+        self.addCleanup(shutil.rmtree, os.path.dirname(cale), ignore_errors=True)
+        shutil.copyfile(self.db, cale)
+        c = sqlite3.connect(cale)
+        try:
+            c.execute('DROP TABLE stiri_evidentieri')
+            c.execute('DROP TABLE stiri_articole')                    # scoate si indexurile
+            c.execute('UPDATE schema_version SET version = ?', (versiune,))
+            c.execute("INSERT INTO proiecte (id, tip, nume, status, nr_oferta) VALUES ('p1', 'PIF', 'Vechi', 'pregatire', 'OF_26_1')")
+            c.execute("INSERT INTO global_tasks (id, titlu, sfera, ora) VALUES ('g1', 'Sala', 'personal', '07:30')")
+            c.execute("INSERT INTO sabloane_stiri (id, nume) VALUES ('mine', 'Al meu')")
+            c.execute("INSERT INTO app_settings (key, value) VALUES ('k', 'v')")
+            c.commit()
+        finally:
+            c.close()
+        return cale
+
+    @staticmethod
+    def _indexuri(cale):
+        c = sqlite3.connect(cale)
+        try:
+            return {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_stiri_%'")}
+        finally:
+            c.close()
+
+    @staticmethod
+    def _tabele(cale):
+        c = sqlite3.connect(cale)
+        try:
+            return {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'stiri_%'")}
+        finally:
+            c.close()
+
+    def test_baza_noua_are_tabelele_coloanele_si_indexurile(self):
+        import database
+        self.assertGreaterEqual(database.SCHEMA_VERSION, 52)
+        self.assertEqual({c[0] for c in _forma(self.db, 'stiri_articole')[0]}, self.COLOANE_ARTICOLE)
+        self.assertEqual({c[0] for c in _forma(self.db, 'stiri_evidentieri')[0]}, self.COLOANE_EVIDENTIERI)
+        self.assertEqual(self._indexuri(self.db), self.INDEXURI)
+        self.assertEqual(sqlite3.connect(self.db).execute('SELECT COUNT(*) FROM stiri_articole').fetchone()[0], 0, 'niciun rand sadit')
+        # cheia straina a evidentierilor si unicitatea (sablon, url)
+        self.assertEqual(_forma(self.db, 'stiri_evidentieri')[1], {('stiri_articole', 'articol', 'id', 'CASCADE')})
+        c = sqlite3.connect(self.db)
+        try:
+            c.execute("INSERT INTO stiri_articole (id, sablon, sursa, tip_sursa, url, titlu, adus) VALUES ('a_1', 's', 'x', 'rss', 'u', 't', 'z')")
+            with self.assertRaises(sqlite3.IntegrityError):
+                c.execute("INSERT INTO stiri_articole (id, sablon, sursa, tip_sursa, url, titlu, adus) VALUES ('a_2', 's', 'x', 'rss', 'u', 't', 'z')")
+        finally:
+            c.rollback()
+            c.close()
+
+    def test_o_baza_v51_urca_la_v52_cu_datele_intacte(self):
+        import database
+        cale = self._baza_v51()
+        inainte = self._tot(cale)
+        self.assertEqual(self._tabele(cale), set())
+        self._ruleaza_pe(cale, database.run_migrations)
+        c = sqlite3.connect(cale)
+        try:
+            self.assertEqual(c.execute('SELECT MAX(version) FROM schema_version').fetchone()[0], database.SCHEMA_VERSION)
+        finally:
+            c.close()
+        self.assertEqual(self._tabele(cale), {'stiri_articole', 'stiri_evidentieri'})
+        self.assertEqual(self._indexuri(cale), self.INDEXURI)
+        dupa = self._tot(cale, fara=('stiri_articole', 'stiri_evidentieri', 'schema_version'))
+        self.assertEqual(dupa, {t: r for t, r in inainte.items() if t != 'schema_version'}, 'nicio alta tabela nu s-a schimbat')
+        for tabela in ('stiri_articole', 'stiri_evidentieri'):
+            self.assertEqual(_forma(cale, tabela), _forma(self.db, tabela), tabela)
+            self.assertEqual(self._tot(cale)[tabela], [], 'tabelele noi sunt goale')
+
+    def test_migrarea_singura_nu_atinge_si_nu_sadeste_nimic(self):
+        import database
+        cale = self._baza_v51()
+        inainte = self._tot(cale)
+        self._ruleaza_pe(cale, database.migrate_v51_to_v52)
+        dupa = self._tot(cale)
+        self.assertEqual({t: r for t, r in dupa.items() if not t.startswith('stiri_')}, inainte)
+        self.assertEqual(dupa['stiri_articole'], [])
+
+    def test_a_doua_rulare_nu_schimba_nimic_nici_cu_randuri_in_tabele(self):
+        import database
+        cale = self._baza_v51()
+        self._ruleaza_pe(cale, database.run_migrations)
+        c = sqlite3.connect(cale)
+        try:
+            c.execute("INSERT INTO stiri_articole (id, sablon, sursa, tip_sursa, url, titlu, adus, citit, salvat, rezumat) "
+                      "VALUES ('a_0123456789abcdef', 'mine', 'r/PLC', 'reddit', 'https://r.ro/1', 'T', '2026-12-10T08:00:00Z', '2026-12-10T09:00:00Z', "
+                      "'2026-12-10T09:30:00Z', 'Rezumat')")
+            c.execute("INSERT INTO stiri_evidentieri (id, articol, text, creat, modificat) VALUES ('e_0123456789ab', 'a_0123456789abcdef', 'pasaj', 'z', 'z')")
+            c.commit()
+        finally:
+            c.close()
+        dupa_prima = self._tot(cale)
+        self._ruleaza_pe(cale, database.run_migrations)
+        self._ruleaza_pe(cale, database.migrate_v51_to_v52)
+        self.assertEqual(self._tot(cale), dupa_prima)
+        self.assertEqual(len(dupa_prima['stiri_articole']), 1)
+
+    def test_self_heal_cu_versiunea_52_si_tabelele_lipsa(self):
+        # Un db-upload al unei baze de dinainte de v52 peste o baza la v52 (versiunea ramane 52, structurile lipsesc): la pornire revin, goale.
+        import database
+        cale = self._baza_v51(versiune=52)
+        self.assertEqual(self._tabele(cale), set())
+        self._ruleaza_pe(cale, database.run_migrations)
+        self.assertEqual(self._tabele(cale), {'stiri_articole', 'stiri_evidentieri'})
+        self.assertEqual(self._indexuri(cale), self.INDEXURI)
+        self.assertEqual(_forma(cale, 'stiri_articole'), _forma(self.db, 'stiri_articole'))
+        self.assertEqual(_forma(cale, 'stiri_evidentieri'), _forma(self.db, 'stiri_evidentieri'))
+
+    def test_self_heal_pune_la_loc_un_index_sters_fara_sa_atinga_randurile(self):
+        import database
+        cale = self._baza_v51()
+        self._ruleaza_pe(cale, database.run_migrations)
+        c = sqlite3.connect(cale)
+        try:
+            c.execute("INSERT INTO stiri_articole (id, sablon, sursa, tip_sursa, url, titlu, adus) VALUES ('a_0123456789abcdef', 's', 'x', 'rss', 'u', 't', 'z')")
+            c.execute('DROP INDEX idx_stiri_articole_data')
+            c.commit()
+        finally:
+            c.close()
+        self._ruleaza_pe(cale, database.run_migrations)
+        self.assertEqual(self._indexuri(cale), self.INDEXURI)
+        self.assertEqual(len(self._tot(cale)['stiri_articole']), 1)
+
+    def test_baza_noua_a_doua_pornire_are_aceeasi_schema(self):
+        # init_db + run_migrations de doua ori pe o baza goala: aceeasi forma (capcana v19 din comentariul lui init_db).
+        import banc
+        import database
+        import shutil
+        import tempfile
+        d = tempfile.mkdtemp(prefix='pif-v52-')
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        cale = os.path.join(d, 'noua.db')
+        banc.schema_noua(cale)
+        inainte = (_forma(cale, 'stiri_articole'), _forma(cale, 'stiri_evidentieri'), self._indexuri(cale))
+        self._ruleaza_pe(cale, database.init_db)
+        self.assertEqual((_forma(cale, 'stiri_articole'), _forma(cale, 'stiri_evidentieri'), self._indexuri(cale)), inainte)
+
+
 class CheileFaraCodPleaca(CuBazaNoua):
     """v42 (Ion, 2026-10-03, „Fă cele 6 puncte"): din `app_settings` pleaca `push_*`,
     `plan_departament_url`, `ics_feed_key` si `fault_data_rev`; orice alta cheie ramane."""

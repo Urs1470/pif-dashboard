@@ -1,7 +1,9 @@
 # Locul unui mesaj din firul asistentului (contractul `/api/asistent` v1.14, decizia 2026-11-22-asistent-in-torqa.md, sectiunea v1.14).
 # Torq are UN singur fir si un singur context; `loc` spune doar UNDE se arata un mesaj in Torqa: `chat` in chat, `lucru` in tabul Work,
-# `activitate` in System > Activity (fara insemn), `sistem` in System > Needs you, `idei` in tabul Ideas. Il hotaraste serverul, la fiecare
-# scriere, cand corpul nu are `loc` explicit (mesajele asistentului si ale masinilor); mesajul lui Ion e mereu `chat`.
+# `activitate` in System > Activity (fara insemn), `sistem` in System > Needs you, `idei` in tabul Ideas, `stiri` (v1.23) nicaieri in chat: cererea
+# de rezumat a unui articol din News si raspunsul lui Torq. Il hotaraste serverul, la fiecare scriere, cand corpul nu are `loc` explicit (mesajele
+# asistentului si ale masinilor); mesajul lui Ion e mereu `chat`, in afara de cererea de rezumat, pe care ruta ei o scrie explicit cu `stiri`.
+# Un raspuns mosteneste locul parintelui cand acela nu e `chat` (regula 4), deci raspunsul la o cerere `stiri` ramane `stiri`.
 #
 # Modulul nu importa nimic din proiect: il folosesc magazia firului (`asistent_fir.Tranzactie.adauga`, pentru fiecare mesaj nou) si migrarea
 # v49 -> v50 din `database.py` (`completeaza`, pentru randurile deja scrise), deci regulile sunt scrise o singura data.
@@ -12,7 +14,7 @@ import time
 
 logger = logging.getLogger('pif_dashboard')
 
-LOCURI = ('chat', 'lucru', 'activitate', 'sistem', 'idei')
+LOCURI = ('chat', 'lucru', 'activitate', 'sistem', 'idei', 'stiri')   # `stiri` (v1.23): cererile de rezumat ale articolelor din News si raspunsurile lor, in afara chatului
 PLAFON_CHAT = 500
 PLAFON_ALTELE = 300
 PLAFOANE = {loc: (PLAFON_CHAT if loc == 'chat' else PLAFON_ALTELE) for loc in LOCURI}   # cate mesaje tine firul pe fiecare loc

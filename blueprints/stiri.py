@@ -5,7 +5,7 @@
 #   GET    /api/stiri/sabloane                   lista, `sablon` inaintea lui `cerere`, apoi `ordine`, `creat`
 #   POST   /api/stiri/sabloane                   creeaza (id dat de client; acelasi id a doua oara: 409, clientul trece pe PUT)
 #   PUT    /api/stiri/sabloane/<id>              schimba nume, cerinta, surse, sectiuni, fereastra_ore, program, ordine, tip (merge partial)
-#   DELETE /api/stiri/sabloane/<id>              204; sablonul sistem `stirile-zilei` nu se sterge (409)
+#   DELETE /api/stiri/sabloane/<id>              204; sablonul sistem `stirile-zilei` nu se sterge (409); i se sterg si articolele (v52), in afara de cele salvate sau evidentiate
 #   POST   /api/stiri/sabloane/<id>/ruleaza      „ruleaza acum”: cerut_la = acum, rulare = asteapta (409 daca lucreaza de sub 45 de minute)
 #   PUT    /api/stiri/sabloane/<id>/rulare       DOAR masina/sesiune (dispozitivul: 403): starea rularii, scrisa de rulantul din Knowledge
 #   GET    /api/stiri/rezultate                  rezultatele din firul asistentului (tip `rezultat`, ref `stiri`, plus vechile „Știrile zilei, …”)
@@ -417,6 +417,10 @@ def delete_sablon(id_):
         # O singura instructiune: conditia `sistem = 0` si stergerea nu pot fi despartite de o alta cerere.
         cursor.execute('DELETE FROM sabloane_stiri WHERE id = ? AND sistem = 0', (id_,))
         sters = cursor.rowcount
+        if sters:
+            # v52: articolele sablonului pleaca odata cu el (aceeasi tranzactie), in afara de cele salvate (Read later) sau cu evidentieri: ale lui Ion, nu ale feedului.
+            cursor.execute('DELETE FROM stiri_articole WHERE sablon = ? AND salvat IS NULL '
+                           'AND NOT EXISTS (SELECT 1 FROM stiri_evidentieri e WHERE e.articol = stiri_articole.id)', (id_,))
         conn.commit()
         if sters:
             return '', 204

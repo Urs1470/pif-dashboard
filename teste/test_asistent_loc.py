@@ -25,7 +25,7 @@ from test_asistent import Baza, OPTIUNI, REV0
 from _baza import CuBazaNoua
 from test_migrari import MigrareaV44, MigrareaV46
 
-LOCURI = ('chat', 'lucru', 'activitate', 'sistem', 'idei')
+LOCURI = ('chat', 'lucru', 'activitate', 'sistem', 'idei', 'stiri')
 
 
 class Loc(Baza):
@@ -426,7 +426,7 @@ class CompletareV50(CuBazaNoua):
 class Plafoane(Loc):
 
     def test_constantele(self):
-        self.assertEqual(asistent_loc.PLAFOANE, {'chat': 500, 'lucru': 300, 'activitate': 300, 'sistem': 300, 'idei': 300})
+        self.assertEqual(asistent_loc.PLAFOANE, {'chat': 500, 'lucru': 300, 'activitate': 300, 'sistem': 300, 'idei': 300, 'stiri': 300})
         self.assertEqual(asistent.MAX_RANDURI_FIR, 500)
 
     def test_fiecare_loc_necesar_tine_plafonul_lui_si_ceilalti_nu_se_ating(self):
@@ -449,12 +449,12 @@ class Plafoane(Loc):
         self.assertEqual(self.numara()['chat'], 500)
         self.assertEqual(self.numara()['lucru'], 300)
         self.mesaj(tip='lucreaza', text='nou lucru')
-        self.assertEqual(self.numara(), {'chat': 500, 'lucru': 300, 'activitate': 0, 'sistem': 0, 'idei': 0})
+        self.assertEqual(self.numara(), {'chat': 500, 'lucru': 300, 'activitate': 0, 'sistem': 0, 'idei': 0, 'stiri': 0})
 
     def test_un_loc_sub_plafon_nu_pierde_nimic_desi_firul_are_peste_500_in_total(self):
         self.umple(chat=400, lucru=200, activitate=200)
         self.mesaj(tip='alerta')
-        self.assertEqual(self.numara(), {'chat': 400, 'lucru': 200, 'activitate': 200, 'sistem': 1, 'idei': 0})
+        self.assertEqual(self.numara(), {'chat': 400, 'lucru': 200, 'activitate': 200, 'sistem': 1, 'idei': 0, 'stiri': 0})
 
     def test_intrebarea_deschisa_dintr_un_loc_de_300_nu_cade(self):
         randuri = [{'id': 'm_000001', 'ts': '2026-11-21T06:00:00Z', 'cine': 'asistent', 'tip': 'asteapta', 'text': 'Astept', 'optiuni': OPTIUNI,

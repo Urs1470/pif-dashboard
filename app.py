@@ -45,6 +45,7 @@ from blueprints.actualizari import actualizari_bp
 from blueprints.sistem import sistem_bp
 from blueprints.asistent import asistent_bp, importa_fir_vechi
 from blueprints.stiri import stiri_bp
+from blueprints.stiri_articole import stiri_articole_bp
 from blueprints.calculator import calculator_bp
 from blueprints.torqa_erori import torqa_erori_bp
 from blueprints.vault import vault_bp
@@ -65,6 +66,7 @@ app.register_blueprint(actualizari_bp)
 app.register_blueprint(sistem_bp)
 app.register_blueprint(asistent_bp)
 app.register_blueprint(stiri_bp)
+app.register_blueprint(stiri_articole_bp)
 app.register_blueprint(calculator_bp)
 app.register_blueprint(torqa_erori_bp)
 app.register_blueprint(vault_bp)

@@ -149,7 +149,10 @@ def close_db(exc=None):
 #      programul si starea ultimei rulari) cu un singur rand sadit, `stirile-zilei` (sistem, zilnic 06:00). Aditiva si idempotenta
 #      (`CREATE TABLE IF NOT EXISTS` si `INSERT OR IGNORE`): nu atinge nicio alta tabela; numele `sabloane` e deja al sabloanelor de lucrare
 #      (v44). Decizia: docs/decizii/2026-12-10-sabloane-stiri.md.
-SCHEMA_VERSION = 51
+# v52: cititorul de articole din News: tabelele `stiri_articole` (itemii adunati de rulant pentru un sablon: citit, salvat, rezumat) si
+#      `stiri_evidentieri` (pasajele marcate de Ion, cu nota). Aditiva si idempotenta (`CREATE TABLE/INDEX IF NOT EXISTS`): nicio alta tabela
+#      nu se atinge. Decizia: docs/decizii/2026-12-10-reader-articole.md.
+SCHEMA_VERSION = 52
 
 # Coloanele v47 ale `implementari` (sincronizarea cu Gantt-ul SRP); migrarea si self-heal-ul le citesc de aici.
 COLOANE_SRP = ('srp_activitate_id', 'srp_sincron_start', 'srp_sincron_end')
@@ -361,6 +364,65 @@ def asigura_sabloane_stiri(conn):
         'INSERT OR IGNORE INTO sabloane_stiri (id, tip, nume, cerinta, surse, sectiuni, fereastra_ore, program, sistem, ordine, creat, modificat) '
         "VALUES (?, 'sablon', ?, '', '[]', '[]', 24, ?, 1, 0, ?, ?)",
         (SABLON_STIRI_SISTEM, 'Știrile zilei', '{"tip":"zilnic","ora":"06:00"}', acum, acum))
+
+
+# v52: articolele paginii News (blueprints/stiri_articole.py). `sablon` nu are cheie straina: articolele salvate sau evidentiate raman si dupa
+# stergerea sablonului. `id` = `a_` + 16 cifre hex din sha1(sablon + "\n" + url); datele sunt text ISO UTC cu `Z`, deci se compara ca text.
+# `rezumat_mesaj` = id-ul mesajului din firul asistentului care a cerut rezumatul (`m_<hex>`; firul e alta tabela, fara cheie straina).
+SQL_STIRI_ARTICOLE = '''
+    CREATE TABLE IF NOT EXISTS stiri_articole (
+        id TEXT PRIMARY KEY,
+        sablon TEXT NOT NULL,
+        grup TEXT NOT NULL DEFAULT '',
+        sursa TEXT NOT NULL,
+        tip_sursa TEXT NOT NULL,
+        url TEXT NOT NULL,
+        titlu TEXT NOT NULL,
+        extras TEXT NOT NULL DEFAULT '',
+        continut TEXT NOT NULL DEFAULT '',
+        autor TEXT,
+        publicat TEXT,
+        adus TEXT NOT NULL,
+        scor INTEGER,
+        comentarii INTEGER,
+        citit TEXT,
+        salvat TEXT,
+        rezumat TEXT,
+        rezumat_la TEXT,
+        rezumat_mesaj TEXT,
+        UNIQUE (sablon, url)
+    )
+'''
+SQL_STIRI_ARTICOLE_INDEXURI = (
+    'CREATE INDEX IF NOT EXISTS idx_stiri_articole_sablon_citit ON stiri_articole(sablon, citit)',
+    'CREATE INDEX IF NOT EXISTS idx_stiri_articole_data ON stiri_articole(COALESCE(publicat, adus) DESC, id DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_stiri_articole_salvat ON stiri_articole(salvat)',
+    'CREATE INDEX IF NOT EXISTS idx_stiri_articole_rezumat_mesaj ON stiri_articole(rezumat_mesaj)',
+)
+SQL_STIRI_EVIDENTIERI = '''
+    CREATE TABLE IF NOT EXISTS stiri_evidentieri (
+        id TEXT PRIMARY KEY,
+        articol TEXT NOT NULL REFERENCES stiri_articole(id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        inainte TEXT NOT NULL DEFAULT '',
+        dupa TEXT NOT NULL DEFAULT '',
+        nota TEXT,
+        creat TEXT NOT NULL,
+        modificat TEXT NOT NULL
+    )
+'''
+SQL_STIRI_EVIDENTIERI_INDEX = 'CREATE INDEX IF NOT EXISTS idx_stiri_evidentieri_articol ON stiri_evidentieri(articol)'
+
+
+def asigura_stiri_articole(conn):
+    """Creeaza tabelele `stiri_articole` si `stiri_evidentieri` si indexurile lor daca lipsesc. Nu pune niciun rand: o a doua rulare nu schimba nimic.
+    Il folosesc migrarea v51->v52, `init_db` si self-heal-ul de la pornire (un db-upload de dinainte de v52 le lasa fara tabele; un restore nu le
+    atinge, ele nu sunt in `TABELE_BACKUP`). Tranzactia o inchide apelantul."""
+    conn.execute(SQL_STIRI_ARTICOLE)
+    for sql in SQL_STIRI_ARTICOLE_INDEXURI:
+        conn.execute(sql)
+    conn.execute(SQL_STIRI_EVIDENTIERI)
+    conn.execute(SQL_STIRI_EVIDENTIERI_INDEX)
 
 
 def get_schema_version():
@@ -1924,6 +1986,16 @@ def migrate_v50_to_v51():
     logger.info("Migration v50->v51 completed (tabela sabloane_stiri, sablonul stirile-zilei)")
 
 
+def migrate_v51_to_v52():
+    """v51 -> v52: tabelele `stiri_articole` si `stiri_evidentieri` (cititorul de articole din News). Aditiva si idempotenta (`CREATE ... IF NOT
+    EXISTS`): nicio alta tabela nu se atinge si nu se insereaza niciun rand. Decizia: docs/decizii/2026-12-10-reader-articole.md."""
+    conn = sqlite3.connect(DATABASE_PATH)
+    asigura_stiri_articole(conn)
+    conn.commit()
+    conn.close()
+    logger.info("Migration v51->v52 completed (tabelele stiri_articole, stiri_evidentieri)")
+
+
 def run_migrations():
     """Check current schema version and apply needed migrations"""
     current_version = get_schema_version()
@@ -2178,6 +2250,11 @@ def run_migrations():
         set_schema_version(51)
         current_version = 51
 
+    if current_version < 52:
+        migrate_v51_to_v52()
+        set_schema_version(52)
+        current_version = 52
+
     # Self-heal: a backup/restore can leave schema_version at the latest while
     # an earlier migration's structural changes never ran. Re-apply migrations
     # if their structures are missing — all are idempotent.
@@ -2315,6 +2392,13 @@ def run_migrations():
     asigura_sabloane_stiri(conn_v51)
     conn_v51.commit()
     conn_v51.close()
+
+    # Aditiv-only, ca mai sus: un db-upload al unei baze de dinainte de v52 lasa News fara tabelele de articole si de evidentieri (un restore
+    # nu le atinge: nu sunt in TABELE_BACKUP). `CREATE ... IF NOT EXISTS` la FIECARE pornire; nu schimba niciun rand.
+    conn_v52 = get_db()
+    asigura_stiri_articole(conn_v52)
+    conn_v52.commit()
+    conn_v52.close()
 
     if current_version == SCHEMA_VERSION:
         logger.info(f"Database schema is up to date (v{SCHEMA_VERSION})")
@@ -2455,6 +2539,9 @@ def init_db():
 
     # v51: sabloanele de stiri, cu sablonul sistem.
     asigura_sabloane_stiri(conn)
+
+    # v52: articolele si evidentierile din News.
+    asigura_stiri_articole(conn)
 
     # Create indexes
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_proiecte_status ON proiecte(status)')
