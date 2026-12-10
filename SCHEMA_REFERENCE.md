@@ -119,7 +119,7 @@ cere `GET /api/proiecte/<id>/implementari`.
 
 Doar tokenul de masina sau sesiunea cu PIN (dispozitivul e refuzat). Backup-ul e un JSON cu cate o
 lista per tabela (`proiecte`, `implementari`, `tasks`, `task_subtasks`, `global_tasks`, `sabloane`,
-`stari_proiect`, `app_settings`; `implementari` vine inaintea lui `tasks`, care o refera), fiecare rand cu TOATE coloanele tabelei,
+`stari_proiect`, `sabloane_stiri`, `app_settings`; `implementari` vine inaintea lui `tasks`, care o refera), fiecare rand cu TOATE coloanele tabelei,
 si `schema_version` (numarul schemei care a produs fisierul; fisierele facute inainte de el nu-l au);
 cheile `push_*` din `app_settings` nu pleaca niciodata de pe masina.
 
@@ -190,6 +190,28 @@ inalta de 4 ori decat lata se reface pe pagini obisnuite; un document pe care ex
 ODF, `RUTA_ODF`: xlsx → ods → PDF). `?src=asistent` = un atasament din firul asistentului (acces ca la
 `GET /api/asistent/atasamente/<id>`: si dispozitivul). Semnatura (HMAC pe o cheie derivata din `SECRET_KEY`) acopera scope-ul celui care a
 cerut linkul, sursa, varianta, expirarea si calea. Decizia: `docs/decizii/2026-12-05-cititor-vault.md`.
+
+## Sabloane de stiri — `/api/stiri/*` (v51, din 2026-12-10)
+
+Pagina News din Torqa: sabloane editabile (ce vrea Ion sa afle, sursele, sectiunile, fereastra, programul) si cererile punctuale ale lui Torq. Tabela `sabloane_stiri`
+(`sabloane` e al sabloanelor de lucrare); o scrie Torqa, o citeste si o actualizeaza rulantul din Knowledge (`tools/stiri_zilnic.py`). Toate rutele au `login_required`;
+tokenul de dispozitiv le poate folosi pe toate in afara de `PUT .../rulare`. Eroarea e `{"error": text}`.
+
+| ruta | raspuns |
+|---|---|
+| `GET /api/stiri/sabloane` | 200 `{"sabloane": [obiect]}`, `sablon` inaintea lui `cerere`, apoi `ordine`, `creat` |
+| `POST /api/stiri/sabloane` `{id?, tip?, nume, cerinta?, surse?, sectiuni?, fereastra_ore?, program?, ordine?, context?}` | 201 obiectul; 409 `{"error": "Exista deja", "id"}` la acelasi id (clientul trece pe PUT); 400 |
+| `PUT /api/stiri/sabloane/<id>` (merge partial: nume, cerinta, surse, sectiuni, fereastra_ore, program, ordine, tip) | 200 obiectul; 404; 400. Pe `stirile-zilei` (sistem) tipul nu se schimba, `surse` si `sectiuni` se ignora |
+| `DELETE /api/stiri/sabloane/<id>` | 204; 404; 409 pe sablonul sistem |
+| `POST /api/stiri/sabloane/<id>/ruleaza` | 200: `cerut_la` = acum, `rulare` = `{stare: asteapta, la}`; 409 `Ruleaza deja` cat `rulare.stare` e `lucreaza` de sub 45 de minute; 404 |
+| `PUT /api/stiri/sabloane/<id>/rulare` `{stare, masina?, mesaj_id?, eroare?}` | doar masina/sesiune (dispozitiv 403); 200 obiectul, `rulare` = corpul + `la`; `stare` in `asteapta\|lucreaza\|gata\|esuat`; `mesaj_id` e id-ul mesajului din fir (`m_<hex>`) sau un intreg sau null |
+| `GET /api/stiri/rezultate?sablon=&zile=` | 200 `{"rezultate": [{id, at, titlu, text, has_detalii, sablon, loc}]}`: mesajele `rezultat` ale asistentului cu `ref` `{tip: stiri, id}` si cele vechi fara `ref` cu titlul „Știrile zilei, …”; fara „(probă)”; cele mai noi intai; `zile` 1-60 (14), `sablon` optional |
+
+Obiectul: coloanele tabelei, cu `surse`, `sectiuni`, `program`, `context`, `rulare` ca obiecte si `sistem` boolean. `surse`: pana la 40 de `{tip: rss|reddit|site, valoare}`
+(reddit: numele fara `r/`, `[A-Za-z0-9_]{2,21}`; rss si site: URL http(s) de pana la 300 de caractere); `sectiuni`: pana la 12 de `{titlu 1-80, max 1-20}`; `fereastra_ore` 1-720;
+`program`: `{tip: manual}`, `{tip: zilnic, ora: HH:MM}` sau `{tip: saptamanal, ora, zi 1-7}` (1 = luni, ora Europe/Chisinau). Campurile necunoscute dau 400; cele doar de citire
+(`id`, `sistem`, `context`, `cerut_la`, `rulare`, `creat`, `modificat`) se pot retrimite si se ignora la PUT. Chipul din chat: `ref.tip = stiri` pe `POST /api/asistent/fir`.
+Decizia: `docs/decizii/2026-12-10-sabloane-stiri.md`.
 
 ## Ce nu mai exista
 

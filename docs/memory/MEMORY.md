@@ -21,7 +21,7 @@ ai nevoie.
 |---|---|
 | Proiecte | `proiecte`, `implementari` (perioadele), `stari_proiect` (jurnalul stării), `sabloane` (șabloane de lucrare) |
 | Taskuri | `tasks`, `task_subtasks`, `global_tasks` |
-| Sistem | `app_settings` (KV), `schema_version` |
+| Sistem | `app_settings` (KV), `schema_version`, `sabloane_stiri` (șabloanele paginii News din Torqa, v51) |
 
 **Schema v44, 9 tabele.** Migrarile stau in `database.py` (`run_migrations()`), sunt
 idempotente si ruleaza la prima cerere. Coloanele exacte: `DB_MAP.md`.

@@ -14,6 +14,10 @@ Unde aceeași decizie a fost scrisă de două ori (o dată în `CLAUDE.md`, o da
 din `CLAUDE.md`; un fișier de aici poate descrie o stare depășită (multe chiar o fac — vezi
 toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
+## 2026-12-10
+
+- [2026-12-10 Sabloane de stiri pe server](2026-12-10-sabloane-stiri.md) — schema v51: tabela `sabloane_stiri` (sabloanele paginii News din Torqa si cererile lui Torq, cu `stirile-zilei` sadit), rutele `/api/stiri/sabloane*` (CRUD, `ruleaza`, `PUT .../rulare` doar masina) si `GET /api/stiri/rezultate`, `ref.tip: stiri` in firul asistentului; aditiva, APK-ul instalat nu o foloseste.
+
 ## 2026-12-09
 
 - [2026-12-09 Clasa fiecarui rand din fir](2026-12-09-clasa-randurilor.md) — `GET /api/asistent` v1.21: `clasa` (decizie|aprobare|mana|jurnal), `cheie`, `repetari` pe fiecare alerta|info|rezultat si `clasa` pe `registru.items[]`, calculate de server (`blueprints/clase_randuri.py`, tabel intr-un singur loc, fara schema); o problema de jurnal care revine a doua oara in 7 zile ridica cel mai nou mesaj la `decizie` cu `escaladat: true`; `clasa`/`cheie` explicite pe `POST /fir` (400 la valoare gresita); `?dupa=` da aceleasi clase ca raspunsul complet.
