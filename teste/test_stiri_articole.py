@@ -172,14 +172,15 @@ class Preluare(CuArticole):
         self.assertEqual(self.sql('SELECT COUNT(*) FROM stiri_articole')[0][0], 1)
         self.assertEqual([x['id'] for x in self.detaliu(id_)['evidentieri']], [e['id']])
 
-    def test_actualizarea_schimba_titlu_extras_scor_comentarii_si_continut_doar_cand_e_mai_lung(self):
+    def test_actualizarea_schimba_titlu_extras_scor_comentarii_sursa_grup_autor_si_continut_doar_cand_e_mai_lung(self):
         a = self.art(continut='scurt')
         id_ = self.pune(a)[0]
         self.ok(self.trimite([dict(a, titlu='Titlu nou', extras='Extras nou', scor=99, comentarii=77, continut='mult mai lung acum',
                                    sursa='alta', grup='alt grup', autor='altcineva', publicat='2026-12-11T00:00:00Z')]))
         r = dict(self.sql('SELECT * FROM stiri_articole WHERE id = ?', id_)[0])
         self.assertEqual((r['titlu'], r['extras'], r['scor'], r['comentarii'], r['continut']), ('Titlu nou', 'Extras nou', 99, 77, 'mult mai lung acum'))
-        self.assertEqual((r['sursa'], r['grup'], r['autor'], r['publicat']), ('r/PLC', 'r/PLC', 'pump_tech', a['publicat']), 'doar cele patru campuri se actualizeaza')
+        self.assertEqual((r['sursa'], r['grup'], r['autor']), ('alta', 'alt grup', 'altcineva'), 'sursa, grupul si autorul vin din ultima colectare')
+        self.assertEqual(r['publicat'], a['publicat'], 'publicat nu se schimba')
         self.ok(self.trimite([dict(a, continut='scurt')]))
         self.assertEqual(self.detaliu(id_)['continut'], 'mult mai lung acum', 'un continut mai scurt nu-l inlocuieste')
         self.ok(self.trimite([dict(a, continut='mult mai lung acum')]))

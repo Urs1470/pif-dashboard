@@ -279,12 +279,12 @@ def post_articole():
                      a['publicat'], adus, a['scor'], a['comentarii']))
                 adaugate += 1
             else:
-                # `continut` doar cand cel nou e mai lung (a doua trecere fara comentarii nu strica un fir citit cu ele); citit, salvat, rezumat si
-                # evidentierile nu se ating.
+                # `continut` doar cand cel nou e mai lung (a doua trecere fara comentarii nu strica un fir citit cu ele); sursa, grupul si autorul vin
+                # din ultima colectare (un nume de sursa corectat ajunge si pe randurile vechi); publicat, citit, salvat, rezumat si evidentierile nu se ating.
                 cursor.execute(
-                    'UPDATE stiri_articole SET titlu = ?, extras = ?, scor = ?, comentarii = ?, '
+                    'UPDATE stiri_articole SET titlu = ?, extras = ?, scor = ?, comentarii = ?, sursa = ?, grup = ?, autor = ?, '
                     'continut = CASE WHEN LENGTH(?) > LENGTH(continut) THEN ? ELSE continut END WHERE id = ?',
-                    (a['titlu'], a['extras'], a['scor'], a['comentarii'], a['continut'], a['continut'], id_))
+                    (a['titlu'], a['extras'], a['scor'], a['comentarii'], a['sursa'], a['grup'], a['autor'], a['continut'], a['continut'], id_))
                 actualizate += 1
         sterse = cursor.execute(
             'DELETE FROM stiri_articole WHERE adus < ? AND salvat IS NULL '
