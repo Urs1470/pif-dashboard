@@ -133,6 +133,10 @@
 # `registru.items[]` primeste `clasa`. Mesajul asistentului poate trimite `clasa` si/sau `cheie` explicit (validate: 400), care bat tabelul. Calculat la citire din ce poarta firul, deci
 # fara schema, fara migrare; `?dupa=` da aceleasi clase ca raspunsul complet (se calculeaza pe toata fereastra de 100). Aditiv: un Torqa vechi ignora cheile noi.
 #
+# v1.22 (chipul News; decizia 2026-12-10-sabloane-stiri.md): `ref.tip` primeste si `stiri`: `id` = id-ul unui sablon din `sabloane_stiri` sau `cereri`
+# (fara verificare in baza: un sablon sters nu invalideaza mesajele vechi), `titlu` obligatoriu (<= 140, ex. „Știrile zilei · 10 dec”). Acelasi corp ca la
+# celelalte tipuri (fara `pagina`), pe mesajul lui Ion (dispozitiv sau masina) si pe cel al asistentului. `ref_tipuri` il anunta; fara schema noua.
+#
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
 
@@ -287,7 +291,7 @@ MAX_TEXT_MESAJ, MAX_TITLU_MESAJ = 2000, 140               # v1.5: limitele textu
 MASINI = (('server', 'Server'), ('pc-job', 'PC job'), ('ionpc', 'IONPC'))   # ordinea din `masini`
 IDS_MASINI = tuple(m for m, _ in MASINI)
 TINTE = ('auto',) + IDS_MASINI
-TIPURI_REF = ('item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault')   # v1.6: 'task' si 'proiect' (asistentul din orice ecran Torqa); v1.20: 'vault'
+TIPURI_REF = ('item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri')   # v1.6: 'task' si 'proiect' (asistentul din orice ecran Torqa); v1.20: 'vault'; v1.22: 'stiri'
 MAX_ID_REF, MAX_ID_REF_VAULT = 160, 400             # v1.20: `ref.id` al tipului `vault` e o cale din vault; la celelalte tipuri e un id
 MAX_PAGINA_REF = 100000                             # v1.20: `ref.pagina` (doar la `vault`); o garda de tip, nu o regula de produs
 MODURI_REF = ('discuta', 'raspuns')

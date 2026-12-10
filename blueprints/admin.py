@@ -17,7 +17,8 @@ from utils import (
     safe_table, login_required, get_json_or_400,
     TASK_PROIECT_VIU,
 )
-from database import get_db, row_to_dict, get_schema_version, DATABASE_PATH, LISTE_FIXE, asigura_listele_fixe
+from database import (get_db, row_to_dict, get_schema_version, DATABASE_PATH, LISTE_FIXE, asigura_listele_fixe,
+                      asigura_sabloane_stiri, SABLON_STIRI_SISTEM)
 from labels import PROJECT_STATUSES, status_task_canonic
 from blueprints.outlook import citeste_snapshot, evenimente_in_fereastra
 from blueprints.echipa import echipa_in_fereastra
@@ -71,9 +72,9 @@ def get_stats():
 # cu TOATE coloanele ei (`SELECT *`); restaurarea le pune inapoi pe toate. `task_dependencies`,
 # `calcule` si `clienti` au plecat in v43: un backup vechi care le are se restaureaza, iar ele
 # se ignora, ca orice tabela care nu mai exista.
-# `liste` (v46) nu are chei straine: `global_tasks.sfera` arata spre ea doar ca valoare.
+# `liste` (v46) nu are chei straine: `global_tasks.sfera` arata spre ea doar ca valoare. Nici `sabloane_stiri` (v51).
 TABELE_BACKUP = ('proiecte', 'implementari', 'tasks', 'task_subtasks', 'liste', 'global_tasks',
-                 'sabloane', 'stari_proiect', 'app_settings')
+                 'sabloane', 'stari_proiect', 'sabloane_stiri', 'app_settings')
 
 
 @admin_bp.route('/api/backup', methods=['GET'])
@@ -256,6 +257,10 @@ def restore_database():
             sterse['liste'] = cursor.execute(
                 'SELECT COUNT(*) FROM liste WHERE id NOT IN (%s)' % ', '.join('?' * len(LISTE_FIXE)),
                 [f[0] for f in LISTE_FIXE]).fetchone()[0]
+        if 'sabloane_stiri' in sterse:
+            # Sablonul sistem se pune la loc mai jos: se pierd doar sabloanele si cererile create de Ion.
+            sterse['sabloane_stiri'] = cursor.execute(
+                'SELECT COUNT(*) FROM sabloane_stiri WHERE id != ?', (SABLON_STIRI_SISTEM,)).fetchone()[0]
         for table in TABELE_BACKUP:
             if table in existing:
                 cursor.execute(f'DELETE FROM {safe_table(table)}')
@@ -267,6 +272,8 @@ def restore_database():
                 _reinsereaza(cursor, table, data.get(table, []), AJUSTARI_RESTORE.get(table))
         # Un backup de dinainte de v46 n-are `liste`, iar fara randurile fixe nicio sfera nu e valida.
         asigura_listele_fixe(cursor)
+        # La fel, `stirile-zilei` (v51): un backup de dinainte de v51 nu-l are, iar sablonul zilnic nu se mai poate crea din Torqa.
+        asigura_sabloane_stiri(conn)
 
         # Restore app_settings (vault Obsidian, cheile de idempotenta debrief).
         # Cheile protejate din FISIER se ignora si ele: backup-ul nu le contine

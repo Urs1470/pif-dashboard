@@ -2,7 +2,7 @@ import sqlite3
 import os
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 
 from labels import PROJECT_STATUSES, TASK_STATUSES
 
@@ -145,7 +145,11 @@ def close_db(exc=None):
 #      `idei`), hotarat de server la fiecare scriere (blueprints/asistent_loc.py). Aditiva: o coloana NULL-abila adaugata la capat; randurile
 #      existente se completeaza o singura data, in ordinea firului, tot de `asigura_asistent_fir` (idempotent: un rand cu `loc` nu se
 #      mai atinge). Decizia: docs/decizii/2026-11-22-asistent-in-torqa.md, sectiunea v1.14.
-SCHEMA_VERSION = 50
+# v51: tabela `sabloane_stiri` (sabloanele paginii News din Torqa si cererile lui Torq: ce vrea Ion sa afle, sursele, sectiunile, fereastra,
+#      programul si starea ultimei rulari) cu un singur rand sadit, `stirile-zilei` (sistem, zilnic 06:00). Aditiva si idempotenta
+#      (`CREATE TABLE IF NOT EXISTS` si `INSERT OR IGNORE`): nu atinge nicio alta tabela; numele `sabloane` e deja al sabloanelor de lucrare
+#      (v44). Decizia: docs/decizii/2026-12-10-sabloane-stiri.md.
+SCHEMA_VERSION = 51
 
 # Coloanele v47 ale `implementari` (sincronizarea cu Gantt-ul SRP); migrarea si self-heal-ul le citesc de aici.
 COLOANE_SRP = ('srp_activitate_id', 'srp_sincron_start', 'srp_sincron_end')
@@ -321,6 +325,43 @@ def asigura_listele_fixe(cursor):
         cursor.execute(
             'INSERT OR IGNORE INTO liste (id, nume, iconita, culoare, ordine, fixa, created_at, updated_at) '
             'VALUES (?, ?, ?, NULL, ?, 1, ?, ?)', (id_, nume, iconita, ordine, acum, acum))
+
+# v51: sabloanele de stiri (blueprints/stiri.py). `surse`, `sectiuni`, `program`, `context` si `rulare` sunt JSON in TEXT; validarea o face ruta,
+# nu baza (ca la `sabloane` v44). `tip`: `sablon` | `cerere` (o cerere punctuala a lui Ion catre Torq). `sistem` = 1 doar la sablonul zilnic
+# sadit de `asigura_sabloane_stiri`: nu se sterge, iar sursele si sectiunile lui vin din nota Sistem_Stiri.md din vault.
+SQL_SABLOANE_STIRI = '''
+    CREATE TABLE IF NOT EXISTS sabloane_stiri (
+        id TEXT PRIMARY KEY,
+        tip TEXT NOT NULL DEFAULT 'sablon',
+        nume TEXT NOT NULL,
+        cerinta TEXT NOT NULL DEFAULT '',
+        surse TEXT NOT NULL DEFAULT '[]',
+        sectiuni TEXT NOT NULL DEFAULT '[]',
+        fereastra_ore INTEGER NOT NULL DEFAULT 24,
+        program TEXT NOT NULL DEFAULT '{"tip":"manual"}',
+        sistem INTEGER NOT NULL DEFAULT 0,
+        ordine INTEGER NOT NULL DEFAULT 0,
+        context TEXT,
+        cerut_la TEXT,
+        rulare TEXT NOT NULL DEFAULT '{}',
+        creat TEXT,
+        modificat TEXT
+    )
+'''
+SABLON_STIRI_SISTEM = 'stirile-zilei'
+
+
+def asigura_sabloane_stiri(conn):
+    """Creeaza tabela `sabloane_stiri` daca lipseste si pune la loc sablonul sistem `stirile-zilei`. `INSERT OR IGNORE`: un rand existent (cu
+    cerinta, fereastra sau programul schimbate de Ion) nu se atinge, deci o a doua rulare nu schimba nimic. Il folosesc migrarea v50->v51,
+    `init_db` si self-heal-ul de la pornire (un restore sau un db-upload de dinainte de v51 lasa tabela fara el). Tranzactia o inchide apelantul."""
+    conn.execute(SQL_SABLOANE_STIRI)
+    acum = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    conn.execute(
+        'INSERT OR IGNORE INTO sabloane_stiri (id, tip, nume, cerinta, surse, sectiuni, fereastra_ore, program, sistem, ordine, creat, modificat) '
+        "VALUES (?, 'sablon', ?, '', '[]', '[]', 24, ?, 1, 0, ?, ?)",
+        (SABLON_STIRI_SISTEM, 'Știrile zilei', '{"tip":"zilnic","ora":"06:00"}', acum, acum))
+
 
 def get_schema_version():
     """Get current schema version from schema_version table"""
@@ -1873,6 +1914,16 @@ def migrate_v49_to_v50():
     logger.info("Migration v49->v50 completed (asistent_fir.loc)")
 
 
+def migrate_v50_to_v51():
+    """v50 -> v51: tabela `sabloane_stiri` (sabloanele de stiri din Torqa) cu sablonul sistem `stirile-zilei`. Aditiva si idempotenta
+    (`CREATE TABLE IF NOT EXISTS`, `INSERT OR IGNORE`): nicio alta tabela nu se atinge. Decizia: docs/decizii/2026-12-10-sabloane-stiri.md."""
+    conn = sqlite3.connect(DATABASE_PATH)
+    asigura_sabloane_stiri(conn)
+    conn.commit()
+    conn.close()
+    logger.info("Migration v50->v51 completed (tabela sabloane_stiri, sablonul stirile-zilei)")
+
+
 def run_migrations():
     """Check current schema version and apply needed migrations"""
     current_version = get_schema_version()
@@ -2122,6 +2173,11 @@ def run_migrations():
         set_schema_version(50)
         current_version = 50
 
+    if current_version < 51:
+        migrate_v50_to_v51()
+        set_schema_version(51)
+        current_version = 51
+
     # Self-heal: a backup/restore can leave schema_version at the latest while
     # an earlier migration's structural changes never ran. Re-apply migrations
     # if their structures are missing — all are idempotent.
@@ -2252,6 +2308,13 @@ def run_migrations():
     asigura_asistent_fir(conn_v49)
     conn_v49.commit()
     conn_v49.close()
+
+    # Aditiv-only, ca mai sus: un db-upload al unei baze de dinainte de v51 sau un restore lasa tabela `sabloane_stiri` fara sablonul
+    # sistem; `stirile-zilei` se pune la loc la FIECARE pornire (INSERT OR IGNORE: nu atinge un rand modificat de Ion).
+    conn_v51 = get_db()
+    asigura_sabloane_stiri(conn_v51)
+    conn_v51.commit()
+    conn_v51.close()
 
     if current_version == SCHEMA_VERSION:
         logger.info(f"Database schema is up to date (v{SCHEMA_VERSION})")
@@ -2389,6 +2452,9 @@ def init_db():
 
     # v49: firul asistentului.
     asigura_asistent_fir(conn)
+
+    # v51: sabloanele de stiri, cu sablonul sistem.
+    asigura_sabloane_stiri(conn)
 
     # Create indexes
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_proiecte_status ON proiecte(status)')

@@ -68,6 +68,8 @@ def valoare(tabela, coloana, tip, dflt, pk, n):
     if (tabela, coloana) in LEGATURI:
         return LEGATURI[(tabela, coloana)](n)
     if pk:
+        if tabela == 'sabloane_stiri' and n == 1:
+            return 'stirile-zilei'                # ca `liste`: restore-ul il pune la loc oricum, deci primul rand de proba E el
         return ID_LISTE[n] if tabela == 'liste' else '%s-%d' % (tabela, n)
     if coloana in DATE_FIELDS:
         return '2026-09-%02d' % (10 + n)         # utils.norm_date lasa neatinse datele ISO
@@ -96,8 +98,8 @@ def genereaza(cale):
     try:
         for tabela in TABELE_BACKUP:
             coloane = sch[tabela]
-            if tabela == 'liste':
-                c.execute('DELETE FROM liste')
+            if tabela in ('liste', 'sabloane_stiri'):
+                c.execute('DELETE FROM "%s"' % tabela)      # randurile fixe / sadite se pun la loc oricum; cele de proba nu se adauga peste ele
             for n in range(1, RANDURI + 1):
                 rand = {}
                 for nume, tip, dflt, pk in coloane:
@@ -347,10 +349,12 @@ class BackupSiRestore(CuAplicatia):
         self.assertEqual(r.status_code, 200)
         self.assertEqual([p['id'] for p in citeste(self.destinatie, 'proiecte')], ['unic'])
         for tabela in TABELE_BACKUP:
-            if tabela not in ('proiecte', 'liste'):
+            if tabela not in ('proiecte', 'liste', 'sabloane_stiri'):
                 self.assertEqual(citeste(self.destinatie, tabela), [], tabela)
-        # Singura exceptie: listele fixe se pun la loc, fiindca fara ele nicio sfera nu e valida.
+        # Singurele exceptii: listele fixe se pun la loc, fiindca fara ele nicio sfera nu e valida, iar sablonul sistem
+        # `stirile-zilei` (v51), ca sa existe in Torqa dupa un restore dintr-un backup fara el.
         self.assertEqual([l['id'] for l in citeste(self.destinatie, 'liste')], ['munca', 'personal'])
+        self.assertEqual([s['id'] for s in citeste(self.destinatie, 'sabloane_stiri')], ['stirile-zilei'])
 
     # ------------------------------------------- backup mai vechi decat schema, copia de siguranta
 
@@ -423,6 +427,8 @@ class BackupSiRestore(CuAplicatia):
         # `liste`: se pun la loc cele doua fixe, deci se pierd doar listele create de Ion (aici niciuna).
         asteptat = {t: inainte[t] for t in TABELE_BACKUP if t != 'proiecte'}
         asteptat['liste'] = 0
+        # `sabloane_stiri`: `stirile-zilei` se pune la loc (primul rand de proba), deci se pierde doar celalalt: sabloanele si cererile lui Ion.
+        asteptat['sabloane_stiri'] = 1
         self.assertEqual(corp['absent_tables'], asteptat)
 
     def test_o_tabela_goala_din_fisier_nu_e_o_tabela_lipsa(self):

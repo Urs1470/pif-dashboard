@@ -554,6 +554,112 @@ class MigrareaV49(CuBazaNoua):
         self.assertEqual(_forma(cale, 'asistent_fir'), _forma(self.db, 'asistent_fir'))
 
 
+class MigrareaV51(CuBazaNoua):
+    """v50 -> v51: tabela `sabloane_stiri` si sablonul sistem `stirile-zilei`; nicio alta tabela nu se atinge."""
+
+    _ruleaza_pe = MigrareaV44._ruleaza_pe
+    _tot = staticmethod(MigrareaV46._tot)
+
+    COLOANE = {'id', 'tip', 'nume', 'cerinta', 'surse', 'sectiuni', 'fereastra_ore', 'program', 'sistem', 'ordine', 'context',
+               'cerut_la', 'rulare', 'creat', 'modificat'}
+
+    def _baza_v50(self, versiune=50):
+        """Baza clasei coborata la v50 (fara `sabloane_stiri`), cu randuri in alte tabele, ca sa se vada ca migrarea nu le atinge."""
+        import shutil
+        import tempfile
+        cale = os.path.join(tempfile.mkdtemp(prefix='pif-v50-'), 'v50.db')
+        self.addCleanup(shutil.rmtree, os.path.dirname(cale), ignore_errors=True)
+        shutil.copyfile(self.db, cale)
+        c = sqlite3.connect(cale)
+        try:
+            c.execute('DROP TABLE sabloane_stiri')
+            c.execute('UPDATE schema_version SET version = ?', (versiune,))
+            c.execute("INSERT INTO proiecte (id, tip, nume, status, nr_oferta) VALUES ('p1', 'PIF', 'Vechi', 'pregatire', 'OF_26_1')")
+            c.execute("INSERT INTO global_tasks (id, titlu, sfera, ora) VALUES ('g1', 'Sala', 'personal', '07:30')")
+            c.execute("INSERT INTO sabloane (id, nume, continut) VALUES ('s1', 'S', '[]')")
+            c.execute("INSERT INTO app_settings (key, value) VALUES ('k', 'v')")
+            c.commit()
+        finally:
+            c.close()
+        return cale
+
+    @staticmethod
+    def _stiri(cale):
+        c = sqlite3.connect(cale)
+        try:
+            return c.execute('SELECT * FROM sabloane_stiri ORDER BY id').fetchall()
+        finally:
+            c.close()
+
+    def test_baza_noua_are_tabela_si_sablonul_sistem(self):
+        import database
+        self.assertGreaterEqual(database.SCHEMA_VERSION, 51)
+        self.assertEqual({c[0] for c in _forma(self.db, 'sabloane_stiri')[0]}, self.COLOANE)
+        r = self._stiri(self.db)
+        self.assertEqual([x[:10] for x in r],
+                         [('stirile-zilei', 'sablon', 'Știrile zilei', '', '[]', '[]', 24, '{"tip":"zilnic","ora":"06:00"}', 1, 0)])
+        self.assertEqual(r[0][10:13], (None, None, '{}'))
+
+    def test_o_baza_v50_urca_la_v51_cu_datele_intacte(self):
+        import database
+        cale = self._baza_v50()
+        inainte = self._tot(cale)
+        self.assertNotIn('sabloane_stiri', inainte)
+        self._ruleaza_pe(cale, database.run_migrations)
+        c = sqlite3.connect(cale)
+        try:
+            self.assertEqual(c.execute('SELECT MAX(version) FROM schema_version').fetchone()[0], database.SCHEMA_VERSION)
+        finally:
+            c.close()
+        self.assertEqual([x[0] for x in self._stiri(cale)], ['stirile-zilei'])
+        dupa = self._tot(cale, fara=('sabloane_stiri', 'schema_version'))
+        self.assertEqual(dupa, {t: r for t, r in inainte.items() if t != 'schema_version'}, 'nicio alta tabela nu s-a schimbat')
+        self.assertEqual(_forma(cale, 'sabloane_stiri'), _forma(self.db, 'sabloane_stiri'))
+
+    def test_a_doua_rulare_nu_schimba_nimic(self):
+        import database
+        cale = self._baza_v50()
+        self._ruleaza_pe(cale, database.run_migrations)
+        dupa_prima = self._tot(cale)
+        self._ruleaza_pe(cale, database.run_migrations)
+        self._ruleaza_pe(cale, database.migrate_v50_to_v51)
+        self.assertEqual(self._tot(cale), dupa_prima)
+
+    def test_self_heal_cu_versiunea_51_si_tabela_lipsa(self):
+        # Un db-upload al unei baze de dinainte de v51 peste o baza la v51.
+        import database
+        cale = self._baza_v50(versiune=51)
+        self._ruleaza_pe(cale, database.run_migrations)
+        self.assertEqual([x[0] for x in self._stiri(cale)], ['stirile-zilei'])
+        self.assertEqual(_forma(cale, 'sabloane_stiri'), _forma(self.db, 'sabloane_stiri'))
+
+    def test_pornirea_pune_la_loc_sablonul_sters_si_nu_atinge_ce_a_schimbat_ion(self):
+        import database
+        cale = self._baza_v50()
+        self._ruleaza_pe(cale, database.run_migrations)
+        c = sqlite3.connect(cale)
+        try:
+            c.execute("UPDATE sabloane_stiri SET cerinta = 'fara sport', fereastra_ore = 168 WHERE id = 'stirile-zilei'")
+            c.execute("INSERT INTO sabloane_stiri (id, nume) VALUES ('mine', 'Al meu')")
+            c.commit()
+        finally:
+            c.close()
+        self._ruleaza_pe(cale, database.run_migrations)
+        r = {x[0]: x for x in self._stiri(cale)}
+        self.assertEqual((r['stirile-zilei'][3], r['stirile-zilei'][6]), ('fara sport', 168))
+        self.assertIn('mine', r)
+        c = sqlite3.connect(cale)
+        try:
+            c.execute("DELETE FROM sabloane_stiri WHERE id = 'stirile-zilei'")      # dupa un restore dintr-un backup fara tabela
+            c.commit()
+        finally:
+            c.close()
+        self._ruleaza_pe(cale, database.run_migrations)
+        r = {x[0]: x for x in self._stiri(cale)}
+        self.assertEqual(r['stirile-zilei'][1:10], ('sablon', 'Știrile zilei', '', '[]', '[]', 24, '{"tip":"zilnic","ora":"06:00"}', 1, 0))
+        self.assertIn('mine', r)
+
+
 class CheileFaraCodPleaca(CuBazaNoua):
     """v42 (Ion, 2026-10-03, „Fă cele 6 puncte"): din `app_settings` pleaca `push_*`,
     `plan_departament_url`, `ics_feed_key` si `fault_data_rev`; orice alta cheie ramane."""
