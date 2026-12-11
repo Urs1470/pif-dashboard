@@ -255,6 +255,26 @@ def _parseaza_vaultq(out):
     return [h for h in hituri if 'path' in h]
 
 
+def _cauta_vaultq(vault, q, kind, cerute, maxim, exclus):
+    """`tools/vaultq.py` din oglinda, parsat si curatat: [{path, line, title, snippet, zone}] (cel mult `maxim`), fara cai care ies din vault si, pentru
+    dispozitiv (`exclus`), fara ce e exclus pe calea reala. `cerute` = cate rezultate cere scriptul (inainte de filtre). Refuz 502/503/504 la esec."""
+    # `--` inaintea interogarii: un q care incepe cu `-` (`--build`) nu e luat drept optiune.
+    argv = ['tools/vaultq.py', '-n', str(cerute)] + (['--kind', kind] if kind else []) + ['--', q]
+    cod, out, err = _ruleaza_script(vault, argv)
+    if cod not in (0, 1):
+        logger.warning('vault: vaultq a iesit cu %s: %s', cod, err.strip()[-200:])
+        raise Refuz(502, 'cautare_esuata', 'vaultq a esuat')
+    rezultate = []
+    for h in _parseaza_vaultq(out):
+        cale = _cale_din_rezultat(h['path'])
+        if cale is None or (exclus and _exclus_real(vault, exclus, cale)):
+            continue
+        rezultate.append({'path': cale, 'line': h['line'], 'title': h['title'], 'snippet': h.get('snippet', ''), 'zone': h['zone']})
+        if len(rezultate) >= maxim:
+            break
+    return rezultate
+
+
 @vault_bp.route('/api/vault/search', methods=['GET'])
 @login_required
 def vault_search():
@@ -265,24 +285,10 @@ def vault_search():
         if kind is not None and kind not in KINDURI:
             raise Refuz(400, 'kind_invalid', 'kind: una dintre %s' % ', '.join(KINDURI))
         n = _intreg(request.args.get('n'), 8, 1, 25, 'n')
-        # `--` inaintea interogarii: un q care incepe cu `-` (`--build`) nu e luat drept optiune.
-        argv = ['tools/vaultq.py', '-n', str(min(n * 3, 75))] + (['--kind', kind] if kind else []) + ['--', q]
-        cod, out, err = _ruleaza_script(vault, argv)
+        exclus = _filtru_exclus(vault) if _este_dispozitiv() else None
+        rezultate = _cauta_vaultq(vault, q, kind, min(n * 3, 75), n, exclus)
     except Refuz as e:
         return _refuz(e)
-    if cod not in (0, 1):
-        logger.warning('vault: vaultq a iesit cu %s: %s', cod, err.strip()[-200:])
-        return _eroare(502, 'cautare_esuata', 'vaultq a esuat')
-    exclus = _filtru_exclus(vault) if _este_dispozitiv() else None
-    rezultate = []
-    for h in _parseaza_vaultq(out):
-        cale = _cale_din_rezultat(h['path'])
-        if cale is None or (exclus and _exclus_real(vault, exclus, cale)):
-            continue
-        rezultate.append({'path': cale, 'line': h['line'], 'title': h['title'], 'snippet': h.get('snippet', ''),
-                          'zone': h['zone']})
-        if len(rezultate) >= n:
-            break
     return jsonify({'query': q, 'count': len(rezultate), 'results': rezultate})
 
 

@@ -241,24 +241,24 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| GET | `/api/vault/search` | `vault_search` | 258 |
-| GET | `/api/vault/term` | `vault_term` | 305 |
-| GET | `/api/vault/tree` | `vault_tree` | 457 |
-| GET | `/api/vault/raw` | `vault_raw` | 610 |
-| GET | `/api/vault/note` | `vault_note` | 662 |
-| GET | `/api/vault/backlinks` | `vault_backlinks` | 754 |
-| PUT | `/api/vault/note` | `vault_note_put` | 967 |
-| GET | `/api/vault/home` | `vault_home` | 1559 |
-| GET | `/api/vault/family` | `vault_family` | 1599 |
-| GET | `/api/vault/code` | `vault_code` | 1630 |
-| GET | `/api/vault/codes` | `vault_codes` | 1666 |
-| GET | `/api/vault/recent` | `vault_recent_get` | 1821 |
-| PUT | `/api/vault/recent` | `vault_recent_put` | 1833 |
-| GET | `/api/vault/link` | `vault_link` | 2349 |
-| GET | `/vault-file/<path:rel>` | `vault_file` | 2403 |
-| GET | `/pdfjs/<path:rel>` | `pdfjs` | 2495 |
-| GET | `/katex/<path:rel>` | `katex` | 2514 |
-| GET | `/mermaid/<path:rel>` | `mermaid` | 2521 |
+| GET | `/api/vault/search` | `vault_search` | 278 |
+| GET | `/api/vault/term` | `vault_term` | 311 |
+| GET | `/api/vault/tree` | `vault_tree` | 463 |
+| GET | `/api/vault/raw` | `vault_raw` | 616 |
+| GET | `/api/vault/note` | `vault_note` | 668 |
+| GET | `/api/vault/backlinks` | `vault_backlinks` | 760 |
+| PUT | `/api/vault/note` | `vault_note_put` | 973 |
+| GET | `/api/vault/home` | `vault_home` | 1565 |
+| GET | `/api/vault/family` | `vault_family` | 1605 |
+| GET | `/api/vault/code` | `vault_code` | 1636 |
+| GET | `/api/vault/codes` | `vault_codes` | 1672 |
+| GET | `/api/vault/recent` | `vault_recent_get` | 1827 |
+| PUT | `/api/vault/recent` | `vault_recent_put` | 1839 |
+| GET | `/api/vault/link` | `vault_link` | 2355 |
+| GET | `/vault-file/<path:rel>` | `vault_file` | 2409 |
+| GET | `/pdfjs/<path:rel>` | `pdfjs` | 2501 |
+| GET | `/katex/<path:rel>` | `katex` | 2520 |
+| GET | `/mermaid/<path:rel>` | `mermaid` | 2527 |
 
 ## app.py (7 rute)
 
