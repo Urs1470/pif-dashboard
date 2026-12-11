@@ -369,11 +369,12 @@ def text_nota(octeti):
     return octeti.decode('utf-8', errors='ignore').replace('\r\n', '\n').replace('\r', '\n')
 
 
-def _nota_raspuns(vault, rel, editabila=None):
+def _nota_raspuns(vault, rel, editabila=None, extra=None):
     """Raspunsul `GET /api/vault/note` (in `blueprints/vault.py`): {path, title, content, mtime, rev, editable}.
 
     `rev` = sha256 (hex) al OCTETILOR fisierului, nu al lui `content` (care are sfarsiturile de linie aduse la LF): e ce trimite clientul inapoi ca `base`
-    la `PUT /api/vault/note`. `editable`: `editabila(rel_real, octeti, cerut)` -> bool, pus de `vault.py` (identitatea poate salva calea asta); fara el, false.
+    la `PUT /api/vault/note`. `editable`: `editabila(rel_real, octeti, cerut)` -> bool, pus de `vault.py` (identitatea poate salva calea asta); fara el, false. `extra(rel_real, octeti, cerut) -> dict`: chei in plus,
+    adaugate raspunsului (capacitati ale rutelor care scriu in nota; `nota_teren` in `blueprints/vault.py`).
 
     Dispozitivul citeste doar ce nu e exclus. Verificarea vine INAINTE de `isfile`, ca 403 vs 404 sa nu arate dispozitivului ce
     fisiere exista; se cearca atat calea ceruta (normalizata), cat si calea reala (o legatura simbolica nu scoate o nota din lista)."""
@@ -399,14 +400,17 @@ def _nota_raspuns(vault, rel, editabila=None):
         return jsonify({'error': 'Eroare la citire', 'code': 'citire'}), 500
     content = text_nota(octeti)
     rel_norm = str(rel).replace('\\', '/').lstrip('/')
-    return jsonify({
+    corp = {
         'path': rel_norm,
         'title': os.path.basename(rel_norm)[:-3],
         'content': content,
         'mtime': mtime,
         'rev': hashlib.sha256(octeti).hexdigest(),
         'editable': bool(editabila(rel_real, octeti, cerut)) if editabila else False,
-    })
+    }
+    if extra:
+        corp.update(extra(rel_real, octeti, cerut))
+    return jsonify(corp)
 
 
 # ---------------------------------------------------------------------------

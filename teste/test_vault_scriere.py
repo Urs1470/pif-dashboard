@@ -774,7 +774,7 @@ class DispozitivulNuSalveaza(CuOglindaGit):
             self.assertTrue(device_token_denied(metoda, '/api/vault/note'), metoda)
         self.assertFalse(device_token_denied('GET', '/api/vault/note'))
         self.assertNotIn('/api/vault/note', DEVICE_TOKEN_WRITE_EXCEPTIONS)
-        self.assertEqual(DEVICE_TOKEN_WRITE_EXCEPTIONS, ('/api/vault/recent',))
+        self.assertEqual(DEVICE_TOKEN_WRITE_EXCEPTIONS, {'/api/vault/recent': 'PUT', '/api/vault/nota-teren': 'POST'})
 
     def test_put_cu_tokenul_de_dispozitiv_da_401_si_nu_scrie_nimic(self):
         self.urmareste_git()

@@ -13,6 +13,8 @@
 #   /api/vault/note?path=         o nota: {path, title, content, mtime, rev, editable} (`rev` = sha256 al octetilor fisierului)
 #   PUT /api/vault/note           {path, content, base}: salveaza o nota .md din wiki/, notes/ sau inbox/ (commit + push in Knowledge); doar
 #                                 sesiunea si tokenul de masina, NICIODATA dispozitivul; 409 cu continutul curent cand `base` nu mai e `rev`-ul de acum
+#   POST /api/vault/nota-teren    {path, text, day, time}: adauga `**HH:MM** text` sub antetul zilei in `wiki/job/projects/<client>/<slug>/notes.md` (care exista);
+#                                 singura scriere in note a dispozitivului (`DEVICE_TOKEN_WRITE_EXCEPTIONS`); 201 {path, rev}; 60 pe ora pe identitate
 #   /api/vault/backlinks?path=   {path, links: [{path, title}]}: notele care leaga spre o nota (`[x](cale.md#ancora)` si `[[nota]]`/`[[nota|text]]`,
 #                                 rezolvate ca in Torqa; `blueprints/vault_legaturi.py`), unice, dupa cale, cel mult 50; indexul se tine pe HEAD
 #   /api/vault/search?q&kind&n    `tools/vaultq.py` din oglinda, parsat
@@ -36,7 +38,7 @@
 # Acces: login_required (sesiune sau Bearer) pe /api/vault/*. Sesiunea si tokenul de masina vad tot; tokenul de dispozitiv
 # nu vede ce e pe lista de excluderi (`_exclus`, obsidian.py), la TOATE rutele, pe calea reala si inainte de `isfile`.
 # Dispozitivul doar citeste (`utils.DEVICE_TOKEN_READ_ONLY_PREFIX`), in afara de `PUT /api/vault/recent` (`DEVICE_TOKEN_WRITE_EXCEPTIONS`); un telefon pierdut
-# nu rescrie note (`PUT /api/vault/note` da 401 dispozitivului, nu exista exceptie). `/vault-file/` accepta, in ordinea asta: o semnatura valida
+# nu rescrie note (`PUT /api/vault/note` da 401 dispozitivului, nu exista exceptie; `POST /api/vault/nota-teren` doar adauga o linie). `/vault-file/` accepta, in ordinea asta: o semnatura valida
 # (emisa de /api/vault/link, poarta scope-ul celui care a cerut-o), sesiunea, un Bearer valid. O semnatura prezenta dar gresita
 # sau expirata da 403 fara sa incerce restul.
 #
@@ -75,7 +77,7 @@ from werkzeug.security import safe_join
 from blueprints.asistent import (
     EXTENSII_ATASAMENT, _RE_ATASAMENT, _gaseste_atasament, _info_dupa_cale,
 )
-from blueprints import obsidian, vault_legaturi
+from blueprints import obsidian, vault_legaturi, vault_nota_teren
 from blueprints.obsidian import (
     DEFAULT_VAULT_BRANCH, FAMILII_FILE, MAX_NOTA_EDITARE, VAULT_COMMIT_AUTHOR, _filtru_exclus, _git_env, _maybe_refresh_vault,
     _nota_raspuns, _obsidian_safe_path, _obsidian_vault, _este_dispozitiv, _rel_oglinda, blocare_vault, motiv_needitabila, text_nota,
@@ -83,6 +85,7 @@ from blueprints.obsidian import (
 from blueprints.torqa_web import TIPURI, TIP_IMPLICIT
 from cors import ORIGINI
 from database import get_db
+from ratelimit import LimitaIncercari, cale_implicita
 from utils import UPLOAD_FOLDER, get_app_setting, login_required, scope_token_cerere
 
 logger = logging.getLogger('pif_dashboard')
@@ -678,7 +681,7 @@ def vault_note():
     except Refuz as e:
         return _refuz(e)
     _maybe_refresh_vault(vault)
-    return _nota_raspuns(vault, rel, _editabila)
+    return _nota_raspuns(vault, rel, _editabila, _capacitati_nota)
 
 
 # --------------------------------------------------------------------------- note care leaga spre o nota (GET /api/vault/backlinks)
@@ -888,13 +891,16 @@ class _EsecGit(Exception):
         self.pas, self.detaliu, self.cod = pas, detaliu, cod
 
 
-def _salveaza_nota(vault, rn, octeti, base, inceput):
+def _salveaza_nota(vault, rn, octeti, base, inceput, anexeaza=None, mesaj=None):
     """Scrie nota `rn` in oglinda si o impinge in Knowledge, sub `blocare_vault`; intoarce {path, rev, mtime, commit} sau ridica Refuz/Conflict.
 
     Pasii: fetch + `reset --hard origin/main`; verificarile pe fisierul de ACUM (nu pe cel de la inceputul cererii); continut identic cu cel de pe disc =
     200 fara commit (si o cerere repetata dupa un raspuns pierdut); `rev` de acum != `base` = 409; scriere, `git add <calea>`, commit ca „PIF Dashboard”,
     `push origin HEAD:main`. Un push respins (`[rejected]`) -> `reset --hard origin/main` si o singura reincercare de la capat (fetch, `base` din nou);
-    al doilea esec, orice alta eroare git, timeoutul sau lacatul ocupat -> `reset --hard origin/main` si 503: oglinda ramane curata, iar clientul isi pastreaza textul."""
+    al doilea esec, orice alta eroare git, timeoutul sau lacatul ocupat -> `reset --hard origin/main` si 503: oglinda ramane curata, iar clientul isi pastreaza textul.
+
+    `anexeaza(octeti_de_acum) -> octeti_noi` (nota de teren): octetii de scris se calculeaza pe fisierul de ACUM, sub lacat, si `base` devine `rev`-ul lui,
+    deci o adaugare nu poate da 409; dupa un push respins se recalculeaza pe fisierul reimprospatat. `mesaj` = mesajul comitului (implicit `torqa: edit <cale>`)."""
     limita = inceput + BUGET_SCRIERE_S
     ramura = DEFAULT_VAULT_BRANCH
 
@@ -938,6 +944,8 @@ def _salveaza_nota(vault, rn, octeti, base, inceput):
                 except _EsecGit:
                     raise Refuz(404, 'nu_exista', 'nota nu exista (notele noi nu se creeaza pe ruta asta)') from None
                 rev_curent = hashlib.sha256(curent).hexdigest()
+                if anexeaza is not None:
+                    octeti, base = anexeaza(curent), rev_curent
                 if curent == octeti:                                  # nimic de scris; o cerere repetata dupa un raspuns pierdut ajunge aici
                     head, _ = ruleaza('rev-parse', ['rev-parse', 'HEAD'], TIMEOUT_GIT_LOCAL_S)
                     return {'path': rn, 'rev': rev_curent, 'mtime': os.path.getmtime(real), 'commit': head}
@@ -947,7 +955,7 @@ def _salveaza_nota(vault, rn, octeti, base, inceput):
                 with open(real, 'wb') as fh:
                     fh.write(octeti)
                 ruleaza('add', LITERAL + ['add', '--', rn], TIMEOUT_GIT_LOCAL_S)
-                ruleaza('commit', LITERAL + VAULT_COMMIT_AUTHOR + ['commit', '-m', 'torqa: edit ' + rn, '--', rn], TIMEOUT_GIT_LOCAL_S)
+                ruleaza('commit', LITERAL + VAULT_COMMIT_AUTHOR + ['commit', '-m', mesaj or 'torqa: edit ' + rn, '--', rn], TIMEOUT_GIT_LOCAL_S)
                 sha, _ = ruleaza('rev-parse', ['rev-parse', 'HEAD'], TIMEOUT_GIT_LOCAL_S)
                 try:
                     ruleaza('push', ['push', 'origin', 'HEAD:' + ramura], TIMEOUT_PUSH_S)
@@ -1001,6 +1009,127 @@ def vault_note_put():
         logger.exception('vault: salvarea unei note a esuat pe disc')
         return _eroare(503, 'disc', 'oglinda vault-ului nu se poate scrie; nu s-a scris nimic, retrimite')
     return jsonify(rezultat), 200
+
+
+# --------------------------------------------------------------------------- nota de teren (POST /api/vault/nota-teren)
+
+CAMPURI_NOTA_TEREN = frozenset(('path', 'text', 'day', 'time'))
+MAX_CORP_NOTA_TEREN = 64 * 1024                 # 4000 de caractere scapate `\uXXXX` (cel mult 12 octeti pe caracter) + cheile
+LIMITA_NOTA_TEREN, FEREASTRA_NOTA_TEREN = 60, 3600
+MESAJ_NOTA_TEREN = 'Field note in %s'
+
+
+class _LimitaNotaTeren(LimitaIncercari):
+    """Aceeasi limita pe fisier ca la login (comuna workerilor, peste redeploy), dar intr-un fisier propriu (`<baza>.ratelimit.nota-teren`): stergerea
+    intrarilor expirate a unei limite cu alta fereastra (5 minute la login) ar goli fereastra de o ora."""
+
+    @property
+    def cale(self):
+        return self._cale or cale_implicita() + '.nota-teren'
+
+
+limita_nota_teren = _LimitaNotaTeren(LIMITA_NOTA_TEREN, FEREASTRA_NOTA_TEREN)
+
+
+def _identitate_scriere():
+    """`sesiune` (cookie-ul lui Ion), `masina` (PIF_API_TOKEN) sau `dispozitiv` (PIF_DEVICE_TOKEN): cosul limitei de pe nota de teren."""
+    from flask import g
+    if 'authenticated' in session:
+        return 'sesiune'
+    return 'masina' if getattr(g, 'api_token_scope', None) == 'full' else 'dispozitiv'
+
+
+def _capacitati_nota(rel_real, octeti, cerut):
+    """Chei in plus pe `GET /api/vault/note`: `nota_teren` (bool) doar pe fisierele `notes.md` de proiect; true cand `POST /api/vault/nota-teren` ar primi calea
+    asta (nota se poate salva si nu se declara generata). Cheia lipseste pe orice alta nota, ca un client sa se poata baza pe prezenta ei."""
+    if vault_nota_teren.cale_nota_teren(rel_real) is None:
+        return {}
+    return {'nota_teren': motiv_needitabila(rel_real, octeti, cerut) is None}
+
+
+def _corp_nota_teren():
+    """(calea normalizata, zi, ora, text) din corpul cererii, sau Refuz 400/413. Exact cheile `path`, `text`, `day`, `time`, toate text; `text` 1-4000 de
+    caractere dupa taiere, fara NUL si fara surogate izolate; `day` = `DD.MM.YYYY` (o zi din calendar), `time` = `HH:MM`; `path` exact `wiki/job/projects/<client>/<slug>/notes.md`
+    (fara `.` sau `..` printre componente). Nimic din corp nu ajunge in log."""
+    if request.content_length is not None and request.content_length > MAX_CORP_NOTA_TEREN:
+        raise Refuz(413, 'corp_prea_mare', 'corpul depaseste %d KiB' % (MAX_CORP_NOTA_TEREN // 1024))
+    brut = request.stream.read(MAX_CORP_NOTA_TEREN + 1)
+    if len(brut) > MAX_CORP_NOTA_TEREN:
+        raise Refuz(413, 'corp_prea_mare', 'corpul depaseste %d KiB' % (MAX_CORP_NOTA_TEREN // 1024))
+    try:
+        corp = json.loads(brut.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        corp = None
+    if not isinstance(corp, dict):
+        raise Refuz(400, 'corp_invalid', 'corpul trebuie sa fie {"path", "text", "day", "time"}')
+    if any(camp not in CAMPURI_NOTA_TEREN for camp in corp):
+        raise Refuz(400, 'camp_necunoscut', 'camp necunoscut (sunt permise path, text, day, time)')
+    for camp in sorted(CAMPURI_NOTA_TEREN):
+        if not isinstance(corp.get(camp), str):
+            raise Refuz(400, 'camp_invalid', '%s lipseste sau nu e text' % camp)
+    try:
+        for camp in CAMPURI_NOTA_TEREN:
+            corp[camp].encode('utf-8')
+    except UnicodeEncodeError:
+        raise Refuz(400, 'text_invalid', 'campurile trebuie sa fie UTF-8 valid (fara surogate izolate)') from None
+    if any('\x00' in corp[camp] for camp in CAMPURI_NOTA_TEREN):
+        raise Refuz(400, 'nul', 'textul nu poate avea caractere NUL')
+    text = vault_nota_teren.taie(corp['text'])
+    if not text:
+        raise Refuz(400, 'text_gol', 'text e gol')
+    if len(text) > vault_nota_teren.LUNGIME_MAX_TEXT:
+        raise Refuz(400, 'text_lung', 'text are peste %d de caractere' % vault_nota_teren.LUNGIME_MAX_TEXT)
+    if not vault_nota_teren.zi_valida(corp['day']):
+        raise Refuz(400, 'zi_invalida', 'day trebuie sa fie o zi DD.MM.YYYY')
+    if not vault_nota_teren.ora_valida(corp['time']):
+        raise Refuz(400, 'ora_invalida', 'time trebuie sa fie HH:MM')
+    if any(p in ('.', '..') for p in re.split(r'[\\/]', corp['path'])):
+        raise Refuz(400, 'cale_invalida', 'calea nu poate avea componente `.` sau `..`')
+    rn = _normalizeaza(corp['path'])
+    if vault_nota_teren.cale_nota_teren(rn) is None:
+        raise Refuz(400, 'cale_invalida', 'path trebuie sa fie wiki/job/projects/<client>/<slug>/notes.md')
+    return rn, corp['day'], corp['time'], text
+
+
+@vault_bp.route('/api/vault/nota-teren', methods=['POST'])
+@login_required
+def vault_nota_teren_post():
+    """`POST {path, text, day, time}`: adauga `**HH:MM** text` sub antetul `## [DD.MM.YYYY]` al zilei in `notes.md` al unui proiect (aceeasi inserare ca
+    `pifVaultFieldNoteInsert` din Torqa, `blueprints/vault_nota_teren.py`), cu commit „Field note in <slug>” si push in Knowledge, sub acelasi lacat si pe aceeasi
+    cale de salvare ca `PUT /api/vault/note`. Fisierul se citeste sub lacat, deci nu exista `base` si nu exista 409. 201 `{path, rev}`. 400 la corp, camp sau cale gresite,
+    403 `exclus` (dispozitivul, cale din lista de excluderi) sau `nu_se_salveaza`, 404 cand nota nu exista (nu se creeaza), 413 daca nota ar depasi 1 MiB, 429 peste
+    60 pe ora pe identitate (sesiune, masina, dispozitiv; numara cererile valide), 503 la git, lacat sau disc: oglinda ramane curata si nimic nu se scrie.
+    Sesiune (cu CSRF), token de masina sau token de dispozitiv. NU e idempotenta: aceeasi cerere de doua ori adauga doua linii. Textul nu intra in log."""
+    inceput = time.monotonic()
+    try:
+        vault = _vault_sau_eroare()
+        rn, zi, ora, text = _corp_nota_teren()
+        if _este_dispozitiv():                      # inainte de existenta: 403 si 404 nu arata dispozitivului ce fisiere exista
+            real = os.path.realpath(os.path.join(os.path.realpath(vault), *rn.split('/')))
+            exclus = _filtru_exclus(vault)
+            if exclus(rn) or exclus(_rel_oglinda(vault, real) or ''):
+                raise Refuz(403, 'exclus', 'nota nu se da tokenului de dispozitiv')
+        _fisier_nota(vault, rn)                      # 403/404 repede, fara fetch; se repeta pe oglinda reimprospatata, sub lacat
+        if not limita_nota_teren.permite(_identitate_scriere()):
+            return _eroare(429, 'prea_multe', 'cel mult %d note de teren pe ora' % LIMITA_NOTA_TEREN, Retry_After=FEREASTRA_NOTA_TEREN)
+
+        def anexeaza(curent):
+            octeti = vault_nota_teren.insereaza(curent.decode('utf-8'), zi, ora, text).encode('utf-8')
+            if len(octeti) > MAX_NOTA_EDITARE:
+                raise Refuz(413, 'nota_prea_mare', 'nota ar depasi 1 MiB')
+            return octeti
+
+        slug = vault_nota_teren.cale_nota_teren(rn)[1]
+        rezultat = _salveaza_nota(vault, rn, None, None, inceput, anexeaza=anexeaza, mesaj=MESAJ_NOTA_TEREN % slug)
+    except Refuz as e:
+        return _refuz(e)
+    except _EsecGit as e:
+        logger.warning('vault: nota de teren a esuat la pasul %s (%s): %s', e.pas, e.cod, _scurt((e.detaliu or '').splitlines()[0] if e.detaliu else '', 160))
+        return _eroare(503, e.cod, 'oglinda vault-ului nu a putut fi actualizata (%s); nu s-a scris nimic, retrimite' % e.pas)
+    except OSError:
+        logger.exception('vault: nota de teren a esuat pe disc')
+        return _eroare(503, 'disc', 'oglinda vault-ului nu se poate scrie; nu s-a scris nimic, retrimite')
+    return jsonify({'path': rezultat['path'], 'rev': rezultat['rev']}), 201
 
 
 # --------------------------------------------------------------------------- acasa, familie, cod

@@ -213,7 +213,10 @@ _METODE_DE_CITIRE = frozenset(('GET', 'HEAD', 'OPTIONS'))
 # Exceptia de la regula de mai sus (potrivire exacta): lista „Recent” a cititorului (`PUT /api/vault/recent`, blueprints/vault.py) o scrie
 # Torqa de pe telefon, deci dispozitivul trebuie sa poata scrie acolo. Corpul e validat si marginit (20 de intrari, cai normalizate,
 # o singura cheie din `app_settings`); orice alta scriere sub `/api/vault/` ramane refuzata. `DEVICE_TOKEN_DENIED` bate si exceptia.
-DEVICE_TOKEN_WRITE_EXCEPTIONS = ('/api/vault/recent',)
+# A doua: `POST /api/vault/nota-teren` (nota de teren din Torqa) doar ADAUGA o linie in `notes.md` al unui proiect, sub antetul zilei
+# (calea, textul si limita de 60/ora sunt verificate in `blueprints/vault.py`); un telefon pierdut tot nu rescrie note (`PUT /api/vault/note` ramane 401).
+# Cheia e calea (potrivire exacta), valoarea e singura metoda de scriere permisa pe ea.
+DEVICE_TOKEN_WRITE_EXCEPTIONS = {'/api/vault/recent': 'PUT', '/api/vault/nota-teren': 'POST'}
 
 # Invers: rutele pe care dispozitivul doar SCRIE (POST). `/api/torqa/erori`: Torqa raporteaza erorile ei, dar nu citeste lista
 # (o citesc jobul din Knowledge si brief-ul, cu tokenul de masina); `/api/torqa/erori/<fp>/stare` e in DEVICE_TOKEN_DENIED.
@@ -230,7 +233,7 @@ def device_token_denied(method, path):
     if path.startswith(DEVICE_TOKEN_DENIED):
         return True
     if path in DEVICE_TOKEN_WRITE_EXCEPTIONS:
-        return method not in _METODE_DE_CITIRE and method != 'PUT'
+        return method not in _METODE_DE_CITIRE and method != DEVICE_TOKEN_WRITE_EXCEPTIONS[path]
     if path in DEVICE_TOKEN_WRITE_ONLY and method != 'POST':
         return True
     if path in DEVICE_TOKEN_READ_ONLY or path.startswith(DEVICE_TOKEN_READ_ONLY_PREFIX):
