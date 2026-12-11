@@ -78,6 +78,34 @@ FAULTS_X2 = '''# Fault & Warning Codes
 | F07801 | Alta familie, acelasi cod | cauza | remediu | 3 |
 '''
 
+# Ca tabelul Siemens real: trei sectiuni H2 cu numar in titlu, 8 coloane (doua lungi: Cauza, Remediu), F07900 pe doua randuri alaturate.
+FAULTS_S = '''# Fault & Warning Codes
+
+> **Ediția-sursă:** DEMO S List Manual 04/2014, DOC-9 (`ffff0000`)
+
+## Faults (4)
+
+| Cod | Nume | Cauză | Remediu | Reacție | Confirmare | Aux / detalii | Pag. |
+|---|---|---|---|---|---|---|---|
+| F05050 | Parallel circuit: Pulse enable | A power unit signals ... | The power unit is defective. | Infeed: OFF2 (NONE, OFF1)<br>Vector: OFF2 | IMMEDIATELY | fault value: Number | 2452 |
+| F07900 | Drive: Motor blocked/speed controller at its limit | Motor has been operating at the torque limit.<br>p2175. | Check p2177. | OFF2 | IMMEDIATELY |  | 2500 |
+| F07900 | Drive: Motor blocked | Motor has been operating at the torque limit. | Check p2177 too. | NONE | POWER ON |  | 2501 |
+| F07901 | Drive: Motor overspeed | cauza | remediu | OFF2 | IMMEDIATELY | | 2502 |
+
+## Alarms (2)
+
+| Cod | Nume | Cauză | Remediu | Reacție | Confirmare | Aux / detalii | Pag. |
+|---|---|---|---|---|---|---|---|
+| A01000 | Alarm: Cooling | cauza | remediu | NONE | NONE | | 2600 |
+| A01001 | Alarm: Fan | cauza | remediu | NONE | NONE | | 2601 |
+
+## Safety messages (1)
+
+| Cod | Nume | Cauză | Remediu | Reacție | Confirmare | Aux / detalii | Pag. |
+|---|---|---|---|---|---|---|---|
+| C01700 | Safety: STO | cauza | remediu | STOP A | IMMEDIATELY | | 2700 |
+'''
+
 COMISIONARE = '''# Demo Drive X1 — Commissioning
 
 Daca apare F07801 (overcurrent), verifica 01.07 si p0640.
@@ -227,6 +255,14 @@ class Pure(Test):
             (5, ['x1', 'a | b', 'c']), (6, ['x2', 'doar doua', '']), (7, ['x3', '1', '2 | 3 | 4']), (13, ['y1', 'z'])])
         self.assertEqual(randuri[0][1], ('A', 'B', 'C'))
         self.assertEqual(randuri[3][1], ('P', 'Q'), 'fiecare sectiune cu antetul ei')
+
+    def test_randul_stie_sectiunea_h2_fara_numarul_din_titlu(self):
+        text = ('| A | B |\n|---|---|\n| x0 | fara H2 |\n\n## Faults (694)\n\n| A | B |\n|---|---|\n| x1 | a |\n\n### Sub (3)\n\n| x2 | b |\n'
+                '\n##Fara spatiu\n| x3 | c |\n\n## Safety messages\n\n| x4 | d |\n')
+        randuri = vault._parseaza_tabel(text)[1]
+        self.assertEqual([(r[2][0], r[4]) for r in randuri],
+                         [('x0', None), ('x1', 'Faults'), ('x2', 'Faults'), ('x3', 'Faults'), ('x4', 'Safety messages')],
+                         '`###` si `##Fara spatiu` nu schimba sectiunea; numarul din paranteza cade')
 
     def test_editia_cade_pe_sursa_pentru_tabelele_din_ledger(self):
         self.assertEqual(vault._editie(FAULTS_X2.split('\n')), '3AUA0000085967 Rev Y, firmware 3.4x+')
@@ -904,6 +940,209 @@ class Cod(CuOglinda):
         for _ in range(5):
             self.assertEqual(self.cod().status_code, 200)
         self.assertLess((time.perf_counter() - t) / 5, 0.3)
+
+
+class Coduri(CuOglinda):
+    """`GET /api/vault/codes`: indexul unui tabel generat, pe pagini si pe sectiuni."""
+
+    SIEM = 'wiki/job/demo-drive-y2/fault-codes.md'
+
+    def index(self, familie='demo-drive-y2', token=DEVICE, **extra):
+        return self.get('/api/vault/codes', token=token, query_string={'family': familie, **extra})
+
+    def cu_siemens(self):
+        self.comite_nou(self.SIEM, FAULTS_S)
+
+    def cu_multe(self, n=130):
+        """parameters.md cu `n` randuri in doua sectiuni (A: n-30, B: 30), codurile p0000, p0001, ... in ordinea fisierului."""
+        a = ''.join('| p%04d | Param %d | RO | Float | 0 | 0 | 9 | A | %d |\n' % (i, i, i) for i in range(n - 30))
+        b = ''.join('| p%04d | Param %d | RW | Float | 1 | 0 | 9 | V | %d |\n' % (i, i, i) for i in range(n - 30, n))
+        cap = '| Param | Descriere | Acces | Tip | Default | Min | Max | Unit | Pag. |\n|---|---|---|---|---|---|---|---|---|\n'
+        self.comite_nou('wiki/job/demo-drive-y2/parameters.md',
+                        '# P\n\n## Altul (%d)\n\n%s%s\n## Motor (30)\n\n%s%s' % (n - 30, cap, a, cap, b))
+
+    def test_prima_pagina_forma_si_randuri_usoare(self):
+        self.cu_siemens()
+        r = self.index(token=FULL)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        d = r.get_json()
+        self.assertEqual(set(d), {'family', 'doc', 'path', 'edition', 'stale', 'total', 'cats', 'cat', 'offset', 'limit', 'rows'})
+        self.assertEqual((d['family'], d['doc'], d['path']), ('demo-drive-y2', 'fault-codes', self.SIEM))
+        self.assertEqual((d['edition'], d['stale'], d['total'], d['cat'], d['offset'], d['limit']), ('DEMO S List Manual 04/2014, DOC-9 (ffff0000)', False, 7, None, 0, 50))
+        self.assertEqual(d['cats'], [{'id': 'faults', 'label': 'Faults', 'count': 4}, {'id': 'alarms', 'label': 'Alarms', 'count': 2},
+                                     {'id': 'safety-messages', 'label': 'Safety messages', 'count': 1}])
+        self.assertEqual(len(d['rows']), 7)
+        self.assertEqual(d['rows'][0], {
+            'table': 'faults', 'path': self.SIEM, 'line': linie_din(FAULTS_S, '| F05050 |'), 'code': 'F05050',
+            'name': 'Parallel circuit: Pulse enable', 'columns': ['Cod', 'Nume', 'Reacție', 'Confirmare', 'Pag.'],
+            'cells': ['F05050', 'Parallel circuit: Pulse enable', 'Infeed: OFF2 (NONE, OFF1)<br>Vector: OFF2', 'IMMEDIATELY', '2452']})
+        for rand in d['rows']:
+            self.assertEqual(set(rand), {'table', 'path', 'line', 'code', 'name', 'columns', 'cells'})
+            self.assertEqual(len(rand['columns']), len(rand['cells']))
+            self.assertNotIn('Cauză', rand['columns'])
+            self.assertNotIn('Remediu', rand['columns'])
+            self.assertNotIn('Aux / detalii', rand['columns'])
+        self.assertEqual(self.index().get_json(), d, 'dispozitivul si sesiunea primesc la fel (nimic exclus)')
+
+    def test_linia_din_fisier_si_aceleasi_randuri_ca_la_cod(self):
+        self.cu_siemens()
+        linii = FAULTS_S.split('\n')
+        for rand in self.index().get_json()['rows']:
+            self.assertTrue(linii[rand['line'] - 1].startswith('| %s |' % rand['code']))
+        index = self.index().get_json()['rows'][3]
+        complet = self.get('/api/vault/code', query_string={'family': 'demo-drive-y2', 'q': 'F07901'}).get_json()['rows'][0]
+        self.assertEqual((index['line'], index['path'], index['table'], index['code']),
+                         (complet['line'], complet['path'], complet['table'], complet['code']), 'acelasi nume de campuri ca la /code')
+
+    def test_doua_randuri_ale_aceluiasi_cod_raman_alaturate(self):
+        self.cu_siemens()
+        rows = self.index().get_json()['rows']
+        f = [r for r in rows if r['code'] == 'F07900']
+        self.assertEqual([r['name'] for r in f], ['Drive: Motor blocked/speed controller at its limit', 'Drive: Motor blocked'])
+        self.assertEqual(f[1]['line'], f[0]['line'] + 1)
+        self.assertEqual([r['code'] for r in rows[:4]], ['F05050', 'F07900', 'F07900', 'F07901'], 'ordinea fisierului, fara comprimare')
+        self.assertEqual(self.index(cat='faults').get_json()['total'], 4, 'numarul numara randurile, nu codurile')
+
+    def test_categoria_filtreaza_si_numara(self):
+        self.cu_siemens()
+        d = self.index(cat='alarms').get_json()
+        self.assertEqual((d['cat'], d['total'], [r['code'] for r in d['rows']]), ('alarms', 2, ['A01000', 'A01001']))
+        self.assertEqual(len(d['cats']), 3, 'lista de categorii ramane aceeasi sub filtru')
+        d = self.index(cat='safety-messages').get_json()
+        self.assertEqual((d['total'], [r['code'] for r in d['rows']]), (1, ['C01700']))
+        plin = self.index().get_json()
+        self.assertEqual(plin['total'], sum(c['count'] for c in plin['cats']))
+        d = self.index(cat='faults', offset=3, limit=5).get_json()
+        self.assertEqual((d['total'], [r['code'] for r in d['rows']]), (4, ['F07901']), 'offset si limit lucreaza in interiorul categoriei')
+
+    def test_offset_si_limit(self):
+        self.cu_multe(130)
+        d = self.index(doc='parameters').get_json()
+        self.assertEqual((d['total'], d['offset'], d['limit'], len(d['rows'])), (130, 0, 50, 50))
+        self.assertEqual([r['code'] for r in d['rows']][:2], ['p0000', 'p0001'])
+        d2 = self.index(doc='parameters', offset=50).get_json()
+        self.assertEqual([r['code'] for r in d2['rows']], ['p%04d' % i for i in range(50, 100)], 'a doua pagina continua exact')
+        d3 = self.index(doc='parameters', offset=100, limit=100).get_json()
+        self.assertEqual((len(d3['rows']), d3['rows'][-1]['code'], d3['limit']), (30, 'p0129', 100))
+        self.assertEqual(len(self.index(doc='parameters', limit=100).get_json()['rows']), 100)
+        self.assertEqual([r['code'] for r in self.index(doc='parameters', limit=1, offset=129).get_json()['rows']], ['p0129'])
+        for offset in (130, 5000):
+            d = self.index(doc='parameters', offset=offset).get_json()
+            self.assertEqual((d['rows'], d['total'], d['offset']), ([], 130, offset), 'dupa capat: pagina goala, nu eroare')
+
+    def test_parametri_cu_sectiuni_si_coloane_scurte(self):
+        d = self.index(familie='demo-drive-x1', doc='parameters').get_json()
+        self.assertEqual((d['doc'], d['total'], d['stale']), ('parameters', 4, True))
+        self.assertEqual(d['cats'], [{'id': 'grupa-a', 'label': 'Grupa A', 'count': 3}, {'id': 'grupa-b', 'label': 'Grupa B', 'count': 1}])
+        self.assertEqual([r['code'] for r in d['rows']], ['01.07', '01.071', '101.07', 'p0640'])
+        self.assertEqual(d['rows'][0]['columns'], ['Param', 'Descriere', 'Unit', 'Pag.'])
+        self.assertEqual(d['rows'][0]['name'], 'Motor current')
+        self.assertEqual(d['rows'][3]['columns'], ['Param', 'Descriere', 'Default', 'Min', 'Max', 'Unit', 'Pag.'], 'antetul sectiunii B')
+        self.assertEqual(d['rows'][3]['cells'], ['p0640', 'Current limit', '1.5', '0', '9', 'A', '7'])
+        self.assertEqual(d['rows'][3]['line'], linie_din(PARAMS_X1, '| p0640 |'))
+        b = self.index(familie='demo-drive-x1', doc='parameters', cat='grupa-b').get_json()
+        self.assertEqual((b['total'], [r['code'] for r in b['rows']]), (1, ['p0640']))
+
+    def test_doc_implicit_e_fault_codes_si_documentul_fara_sectiuni_nu_are_categorii(self):
+        d = self.index(familie='demo-drive-x1').get_json()
+        self.assertEqual((d['doc'], d['path'], d['total'], d['cats']), ('fault-codes', 'wiki/job/demo-drive-x1/fault-codes.md', 5, []))
+        self.assertEqual(self.index(familie='demo-drive-x1', doc='fault-codes').get_json(), d)
+        self.assertEqual(self.index(familie='demo-drive-x2').get_json()['cats'], [])
+
+    def test_o_singura_sectiune_nu_da_categorii(self):
+        self.comite_nou(self.SIEM, '# F\n\n## Faults (2)\n\n| Cod | Nume | Pag. |\n|---|---|---|\n| F1 | a | 1 |\n| F2 | b | 2 |\n')
+        d = self.index().get_json()
+        self.assertEqual((d['cats'], d['total']), ([], 2))
+        r = self.index(cat='faults')
+        self.assertEqual((r.status_code, r.get_json()['code']), (400, 'cat_invalid'), 'fara categorii nu exista nicio valoare buna pentru cat')
+
+    def test_id_urile_categoriilor_sunt_stabile_si_unice(self):
+        tabel = ('# T\n\n## I/O (1)\n\n| Cod | Nume |\n|---|---|\n| a | x |\n\n## I O (1)\n\n| Cod | Nume |\n|---|---|\n| b | y |\n\n'
+                 '## Warnings / Alarms (33)\n\n| Cod | Nume |\n|---|---|\n| c | z |\n\n### Sub (9)\n\n| Cod | Nume |\n|---|---|\n| d | w |\n\n'
+                 '## I/O (3)\n\n| Cod | Nume |\n|---|---|\n| e | v |\n')
+        self.comite_nou(self.SIEM, tabel)
+        d = self.index().get_json()
+        self.assertEqual(d['cats'], [{'id': 'i-o', 'label': 'I/O', 'count': 2}, {'id': 'i-o-2', 'label': 'I O', 'count': 1},
+                                     {'id': 'warnings-alarms', 'label': 'Warnings / Alarms', 'count': 2}],
+                         'acelasi titlu = o categorie; slug la fel = sufix; `###` nu deschide sectiune; numarul din titlu cade')
+        self.assertEqual([r['code'] for r in self.index(cat='i-o').get_json()['rows']], ['a', 'e'])
+        self.assertEqual([r['code'] for r in self.index(cat='warnings-alarms').get_json()['rows']], ['c', 'd'])
+        self.assertEqual(self.index().get_json()['cats'], d['cats'], 'aceleasi id-uri la a doua cerere')
+
+    def test_celulele_lungi_se_taie_si_cele_lungi_pe_nume_cad(self):
+        lung = 'x' * 500
+        self.comite_nou(self.SIEM, '# T\n\n| Cod | Nume | Cauză | Remediu | Reacție | Pag. |\n|---|---|---|---|---|---|\n| F1 | %s | %s | %s | %s | 3 |\n'
+                        % (lung, lung, lung, lung))
+        r = self.index().get_json()['rows'][0]
+        self.assertEqual(r['columns'], ['Cod', 'Nume', 'Reacție', 'Pag.'])
+        self.assertEqual((len(r['name']), len(r['cells'][2]), r['cells'][3]), (vault.MAX_NUME_INDEX, vault.MAX_CELULA_INDEX, '3'))
+        self.assertTrue(r['name'].endswith('…') and r['cells'][2].endswith('…'))
+        self.assertNotIn(lung, json.dumps(r))
+
+    def test_familie_fara_documentul_cerut_404(self):
+        for familie, doc in (('demo-drive-y2', 'fault-codes'), ('demo-drive-y2', 'parameters'), ('demo-drive-x2', 'parameters')):
+            with self.subTest(familie=familie, doc=doc):
+                r = self.index(familie=familie, doc=doc, token=FULL)
+                self.assertEqual((r.status_code, r.get_json()['code']), (404, 'fara_tabel'))
+                self.assertIn('error', r.get_json())
+        self.assertEqual(self.index(familie='demo-drive-x2').status_code, 200)
+
+    def test_tabel_exclus_pentru_dispozitiv_arata_ca_unul_lipsa(self):
+        scrie(self.vault, 'references/vault-exclude.txt', LISTA + 'wiki/job/demo-drive-x1/fault-codes.md\n')
+        comite(self.vault, 'regula', self.acum, 'references/vault-exclude.txt')
+        reseteaza_cache()
+        r = self.index(familie='demo-drive-x1')
+        self.assertEqual((r.status_code, r.get_json()['code']), (404, 'fara_tabel'))
+        self.assertNotIn('rows', r.get_json())
+        self.assertEqual(self.index(familie='demo-drive-x1', doc='parameters').status_code, 200, 'celalalt tabel ramane')
+        self.assertEqual(self.index(familie='demo-drive-x1', token=FULL).get_json()['total'], 5)
+        self.assertEqual(self.login().status_code, 200)
+        self.assertEqual(self.client.get('/api/vault/codes', query_string={'family': 'demo-drive-x1'}).status_code, 200, 'sesiunea vede tot')
+
+    def test_familia_exclusa_403_dispozitivului(self):
+        r = self.index(familie='demo-secret')
+        self.assertEqual((r.status_code, r.get_json()['code']), (403, 'exclus'), 'inaintea lui 404, ca la /code')
+        r = self.index(familie='demo-secret', token=FULL)
+        self.assertEqual((r.status_code, r.get_json()['code']), (404, 'fara_tabel'), 'tokenul de masina trece de excludere; familia n-are tabele')
+
+    def test_validari(self):
+        self.cu_siemens()
+        rele = [({'family': 'demo-drive-y2', 'doc': d}, 'doc_invalid') for d in ('', 'faults', 'Fault-Codes', 'fault-codes ', 'x', 'parameters.md')]
+        rele += [({'family': 'demo-drive-y2', 'offset': o}, 'offset_invalid') for o in ('', '-1', 'abc', '1.5', ' 5', '+5', '1_0', '0x10', '٣', '10000001', '123456789')]
+        rele += [({'family': 'demo-drive-y2', 'limit': v}, 'limit_invalid') for v in ('', '0', '101', '-5', 'abc', '5.0', ' 50', '1e2', '9' * 30)]
+        rele += [({'family': 'demo-drive-y2', 'cat': c}, 'cat_invalid') for c in ('', 'Faults', 'nu-exista', 'faults ', '../x', '-faults', 'a' * 61, 'safety_messages')]
+        rele += [({}, 'lipseste_family'), ({'family': 'DEMO/..'}, 'family_invalid'), ({'family': 'doar-asa'}, 'nu_exista')]
+        for q, cod in rele:
+            with self.subTest(q=q):
+                r = self.get('/api/vault/codes', query_string=q)
+                self.assertEqual((r.status_code, r.get_json()['code']), (404 if cod == 'nu_exista' else 400, cod))
+                self.assertIn('error', r.get_json())
+        for ok in ({'offset': '0'}, {'offset': '10000000'}, {'limit': '1'}, {'limit': '100'}, {'doc': 'parameters', 'family': 'demo-drive-x1'}):
+            with self.subTest(ok=ok):
+                self.assertEqual(self.index(**ok).status_code, 200)
+
+    def test_fara_token_401_si_parametri_straini_ignorati(self):
+        self.cu_siemens()
+        self.assertEqual(self.index(token=None).status_code, 401)
+        self.assertEqual(self.index(q='F07900', altceva='x').get_json()['total'], 7, '`q` nu filtreaza aici')
+
+    def test_scrierea_nu_exista_pe_ruta(self):
+        for metoda in ('post', 'put', 'delete', 'patch'):
+            r = getattr(self.client, metoda)('/api/vault/codes?family=demo-drive-x1', headers=self.bearer(FULL))
+            self.assertEqual(r.status_code, 405, metoda)
+
+    def test_se_parseaza_o_data_pe_HEAD_ca_la_cod(self):
+        with mock.patch.object(vault, '_parseaza_tabel', wraps=vault._parseaza_tabel) as parseaza:
+            self.index(familie='demo-drive-x1')
+            dupa_prima = parseaza.call_count
+            self.assertEqual(dupa_prima, 2)
+            self.index(familie='demo-drive-x1', doc='parameters', cat='grupa-b')
+            self.index(familie='demo-drive-x1', offset=2)
+            self.get('/api/vault/code', query_string={'family': 'demo-drive-x1', 'q': 'F07800'})
+            self.assertEqual(parseaza.call_count, dupa_prima, 'acelasi HEAD: nimic reparsat, nici de /codes, nici de /code')
+            self.comite_nou('wiki/job/demo-drive-x1/fault-codes.md', FAULTS_X1.replace('F07800', 'F07799'), 'schimba tabelul')
+            self.assertEqual(self.index(familie='demo-drive-x1').get_json()['rows'][0]['code'], 'F07799')
+            self.assertEqual(parseaza.call_count, dupa_prima + 2, 'HEAD nou: se reface')
 
 
 class Recent(CuOglinda):

@@ -23,6 +23,8 @@
 #   /api/vault/family?family=     o familie: notele pe rol, proiectele ei, manualele din raw/<familie>/, cele doua tabele generate
 #   /api/vault/code?family&q      randurile unui cod din fault-codes.md / parameters.md (cu linia din fisier) + unde mai apare codul
 #                                 in wiki/job; tabelele se parseaza o data pe commit HEAD, nu la fiecare cerere
+#   /api/vault/codes?family&doc&cat&offset&limit  indexul unui tabel generat, pe pagini (50, cel mult 100) si pe sectiuni H2: randuri usoare
+#                                 (cod, nume, coloanele scurte, linia din fisier), in ordinea fisierului; acelasi cache pe HEAD ca `/code`
 #   /api/vault/recent             GET/PUT: lista „Recent” a cititorului, tinuta pe server (`app_settings`, cheia `vault_recent`);
 #                                 PUT uneste lista primita cu cea tinuta; singura scriere pe care dispozitivul o are sub /api/vault/
 #   /vault-file/<cale>            fisierul (orice extensiune), cu Range (206); in afara lui /api/, deci fara limita de cereri
@@ -1008,6 +1010,12 @@ ZILE_NOU, MAX_NOU, MAX_NOU_TINUT = 30, 20, 300             # „nou in vault”:
 REINNOIRE_NOU_S = 3600                                     # fereastra de 30 de zile aluneca: lista se reface cel mult odata pe ora si la fiecare HEAD nou
 MIN_COD, MAX_COD = 2, 40
 MAX_REZ_COD, MAX_MENTIUNI, MAX_FRAGMENT = 20, 10, 200
+DOCURI_INDEX = {'fault-codes': 'faults', 'parameters': 'parameters'}      # `?doc=` al indexului -> cheia din TABELE
+LIMITA_IMPLICIT_INDEX, LIMITA_MAX_INDEX, OFFSET_MAX_INDEX = 50, 100, 10 ** 7
+MAX_CELULA_INDEX = 120                                    # o celula scurta a indexului nu trece de atat (taiata cu `…`); numele, de 200
+MAX_NUME_INDEX = 200
+COLOANE_LUNGI = frozenset(('cauza', 'remediu', 'aux / detalii'))       # nu intra in indexul `/api/vault/codes` (dupa antet, fara diacritice)
+RE_CAT = re.compile(r'^[a-z0-9][a-z0-9-]{0,59}$')
 MAX_TABEL = 20 * 1024 * 1024                              # un tabel mai mare nu se parseaza (cel mai mare de azi: 880 KB)
 MAX_NOTA_CORP = 4 * 1024 * 1024                           # o nota mai mare nu intra in corpul de cautare al mentiunilor
 CAI_TABELE = frozenset(nume for _, nume in TABELE)
@@ -1299,16 +1307,30 @@ def _chei_cod(celula):
     return tuple(chei)
 
 
+_RE_NUMAR_TITLU = re.compile(r'\s*\(\s*\d[\d.,\s]*\)\s*$')
+
+
+def _titlu_sectiune(linie):
+    """Textul unui titlu H2 (`## Faults (694)` -> `Faults`), fara numarul din paranteza de la capat; None daca linia nu e H2 (`###` nu e)."""
+    if not linie.startswith('## '):
+        return None
+    return _RE_NUMAR_TITLU.sub('', linie[3:].strip()).strip()
+
+
 def _parseaza_tabel(text):
-    """(editie, randuri, inghetat): `inghetat` = `_inghetat` pe antet; randuri = [(linie 1-based din fisier, antet, celule, chei)] pentru fiecare rand de date al fiecarui tabel din
+    """(editie, randuri, inghetat): `inghetat` = `_inghetat` pe antet; randuri = [(linie 1-based din fisier, antet, celule, chei, sectiune)] pentru fiecare rand de date al fiecarui tabel din
     fisier; fiecare sectiune are antetul ei (`| Cod | Nume | ... |` urmat de `|---|`), iar randul primeste antetul ultimei sectiuni. Un rand
-    cu alt numar de celule decat antetul se aduce la acelasi numar (surplusul se uneste in ultima celula, lipsa se completeaza cu '')."""
+    cu alt numar de celule decat antetul se aduce la acelasi numar (surplusul se uneste in ultima celula, lipsa se completeaza cu '').
+    `sectiune` = titlul H2 de deasupra randului, fara numarul din paranteza (`Faults (694)` -> `Faults`), sau None daca nu e niciun H2 inainte."""
     linii = text.split('\n')
     editie, inghetat = _editie(linii), _inghetat(linii)
-    randuri, antet = [], None
+    randuri, antet, sectiune = [], None, None
     i = 0
     while i < len(linii):
         linie = linii[i].rstrip('\r')
+        titlu = _titlu_sectiune(linie)
+        if titlu is not None:
+            sectiune = titlu
         if linie.startswith('|'):
             if i + 1 < len(linii) and _RE_SEPARATOR.match(linii[i + 1].strip()):
                 antet = tuple(_celule(linie))
@@ -1319,13 +1341,44 @@ def _parseaza_tabel(text):
                 if len(celule) > len(antet):
                     celule = celule[:len(antet) - 1] + [' | '.join(celule[len(antet) - 1:])]
                 celule += [''] * (len(antet) - len(celule))
-                randuri.append((i + 1, antet, celule, _chei_cod(celule[0])))
+                randuri.append((i + 1, antet, celule, _chei_cod(celule[0]), sectiune))
         i += 1
     return editie, randuri, inghetat
 
 
+def _slug_cat(titlu):
+    """Slug stabil al unui titlu de sectiune: fara diacritice, litere mici, cifre, `-` intre grupuri (`I/O` -> `i-o`, `Safety messages` ->
+    `safety-messages`); `sectiune` daca nu ramane nimic."""
+    t = unicodedata.normalize('NFKD', titlu)
+    t = ''.join(c for c in t if not unicodedata.combining(c)).lower()
+    return re.sub(r'[^a-z0-9]+', '-', t).strip('-')[:60].strip('-') or 'sectiune'
+
+
+def _categorii(randuri):
+    """(cats, {id: titlu}) pentru un tabel parsat: sectiunile H2 care au randuri, in ordinea fisierului, `cats` = [{id, label, count}]. Doua titluri
+    egale (necontigue) fac o singura categorie; doua titluri cu acelasi slug primesc `-2`, `-3`. Sub doua sectiuni cu randuri `cats` e [] (un
+    document cu o singura sectiune nu are ce filtra), iar randurile de dinaintea primului H2 nu apartin niciunei categorii."""
+    numar = {}
+    for r in randuri:
+        if r[4] is not None:
+            numar[r[4]] = numar.get(r[4], 0) + 1
+    if len(numar) < 2:
+        return [], {}
+    cats, titluri = [], {}
+    for titlu, n in numar.items():
+        baza = _slug_cat(titlu)
+        idc, k = baza, 2
+        while idc in titluri:
+            idc = '%s-%d' % (baza[:56].rstrip('-'), k)
+            k += 1
+        titluri[idc] = titlu
+        cats.append({'id': idc, 'label': titlu, 'count': n})
+    return cats, titluri
+
+
 def _tabele_familie(vault, commit, note, familie):
-    """{'faults': tabel | None, 'parameters': tabel | None} pentru o familie, parsate o data pe HEAD. tabel = {path, edition, stale, rows, randuri}."""
+    """{'faults': tabel | None, 'parameters': tabel | None} pentru o familie, parsate o data pe HEAD. tabel = {path, edition, stale, rows, randuri,
+    cats, cat_titluri} (`cats`/`cat_titluri`: vezi `_categorii`)."""
     with _deriv_lock:
         c = _cache_deriv(vault, commit)
         if familie in c['tabele']:
@@ -1344,7 +1397,9 @@ def _tabele_familie(vault, commit, note, familie):
                 rez[cheie] = None
                 continue
             editie, randuri, inghetat = _parseaza_tabel(text)
-            rez[cheie] = {'path': cale, 'edition': editie, 'stale': inghetat, 'rows': len(randuri), 'randuri': randuri}
+            cats, titluri = _categorii(randuri)
+            rez[cheie] = {'path': cale, 'edition': editie, 'stale': inghetat, 'rows': len(randuri), 'randuri': randuri,
+                          'cats': cats, 'cat_titluri': titluri}
         c['tabele'][familie] = rez
         return rez
 
@@ -1357,7 +1412,7 @@ def _randuri_cod(tabele, qn, exclus):
         t = tabele.get(cheie)
         if not t or (exclus and exclus(t['path'])):
             continue
-        for linie, antet, celule, chei in t['randuri']:
+        for linie, antet, celule, chei, _ in t['randuri']:
             if qn in chei:
                 lista = exacte
             elif any(k.startswith(qn) for k in chei):
@@ -1367,6 +1422,26 @@ def _randuri_cod(tabele, qn, exclus):
             lista.append({'table': cheie, 'path': t['path'], 'line': linie, 'code': celule[0], 'columns': list(antet),
                           'cells': list(celule), 'edition': t['edition'], 'stale': t['stale']})
     return (exacte + prefix)[:MAX_REZ_COD]
+
+
+def _norm_antet(text):
+    t = unicodedata.normalize('NFKD', text)
+    return ' '.join(''.join(c for c in t if not unicodedata.combining(c)).casefold().split())
+
+
+def _taie(text, n):
+    return text if len(text) <= n else text[:n - 1].rstrip() + '…'
+
+
+def _rand_index(cheie, t, rand):
+    """Un rand usor al indexului: {table, path, line, code, name, columns, cells}. `columns`/`cells` sunt aliniate si pastreaza coloana 0 (codul),
+    coloana 1 (numele) si coloanele scurte ale tabelului (Reactie, Confirmare, Acces, Tip, Default, Min, Max, Unit, Hex, Pag., Tier), fara cele lungi
+    (`COLOANE_LUNGI`: Cauza, Remediu, Aux / detalii); o celula e taiata la MAX_CELULA_INDEX caractere (numele la MAX_NUME_INDEX)."""
+    linie, antet, celule, _, _ = rand
+    pastrate = [k for k in range(len(antet)) if k < 2 or _norm_antet(antet[k]) not in COLOANE_LUNGI]
+    cells = [_taie(celule[k], MAX_NUME_INDEX if k < 2 else MAX_CELULA_INDEX) for k in pastrate]
+    return {'table': cheie, 'path': t['path'], 'line': linie, 'code': cells[0], 'name': cells[1] if len(cells) > 1 else '',
+            'columns': [antet[k] for k in pastrate], 'cells': cells}
 
 
 # ----- mentiuni ale unui cod in wiki/job
@@ -1576,6 +1651,72 @@ def vault_code():
     randuri = _randuri_cod(tabele, qn, exclus)
     mentiuni = _mentiuni(corp, familie, qn, {(r['path'], r['line']) for r in randuri}, exclus)
     return jsonify({'family': familie, 'q': q, 'rows': randuri, 'mentions': mentiuni})
+
+
+def _intreg_index(nume, implicit, minim, maxim):
+    """Un parametru intreg al indexului: doar cifre ASCII (fara semn, spatii, `1_0`), in [minim, maxim]; lipsa = `implicit`. 400 `<nume>_invalid`."""
+    if nume not in request.args:
+        return implicit
+    brut = request.args.get(nume)
+    if not re.fullmatch(r'[0-9]{1,8}', brut) or not minim <= int(brut) <= maxim:
+        raise Refuz(400, nume + '_invalid', '%s: intreg intre %d si %d' % (nume, minim, maxim))
+    return int(brut)
+
+
+@vault_bp.route('/api/vault/codes', methods=['GET'])
+@login_required
+def vault_codes():
+    """Indexul unui tabel generat, pe pagini, ca lista sa nu fie goala pana scrii un cod: `{family, doc, path, edition, stale, total, cats, cat,
+    offset, limit, rows}`. Citeste tabelul parsat o data pe HEAD (ca `/api/vault/code`); nimic nu se descarca si nu se scrie.
+
+    Query: `family` (ca la `/code`), `doc` = `fault-codes` | `parameters` (implicit `fault-codes`), `cat` (un `id` din `cats`; lipsa = tot
+    documentul), `offset` (>= 0, implicit 0), `limit` (1-100, implicit 50). Orice alta valoare: 400 `doc_invalid` | `cat_invalid` |
+    `offset_invalid` | `limit_invalid`; un parametru prezent dar gol e tot invalid. Familia: 400 `lipseste_family` | `family_invalid`, 403 `exclus`
+    (dispozitiv), 404 `nu_exista`; 404 `fara_tabel` cand familia n-are documentul (sau il are pe lista de excluderi a dispozitivului: la fel ca
+    la `/api/vault/family`, un fisier exclus nu se deosebeste de unul care lipseste). Fara token: 401.
+
+    Raspuns: `edition`/`stale` = ale tabelului (ca la randurile din `/code`); `cats` = sectiunile H2 cu randuri, in ordinea fisierului,
+    `[{id, label, count}]` (`label` = titlul fara numarul din paranteza, `id` = slug stabil al lui), `[]` cand documentul are sub doua sectiuni;
+    `total` = randurile documentului, sau ale categoriei `cat`; `cat` = id-ul cerut sau null; `offset`/`limit` = cele aplicate; `rows` = cel mult
+    `limit` randuri din `total`, de la `offset`, in ordinea fisierului, NECOMPRIMATE (un cod cu doua randuri apare de doua ori, unul langa altul).
+    `offset` peste `total` da `rows: []`, nu eroare.
+
+    Un rand: `{table: 'faults'|'parameters', path, line, code, name, columns, cells}`. `code` = prima celula, `name` = a doua (titlul/descrierea);
+    `columns`/`cells` sunt aliniate si au aceleasi nume ca la `/code`, dar fara coloanele lungi (Cauza, Remediu, Aux / detalii): raman codul, numele
+    si coloanele scurte ale tabelului (Siemens: Reactie, Confirmare, Pag.; ABB: Pag., Tier; parametri: Acces, Tip, Default, Min, Max, Unit, Pag.,
+    plus Hex la Lenze). O celula trece de 120 de caractere doar taiata cu `…` (numele: 200). `line` = linia din fisier (1-based), ca la `/code`;
+    textul intreg al randului se cere cu `/code?q=<cod>`."""
+    try:
+        vault = _vault_sau_eroare()
+        exclus = _filtru_dispozitiv(vault)
+        doc = 'fault-codes'
+        if 'doc' in request.args:
+            doc = request.args.get('doc')
+            if doc not in DOCURI_INDEX:
+                raise Refuz(400, 'doc_invalid', 'doc: fault-codes sau parameters')
+        offset = _intreg_index('offset', 0, 0, OFFSET_MAX_INDEX)
+        limita = _intreg_index('limit', LIMITA_IMPLICIT_INDEX, 1, LIMITA_MAX_INDEX)
+        cat = None
+        if 'cat' in request.args:
+            cat = request.args.get('cat')
+            if not RE_CAT.match(cat):
+                raise Refuz(400, 'cat_invalid', 'cat: un id din `cats` (litere mici, cifre si cratime)')
+        _maybe_refresh_vault(vault)
+        familie, _, _, commit, note = _familie_ceruta(vault, exclus, _arbore(vault))
+        tabel = _tabele_familie(vault, commit, note, familie).get(DOCURI_INDEX[doc])
+        if not tabel or (exclus and exclus(tabel['path'])):
+            raise Refuz(404, 'fara_tabel', 'familia nu are %s' % doc)
+        if cat is not None and cat not in tabel['cat_titluri']:
+            raise Refuz(400, 'cat_invalid', 'cat: necunoscut in %s; ids in `cats`' % doc)
+    except Refuz as e:
+        return _refuz(e)
+    randuri = tabel['randuri']
+    if cat is not None:
+        titlu = tabel['cat_titluri'][cat]
+        randuri = [r for r in randuri if r[4] == titlu]
+    pagina = [_rand_index(DOCURI_INDEX[doc], tabel, r) for r in randuri[offset:offset + limita]]
+    return jsonify({'family': familie, 'doc': doc, 'path': tabel['path'], 'edition': tabel['edition'], 'stale': tabel['stale'],
+                    'total': len(randuri), 'cats': tabel['cats'], 'cat': cat, 'offset': offset, 'limit': limita, 'rows': pagina})
 
 
 # --------------------------------------------------------------------------- „Recent” pe server
