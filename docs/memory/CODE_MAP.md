@@ -10,13 +10,13 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `36:esteCacheVechi`, `40:esteTorqa`, `59:retrage`
 
-## app.py (671 linii)
+## app.py (673 linii)
 
-`108:_retele_de_incredere`, `122:_ip_valid`, `133:_proxy_de_incredere`, `145:_adresa_socket`, `151:_client_ip`, `172:get_or_create_secret_key`, `190:file_hash`, `217:inject_version`, `241:make_session_permanent`, `251:setup_logging`, `295:_identitate_cerere`, `304:_limita_identitate`, `310:check_rate_limit`, `351:check_login_rate_limit`, `362:before_request_func`, `399:_default_csp`, `427:after_request_func`, `454:get_hashed_pin`, `463:_git_commit`, `477:healthz`, `483:login_page`, `493:login`, `507:logout`, `516:index`, `529:service_worker`, `534:add_sw_header`, `555:get_deploy_secret`, `563:webhook_deploy`, `654:page_not_found`, `661:internal_error`
+`110:_retele_de_incredere`, `124:_ip_valid`, `135:_proxy_de_incredere`, `147:_adresa_socket`, `153:_client_ip`, `174:get_or_create_secret_key`, `192:file_hash`, `219:inject_version`, `243:make_session_permanent`, `253:setup_logging`, `297:_identitate_cerere`, `306:_limita_identitate`, `312:check_rate_limit`, `353:check_login_rate_limit`, `364:before_request_func`, `401:_default_csp`, `429:after_request_func`, `456:get_hashed_pin`, `465:_git_commit`, `479:healthz`, `485:login_page`, `495:login`, `509:logout`, `518:index`, `531:service_worker`, `536:add_sw_header`, `557:get_deploy_secret`, `565:webhook_deploy`, `656:page_not_found`, `663:internal_error`
 
-## database.py (2632 linii)
+## database.py (2680 linii)
 
-`17:get_db`, `40:close_db`, `168:_sql_triggere_status`, `184:impune_statusurile`, `298:asigura_asistent_fir`, `325:asigura_listele_fixe`, `360:asigura_sabloane_stiri`, `420:asigura_stiri_articole`, `451:asigura_stiri_citite`, `461:get_schema_version`, `474:set_schema_version`, `483:migrate_v1_to_v2`, `565:migrate_v2_to_v3`, `592:migrate_v3_to_v4`, `623:migrate_v4_to_v5`, `665:migrate_v5_to_v6`, `687:migrate_v6_to_v7`, `709:migrate_v7_to_v8`, `752:migrate_v8_to_v9`, `767:migrate_v9_to_v10`, `797:migrate_v10_to_v11`, `819:migrate_v11_to_v12`, `865:migrate_v12_to_v13`, `910:migrate_v13_to_v14`, `949:migrate_v14_to_v15`, `972:migrate_v15_to_v16`, `991:migrate_v16_to_v17`, `1007:migrate_v17_to_v18`, `1056:migrate_v18_to_v19`, `1096:migrate_v19_to_v20`, `1113:migrate_v20_to_v21`, `1140:migrate_v21_to_v22`, `1159:migrate_v22_to_v23`, `1178:migrate_v23_to_v24`, `1215:migrate_v24_to_v25`, `1230:migrate_v25_to_v26`, `1255:migrate_v26_to_v27`, `1272:migrate_v27_to_v28`, `1318:migrate_v28_to_v29`, `1374:migrate_v29_to_v30`, `1418:migrate_v30_to_v31`, `1451:migrate_v31_to_v32`, `1480:migrate_v32_to_v33`, `1535:migrate_v33_to_v34`, `1571:migrate_v34_to_v35`, `1603:migrate_v35_to_v36`, `1639:migrate_v36_to_v37`, `1677:migrate_v37_to_v38`, `1704:migrate_v38_to_v39`, `1742:migrate_v39_to_v40`, `1771:migrate_v40_to_v41`, `1808:migrate_v41_to_v42`, `1834:migrate_v42_to_v43`, `1872:migrate_v43_to_v44`, `1914:migrate_v44_to_v45`, `1942:migrate_v45_to_v46`, `1959:migrate_v46_to_v47`, `1980:migrate_v47_to_v48`, `1991:migrate_v48_to_v49`, `2002:migrate_v49_to_v50`, `2012:migrate_v50_to_v51`, `2022:migrate_v51_to_v52`, `2032:migrate_v52_to_v53`, `2042:run_migrations`, `2464:init_db`, `2625:row_to_dict`
+`17:get_db`, `40:close_db`, `171:_sql_triggere_status`, `187:impune_statusurile`, `301:asigura_asistent_fir`, `328:asigura_listele_fixe`, `363:asigura_sabloane_stiri`, `423:asigura_stiri_articole`, `454:asigura_stiri_citite`, `478:asigura_marcaje`, `484:get_schema_version`, `497:set_schema_version`, `506:migrate_v1_to_v2`, `588:migrate_v2_to_v3`, `615:migrate_v3_to_v4`, `646:migrate_v4_to_v5`, `688:migrate_v5_to_v6`, `710:migrate_v6_to_v7`, `732:migrate_v7_to_v8`, `775:migrate_v8_to_v9`, `790:migrate_v9_to_v10`, `820:migrate_v10_to_v11`, `842:migrate_v11_to_v12`, `888:migrate_v12_to_v13`, `933:migrate_v13_to_v14`, `972:migrate_v14_to_v15`, `995:migrate_v15_to_v16`, `1014:migrate_v16_to_v17`, `1030:migrate_v17_to_v18`, `1079:migrate_v18_to_v19`, `1119:migrate_v19_to_v20`, `1136:migrate_v20_to_v21`, `1163:migrate_v21_to_v22`, `1182:migrate_v22_to_v23`, `1201:migrate_v23_to_v24`, `1238:migrate_v24_to_v25`, `1253:migrate_v25_to_v26`, `1278:migrate_v26_to_v27`, `1295:migrate_v27_to_v28`, `1341:migrate_v28_to_v29`, `1397:migrate_v29_to_v30`, `1441:migrate_v30_to_v31`, `1474:migrate_v31_to_v32`, `1503:migrate_v32_to_v33`, `1558:migrate_v33_to_v34`, `1594:migrate_v34_to_v35`, `1626:migrate_v35_to_v36`, `1662:migrate_v36_to_v37`, `1700:migrate_v37_to_v38`, `1727:migrate_v38_to_v39`, `1765:migrate_v39_to_v40`, `1794:migrate_v40_to_v41`, `1831:migrate_v41_to_v42`, `1857:migrate_v42_to_v43`, `1895:migrate_v43_to_v44`, `1937:migrate_v44_to_v45`, `1965:migrate_v45_to_v46`, `1982:migrate_v46_to_v47`, `2003:migrate_v47_to_v48`, `2014:migrate_v48_to_v49`, `2025:migrate_v49_to_v50`, `2035:migrate_v50_to_v51`, `2045:migrate_v51_to_v52`, `2055:migrate_v52_to_v53`, `2065:migrate_v53_to_v54`, `2075:run_migrations`, `2509:init_db`, `2673:row_to_dict`
 
 ## utils.py (332 linii)
 
@@ -77,6 +77,10 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 ## blueprints/mail_lot.py (212 linii)
 
 `41:EroareCorp`, `45:_cale`, `49:_scrie_atomic`, `71:_citeste_json`, `79:_loturi`, `87:_primit`, `91:_curata`, `104:valideaza_export`, `124:_stare_publica`, `131:put_lot`, `156:lista_loturi`, `170:get_lot`, `181:lot_gata`
+
+## blueprints/marcaje.py (237 linii)
+
+`47:EroareCorp`, `55:_acum`, `59:_z`, `63:_eroare`, `68:_baza_ocupata`, `83:_tip`, `89:_cheie`, `103:_activ`, `110:_date`, `129:_corp`, `142:_aplica`, `171:get_marcaje`, `196:pune_marcaj`, `219:pune_marcaje_lot`
 
 ## blueprints/materiale.py (1000 linii)
 

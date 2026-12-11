@@ -37,7 +37,7 @@ o data per clona: `git config core.hooksPath .githooks`.
 ```
 app.py              # intrare Flask, auth PIN, CSP (nonce, fara surse externe), rate limit pe IP-ul din
                     #   socket (CF-Connecting-IP doar de la proxy de incredere), webhook deploy; / duce la /torqa/
-database.py         # schema v53, migrari v1-v53 idempotente, WAL
+database.py         # schema v54, migrari v1-v54 idempotente, WAL
 utils.py            # login_required, UUID, app_settings, norm_date, tokenurile de masina/dispozitiv
 csrf.py labels.py   # CSRF double-submit; etichetele de status
 ratelimit.py        # limita de PIN pe fisier SQLite separat (comuna workerilor, peste redeploy)
@@ -61,6 +61,7 @@ blueprints/
   stiri.py          # /api/stiri/*: sabloanele de stiri din Torqa (tabela `sabloane_stiri`, v51: CRUD, `ruleaza`, starea rularii de la masina), rezultatele lor din firul asistentului si stirile citite din ele (tabela `stiri_citite`, v53)
   stiri_articole.py # /api/stiri/articole*, /api/stiri/evidentieri/*: cititorul de articole din News (tabelele `stiri_articole` si `stiri_evidentieri`, v52: preluarea de la masina, citit/salvat, evidentieri, rezumatul cerut lui Torq)
   stiri_rezumat.py  # copierea raspunsului lui Torq in `stiri_articole.rezumat` (cazul `loc: stiri`); fara rute, il importa si asistent.py
+  marcaje.py        # /api/marcaje/<tip>: marcaje generice (tabela `marcaje`, v54): notele fixate din vault (`vault-pin`) si, mai tarziu, alte tipuri; GET, PUT (pune/scoate unul), POST /lot
   fcm.py            # transportul FCM HTTP v1 (JWT RS256 cu biblioteca standard), folosit de asistent.py; nu are rute
 
 templates/login.html  static/login.css   # singura pagina randata de server (PIN)

@@ -119,8 +119,8 @@ cere `GET /api/proiecte/<id>/implementari`.
 
 Doar tokenul de masina sau sesiunea cu PIN (dispozitivul e refuzat). Backup-ul e un JSON cu cate o
 lista per tabela (`proiecte`, `implementari`, `tasks`, `task_subtasks`, `global_tasks`, `sabloane`,
-`stari_proiect`, `sabloane_stiri`, `stiri_articole`, `stiri_evidentieri`, `stiri_citite`, `app_settings`; `implementari` vine inaintea lui `tasks`, care o refera;
-`stiri_articole` inaintea lui `stiri_evidentieri`; ultimele trei din v53, un backup mai vechi nu le are, iar restore-ul din el le goleste, cu avertisment), fiecare rand cu TOATE coloanele tabelei,
+`stari_proiect`, `sabloane_stiri`, `stiri_articole`, `stiri_evidentieri`, `stiri_citite`, `marcaje`, `app_settings`; `implementari` vine inaintea lui `tasks`, care o refera;
+`stiri_articole` inaintea lui `stiri_evidentieri`; ultimele trei din v53 si `marcaje` din v54: un backup mai vechi nu le are, iar restore-ul din el le goleste, cu avertisment in `absent_tables` si copia bazei in `safety_copy`), fiecare rand cu TOATE coloanele tabelei,
 si `schema_version` (numarul schemei care a produs fisierul; fisierele facute inainte de el nu-l au);
 cheile `push_*` din `app_settings` nu pleaca niciodata de pe masina.
 
@@ -255,6 +255,28 @@ folosi pe toate. Eroarea e `{"error": text}`; corp cu camp necunoscut sau de alt
 | `POST /api/stiri/rezultate/<id>/citite/lot` `{chei: [cheie], citita?}` | 200 `{rezultat, marcate}`: `marcate` = cate stiri si-au schimbat starea (repetat: 0); 1-100 de chei (400 in rest), cele care se repeta se numara o data; o cheie gresita anuleaza tot lotul (400); 404 |
 
 Decizia: `docs/decizii/2026-12-11-stiri-citite.md`.
+
+## Marcajele — `/api/marcaje/<tip>` (v54, din 2026-12-11)
+
+O tabela generica pentru „lucruri pe care Ion le-a marcat” si vrea la fel pe telefon si pe PC. Primul tip: `vault-pin` (notele fixate in cititorul de vault din Torqa); urmatorul: `stire-later`.
+Tabela `marcaje` (`tip`, `cheie`, `la`, `date`; cheie primara (`tip`, `cheie`)). `tip`: `[a-z0-9-]{1,40}`. `cheie`: 1-300 de caractere, fara caractere de control; serverul o tine opaca (cai de vault cu `/`, `.`, `_`, majuscule
+si diacritice; nu o normalizeaza, deci NFC si NFD sunt chei diferite). `date`: obiect JSON (sau `null`), cel mult 2048 de octeti serializat; `{"ordine": n}` (n = numar) e rezervat pentru o ordine manuala de mai tarziu, azi nu se
+foloseste. `la`: ISO UTC cu milisecunde (`2026-12-11T09:00:00.123Z`); ordinea listei e `la` descrescator (cele mai noi intai), la egalitate dupa `cheie`. Stirile citite, articolele salvate si evidentierile NU sunt aici (raman la ele).
+Toate rutele au `login_required`; tokenul de dispozitiv le poate folosi pe toate (si citire, si scriere), ca la `citite`.
+
+Eroarea e `{"error": text, "code": cod}`: 400 cu `tip_invalid`, `cheie_invalid`, `date_invalid` sau `corp_invalid` (corp care nu e obiect JSON, camp necunoscut, `activ` care nu e bool, `chei` care nu e lista de 1-100);
+503 `baza_ocupata` cand baza e blocata (clientul reincearca). Tipul gresit se spune inaintea corpului. Fiecare cerere esuata lasa un rand in log (ruta, status, cod; niciodata corpul).
+
+| ruta | raspuns |
+|---|---|
+| `GET /api/marcaje/<tip>` | 200 `{tip, marcaje: [{cheie, la, date}]}`, cele mai noi intai; un tip fara marcaje da lista goala; `date` = obiectul trimis la PUT sau `null` |
+| `PUT /api/marcaje/<tip>` `{cheie, activ?, date?}` (`PATCH` la fel; `activ` implicit `true`) | 200 `{tip, cheie, activ, la}`: pune sau scoate un marcaj; `la` = momentul marcajului (`null` cand `activ` e `false`) |
+| `POST /api/marcaje/<tip>/lot` `{chei: [cheie], activ?}` | 200 `{tip, marcate}`: `marcate` = cate marcaje si-au schimbat starea (repetat: 0); 1-100 de chei (400 in rest), cele care se repeta se numara o data; o cheie gresita anuleaza tot lotul; fara `date` |
+
+Repetarea unei cereri: a pune un marcaj deja pus nu schimba `la` (momentul dintai, marcajul nu sare in capul listei) si da acelasi raspuns; `date` trimis a doua oara se rescrie, `date` lipsa lasa valoarea de dinainte, `date: null` o sterge,
+`date` cu `activ: false` se ignora; a scoate un marcaj care nu exista e tot 200; lotul repetat da `marcate: 0`. Un marcaj scos si pus din nou are `la` nou.
+
+Decizia: `docs/decizii/2026-12-11-marcaje-generice.md`.
 
 ## Ce nu mai exista
 

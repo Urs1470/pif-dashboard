@@ -17,6 +17,7 @@ toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 ## 2026-12-11
 
 - [2026-12-11 O singura cautare in vault si sursele raspunsului lui Torq](2026-12-11-cautare-unica-surse-torq.md) — `GET /api/vault/find` (note + coduri + manuale din lista `raw/` si manifest, ordonate dupa proiect, `/search` neschimbata) si `surse` pe mesajul asistentului (v1.24, aditiv, validat ca forma, fara schema); pinurile pe server nu sunt aici.
+- [2026-12-11 Marcaje generice (schema v54)](2026-12-11-marcaje-generice.md) — tabela `marcaje` ((tip, cheie) + `la` + `date` JSON optional), rutele `/api/marcaje/<tip>` (GET, PUT|PATCH, POST `/lot`); primul tip `vault-pin` (fixarile din vault, la fel pe telefon si PC), apoi `stire-later`; aleasa de coordonator, fiindca Ion n-a raspuns si lucrarea astepta; Ion o poate anula; `stiri_citite`, articolele salvate si evidentierile raman unde sunt; aditiva.
 - [2026-12-11 Stirile citite din „Editia de azi”](2026-12-11-stiri-citite.md) — schema v53: tabela `stiri_citite` ((rezultat, cheie) + momentul citirii, curatata de un trigger cand firul taie mesajul), rutele `/api/stiri/rezultate/<id>/citite` (GET, PUT|PATCH, POST `/lot`), starea pe server ca telefonul si PC-ul sa fie de acord; `stiri_articole`, `stiri_evidentieri` si `stiri_citite` intra in `TABELE_BACKUP`; aditiva.
 
 ## 2026-12-10
