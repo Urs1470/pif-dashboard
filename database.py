@@ -155,7 +155,10 @@ def close_db(exc=None):
 # v53: tabela `stiri_citite` (ce stiri dintr-un rezultat al sablonului zilnic a citit Ion: o stire = (`rezultat`, `cheie`), cheia o face Torqa),
 #      ca telefonul si PC-ul sa vada aceeasi „editie de azi”. Aditiva si idempotenta (`CREATE TABLE/TRIGGER IF NOT EXISTS`): nicio alta tabela
 #      nu se atinge. Decizia: docs/decizii/2026-12-11-stiri-citite.md.
-SCHEMA_VERSION = 53
+# v54: tabela `marcaje` (tip, cheie, la, date): marcaje generice pe care Ion le vrea la fel pe telefon si pe PC; primul tip e `vault-pin` (notele
+#      fixate in cititorul de vault). Aditiva si idempotenta (`CREATE TABLE IF NOT EXISTS`): nicio alta tabela nu se atinge si nu se insereaza niciun
+#      rand. Decizia: docs/decizii/2026-12-11-marcaje-generice.md.
+SCHEMA_VERSION = 54
 
 # Coloanele v47 ale `implementari` (sincronizarea cu Gantt-ul SRP); migrarea si self-heal-ul le citesc de aici.
 COLOANE_SRP = ('srp_activitate_id', 'srp_sincron_start', 'srp_sincron_end')
@@ -456,6 +459,26 @@ def asigura_stiri_citite(conn):
     conn.execute(SQL_STIRI_CITITE)
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'asistent_fir'").fetchone():
         conn.execute(SQL_STIRI_CITITE_TRIGGER)
+
+
+# v54: marcajele generice (blueprints/marcaje.py, `/api/marcaje/<tip>`). `tip` = [a-z0-9-]{1,40} (`vault-pin`, mai tarziu `stire-later`), `cheie` = ce se
+# marcheaza (o cale de vault, 1-300 de caractere), `la` = momentul marcajului (ISO UTC cu milisecunde si `Z`; ordinea listei: cele mai noi intai),
+# `date` = JSON optional de cel mult 2 KB (`{"ordine": n}` pentru o ordine manuala, mai tarziu). Fara chei straine: cheia nu arata spre o tabela.
+SQL_MARCAJE = '''
+    CREATE TABLE IF NOT EXISTS marcaje (
+        tip TEXT NOT NULL,
+        cheie TEXT NOT NULL,
+        la TEXT NOT NULL,
+        date TEXT,
+        PRIMARY KEY (tip, cheie)
+    ) WITHOUT ROWID
+'''
+
+
+def asigura_marcaje(conn):
+    """Creeaza tabela `marcaje` daca lipseste. Nu pune niciun rand: o a doua rulare nu schimba nimic. Il folosesc migrarea v53->v54, `init_db` si
+    self-heal-ul de la pornire (un db-upload de dinainte de v54 o lasa fara tabela). Tranzactia o inchide apelantul."""
+    conn.execute(SQL_MARCAJE)
 
 
 def get_schema_version():
@@ -2039,6 +2062,16 @@ def migrate_v52_to_v53():
     logger.info("Migration v52->v53 completed (tabela stiri_citite)")
 
 
+def migrate_v53_to_v54():
+    """v53 -> v54: tabela `marcaje` (marcaje generice: notele fixate din vault si, mai tarziu, alte tipuri). Aditiva si idempotenta
+    (`CREATE TABLE IF NOT EXISTS`): nicio alta tabela nu se atinge si nu se insereaza niciun rand. Decizia: docs/decizii/2026-12-11-marcaje-generice.md."""
+    conn = sqlite3.connect(DATABASE_PATH)
+    asigura_marcaje(conn)
+    conn.commit()
+    conn.close()
+    logger.info("Migration v53->v54 completed (tabela marcaje)")
+
+
 def run_migrations():
     """Check current schema version and apply needed migrations"""
     current_version = get_schema_version()
@@ -2303,6 +2336,11 @@ def run_migrations():
         set_schema_version(53)
         current_version = 53
 
+    if current_version < 54:
+        migrate_v53_to_v54()
+        set_schema_version(54)
+        current_version = 54
+
     # Self-heal: a backup/restore can leave schema_version at the latest while
     # an earlier migration's structural changes never ran. Re-apply migrations
     # if their structures are missing — all are idempotent.
@@ -2455,6 +2493,13 @@ def run_migrations():
     conn_v53.commit()
     conn_v53.close()
 
+    # Aditiv-only, ca mai sus: un db-upload al unei baze de dinainte de v54 lasa Torqa fara `marcaje` (fixarile din vault). `CREATE TABLE IF NOT
+    # EXISTS` la FIECARE pornire; nu schimba niciun rand.
+    conn_v54 = get_db()
+    asigura_marcaje(conn_v54)
+    conn_v54.commit()
+    conn_v54.close()
+
     if current_version == SCHEMA_VERSION:
         logger.info(f"Database schema is up to date (v{SCHEMA_VERSION})")
     else:
@@ -2600,6 +2645,9 @@ def init_db():
 
     # v53: stirile citite din rezultatele zilnice (dupa `asistent_fir`: triggerul se leaga de el).
     asigura_stiri_citite(conn)
+
+    # v54: marcajele generice (fixarile din vault si, mai tarziu, alte tipuri).
+    asigura_marcaje(conn)
 
     # Create indexes
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_proiecte_status ON proiecte(status)')

@@ -964,6 +964,123 @@ class MigrareaV53(CuBazaNoua):
         self.assertEqual((_forma(cale, 'stiri_citite'), self._obiecte(cale)), inainte)
 
 
+class MigrareaV54(CuBazaNoua):
+    """v53 -> v54: tabela `marcaje` (marcaje generice: notele fixate din vault si, mai tarziu, alte tipuri); aditiva, fara randuri sadite,
+    nicio alta tabela nu se atinge."""
+
+    _ruleaza_pe = MigrareaV44._ruleaza_pe
+    _tot = staticmethod(MigrareaV46._tot)
+
+    COLOANE = {('tip', 'TEXT', 1, None, 1), ('cheie', 'TEXT', 1, None, 2), ('la', 'TEXT', 1, None, 0), ('date', 'TEXT', 0, None, 0)}
+
+    def _baza_v53(self, versiune=53):
+        """Baza clasei coborata la v53 (fara `marcaje`), cu randuri in alte tabele, ca sa se vada ca migrarea nu le atinge."""
+        import shutil
+        import tempfile
+        cale = os.path.join(tempfile.mkdtemp(prefix='pif-v53-'), 'v53.db')
+        self.addCleanup(shutil.rmtree, os.path.dirname(cale), ignore_errors=True)
+        shutil.copyfile(self.db, cale)
+        c = sqlite3.connect(cale)
+        try:
+            c.execute('DROP TABLE marcaje')
+            c.execute('UPDATE schema_version SET version = ?', (versiune,))
+            c.execute("INSERT INTO proiecte (id, tip, nume, status, nr_oferta) VALUES ('p1', 'PIF', 'Vechi', 'pregatire', 'OF_26_1')")
+            c.execute("INSERT INTO sabloane_stiri (id, nume) VALUES ('mine', 'Al meu')")
+            c.execute("INSERT INTO asistent_fir (id, ts, cine, tip, loc, rev, rand) VALUES ('m_0123456789ab', '2026-12-10T08:00:00Z', 'asistent', 'rezultat', "
+                      "'activitate', 1, '{\"loc\":\"activitate\"}')")
+            c.execute("INSERT INTO stiri_citite (rezultat, cheie, la) VALUES ('m_0123456789ab', 'top-5/0123456789ab', '2026-12-11T07:00:00Z')")
+            c.commit()
+        finally:
+            c.close()
+        return cale
+
+    @staticmethod
+    def _tabele(cale):
+        c = sqlite3.connect(cale)
+        try:
+            return {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'marcaje'")}
+        finally:
+            c.close()
+
+    def test_baza_noua_are_tabela_cu_cheia_primara_pe_tip_si_cheie(self):
+        import database
+        self.assertGreaterEqual(database.SCHEMA_VERSION, 54)
+        coloane, chei = _forma(self.db, 'marcaje')
+        self.assertEqual({(c[0], c[1], c[2], c[3], c[4]) for c in coloane}, self.COLOANE)
+        self.assertEqual(chei, set(), 'fara chei straine: o cheie e o cale de vault, nu un rand din alta tabela')
+        c = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM marcaje').fetchone()[0], 0, 'niciun rand sadit')
+            self.assertIn('WITHOUT ROWID', c.execute("SELECT sql FROM sqlite_master WHERE name = 'marcaje'").fetchone()[0])
+        finally:
+            c.close()
+
+    def test_o_baza_v53_urca_la_v54_cu_datele_intacte(self):
+        import database
+        cale = self._baza_v53()
+        inainte = self._tot(cale)
+        self.assertEqual(self._tabele(cale), set())
+        self._ruleaza_pe(cale, database.run_migrations)
+        c = sqlite3.connect(cale)
+        try:
+            self.assertEqual(c.execute('SELECT MAX(version) FROM schema_version').fetchone()[0], database.SCHEMA_VERSION)
+        finally:
+            c.close()
+        self.assertEqual(self._tabele(cale), {'marcaje'})
+        self.assertEqual(_forma(cale, 'marcaje'), _forma(self.db, 'marcaje'))
+        dupa = self._tot(cale, fara=('marcaje', 'schema_version'))
+        self.assertEqual(dupa, {t: r for t, r in inainte.items() if t != 'schema_version'}, 'nicio alta tabela nu s-a schimbat')
+        self.assertEqual(self._tot(cale)['marcaje'], [], 'tabela noua e goala')
+
+    def test_migrarea_singura_nu_atinge_si_nu_sadeste_nimic(self):
+        import database
+        cale = self._baza_v53()
+        inainte = self._tot(cale)
+        self._ruleaza_pe(cale, database.migrate_v53_to_v54)
+        dupa = self._tot(cale)
+        self.assertEqual({t: r for t, r in dupa.items() if t != 'marcaje'}, inainte)
+        self.assertEqual(dupa['marcaje'], [])
+
+    def test_a_doua_rulare_nu_schimba_nimic_nici_cu_randuri_in_tabela(self):
+        import database
+        cale = self._baza_v53()
+        self._ruleaza_pe(cale, database.run_migrations)
+        c = sqlite3.connect(cale)
+        try:
+            c.execute("INSERT INTO marcaje (tip, cheie, la, date) VALUES ('vault-pin', 'wiki/job/a.md', '2026-12-11T09:00:00.123Z', '{\"ordine\":1}')")
+            c.commit()
+        finally:
+            c.close()
+        dupa_prima = self._tot(cale)
+        self._ruleaza_pe(cale, database.run_migrations)
+        self._ruleaza_pe(cale, database.migrate_v53_to_v54)
+        self.assertEqual(self._tot(cale), dupa_prima)
+        self.assertEqual(len(dupa_prima['marcaje']), 1)
+
+    def test_self_heal_cu_versiunea_54_si_tabela_lipsa(self):
+        # Un db-upload al unei baze de dinainte de v54 peste o baza la v54 (versiunea ramane 54, tabela lipseste): la pornire revine, goala.
+        import database
+        cale = self._baza_v53(versiune=54)
+        self.assertEqual(self._tabele(cale), set())
+        self._ruleaza_pe(cale, database.run_migrations)
+        self.assertEqual(self._tabele(cale), {'marcaje'})
+        self.assertEqual(_forma(cale, 'marcaje'), _forma(self.db, 'marcaje'))
+
+    def test_baza_noua_a_doua_pornire_are_aceeasi_schema(self):
+        # init_db + run_migrations de doua ori pe o baza goala: aceeasi forma (capcana v19 din comentariul lui init_db).
+        import banc
+        import database
+        import shutil
+        import tempfile
+        d = tempfile.mkdtemp(prefix='pif-v54-')
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        cale = os.path.join(d, 'noua.db')
+        banc.schema_noua(cale)
+        inainte = _forma(cale, 'marcaje')
+        self._ruleaza_pe(cale, database.init_db)
+        self.assertEqual(_forma(cale, 'marcaje'), inainte)
+
+
 class CheileFaraCodPleaca(CuBazaNoua):
     """v42 (Ion, 2026-10-03, „Fă cele 6 puncte"): din `app_settings` pleaca `push_*`,
     `plan_departament_url`, `ics_feed_key` si `fault_data_rev`; orice alta cheie ramane."""

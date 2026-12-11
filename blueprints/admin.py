@@ -75,10 +75,10 @@ def get_stats():
 # `liste` (v46) nu are chei straine: `global_tasks.sfera` arata spre ea doar ca valoare. Nici `sabloane_stiri` (v51).
 # Din v53 intra si articolele din News: `stiri_articole` inaintea lui `stiri_evidentieri` (cheia straina), apoi `stiri_citite` (fara cheie straina:
 # `rezultat` e un mesaj din firul asistentului, iar firul nu e in backup). Pana atunci un restore le lasa neatinse; un backup mai vechi nu le are,
-# deci restore-ul din el le goleste (avertisment `absent_tables`; copia de dinainte e in `safety_copy`).
+# deci restore-ul din el le goleste (avertisment `absent_tables`; copia de dinainte e in `safety_copy`). La fel `marcaje` (v54, fara chei straine).
 TABELE_BACKUP = ('proiecte', 'implementari', 'tasks', 'task_subtasks', 'liste', 'global_tasks',
                  'sabloane', 'stari_proiect', 'sabloane_stiri', 'stiri_articole', 'stiri_evidentieri', 'stiri_citite',
-                 'app_settings')
+                 'marcaje', 'app_settings')
 
 
 @admin_bp.route('/api/backup', methods=['GET'])

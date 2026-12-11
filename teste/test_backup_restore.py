@@ -416,6 +416,36 @@ class BackupSiRestore(CuAplicatia):
         finally:
             copie.close()
 
+    # ------------------------------------------- marcajele (v54: intra in backup)
+
+    def test_marcajele_intra_in_backup(self):
+        self.assertIn('marcaje', TABELE_BACKUP)
+
+    def test_marcajele_cu_date_supravietuiesc_restore_ului(self):
+        scrie(self.sursa, "INSERT INTO marcaje (tip, cheie, la, date) VALUES ('vault-pin', 'wiki/personal/Tehnologie/Fedora_44_Post_Install.md', "
+                          "'2026-12-11T09:00:00.123Z', '{\"ordine\":2}')")
+        scrie(self.sursa, "INSERT INTO marcaje (tip, cheie, la) VALUES ('vault-pin', 'wiki/job/abb-acs880/commissioning.md', '2026-12-11T09:05:00.000Z')")
+        backup = self.backup()
+        self.assertEqual(sorted((m['tip'], m['cheie'], m['date']) for m in backup['marcaje']),
+                         [('vault-pin', 'wiki/job/abb-acs880/commissioning.md', None),
+                          ('vault-pin', 'wiki/personal/Tehnologie/Fedora_44_Post_Install.md', '{"ordine":2}')])
+        self.assertEqual(self.restaureaza(backup, self.destinatie).status_code, 200)
+        self.assertEqual(citeste(self.destinatie, 'marcaje'), citeste(self.sursa, 'marcaje'))
+        self.assertEqual(len(citeste(self.destinatie, 'marcaje')), 2)
+
+    def test_un_backup_dinainte_de_v54_goleste_marcajele_si_o_spune(self):
+        # Un fisier fara tabela `marcaje` (facut inainte de v54) o goleste, ca la orice alta tabela absenta; copia de dinainte ramane in `safety_copy`.
+        scrie(self.destinatie, "INSERT INTO marcaje (tip, cheie, la) VALUES ('vault-pin', 'wiki/job/a.md', '2026-12-11T09:00:00.000Z')")
+        corp = self.restaureaza({'proiecte': []}, self.destinatie).get_json()
+        self.assertEqual(corp['absent_tables']['marcaje'], 1)
+        self.assertTrue(any('marcaje' in a for a in corp['warnings']))
+        self.assertEqual(citeste(self.destinatie, 'marcaje'), [])
+        copie = sqlite3.connect(os.path.join(os.path.dirname(self.destinatie), 'backups', corp['safety_copy']))
+        try:
+            self.assertEqual(copie.execute('SELECT COUNT(*) FROM marcaje').fetchone()[0], 1, 'copia de siguranta le pastreaza')
+        finally:
+            copie.close()
+
     # ------------------------------------------- backup mai vechi decat schema, copia de siguranta
 
     def copii(self, baza):

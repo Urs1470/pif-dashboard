@@ -118,7 +118,7 @@ TASK_PROIECT_VIU = """(p.status != 'finalizat' OR (
 VALID_TABLES = {
     'proiecte', 'tasks', 'task_subtasks',
     'global_tasks', 'implementari', 'app_settings', 'sabloane', 'stari_proiect', 'liste', 'sabloane_stiri',
-    'stiri_articole', 'stiri_evidentieri', 'stiri_citite',
+    'stiri_articole', 'stiri_evidentieri', 'stiri_citite', 'marcaje',
 }
 
 UPLOAD_IMPLICIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'uploads')
