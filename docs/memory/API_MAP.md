@@ -42,33 +42,33 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| PUT | `/api/asistent/registru` | `put_registru` | 2180 |
-| GET | `/api/asistent/actiuni` | `get_actiuni` | 2206 |
-| POST | `/api/asistent/actiuni/<uid>/consumat` | `post_consumat` | 2221 |
-| GET | `/api/asistent/fir/noi` | `get_fir_noi` | 2254 |
-| GET | `/api/asistent/fir/<id_>/oprire` | `get_oprire` | 2272 |
-| POST | `/api/asistent/fir/<id_>/stare` | `post_stare` | 2295 |
-| PUT | `/api/asistent/fir/<id_>` | `put_mesaj` | 2337 |
-| PUT | `/api/asistent/fir/<id_>/detalii` | `put_detalii` | 2394 |
-| PUT | `/api/asistent/fir/<id_>/live` | `put_live` | 2438 |
-| PUT | `/api/asistent/prezenta/<masina>` | `put_prezenta` | 2491 |
-| GET | `/api/asistent` | `get_asistent` | 2544 |
-| GET | `/api/asistent/setari` | `get_setari` | 2629 |
-| PUT | `/api/asistent/setari` | `put_setari` | 2637 |
-| GET | `/api/asistent/fir/<id_>/detalii` | `get_detalii` | 2669 |
-| GET | `/api/asistent/fir/<id_>/live` | `get_live` | 2694 |
-| GET | `/api/asistent/fir/<id_>/live/flux` | `get_live_flux` | 2723 |
-| GET | `/api/asistent/evenimente` | `get_evenimente` | 2749 |
-| POST | `/api/asistent/actiune` | `post_actiune` | 2775 |
-| POST | `/api/asistent/fir` | `post_fir` | 3061 |
-| POST | `/api/asistent/fir/<id_>/carduri/<card_id>` | `post_card` | 3089 |
-| POST | `/api/asistent/fir/<id_>/oprire` | `post_oprire` | 3150 |
-| POST | `/api/asistent/fir/voce` | `post_voce` | 3204 |
-| POST | `/api/asistent/atasamente` | `post_atasament` | 3252 |
-| GET | `/api/asistent/atasamente/<id_>` | `get_atasament` | 3317 |
-| GET | `/api/asistent/atasamente/<id_>/info` | `get_atasament_info` | 3339 |
-| POST | `/api/asistent/push/token` | `post_token` | 3375 |
-| DELETE | `/api/asistent/push/token` | `sterge_token` | 3411 |
+| PUT | `/api/asistent/registru` | `put_registru` | 2240 |
+| GET | `/api/asistent/actiuni` | `get_actiuni` | 2266 |
+| POST | `/api/asistent/actiuni/<uid>/consumat` | `post_consumat` | 2281 |
+| GET | `/api/asistent/fir/noi` | `get_fir_noi` | 2314 |
+| GET | `/api/asistent/fir/<id_>/oprire` | `get_oprire` | 2332 |
+| POST | `/api/asistent/fir/<id_>/stare` | `post_stare` | 2355 |
+| PUT | `/api/asistent/fir/<id_>` | `put_mesaj` | 2397 |
+| PUT | `/api/asistent/fir/<id_>/detalii` | `put_detalii` | 2454 |
+| PUT | `/api/asistent/fir/<id_>/live` | `put_live` | 2498 |
+| PUT | `/api/asistent/prezenta/<masina>` | `put_prezenta` | 2551 |
+| GET | `/api/asistent` | `get_asistent` | 2604 |
+| GET | `/api/asistent/setari` | `get_setari` | 2689 |
+| PUT | `/api/asistent/setari` | `put_setari` | 2697 |
+| GET | `/api/asistent/fir/<id_>/detalii` | `get_detalii` | 2729 |
+| GET | `/api/asistent/fir/<id_>/live` | `get_live` | 2754 |
+| GET | `/api/asistent/fir/<id_>/live/flux` | `get_live_flux` | 2783 |
+| GET | `/api/asistent/evenimente` | `get_evenimente` | 2809 |
+| POST | `/api/asistent/actiune` | `post_actiune` | 2835 |
+| POST | `/api/asistent/fir` | `post_fir` | 3128 |
+| POST | `/api/asistent/fir/<id_>/carduri/<card_id>` | `post_card` | 3156 |
+| POST | `/api/asistent/fir/<id_>/oprire` | `post_oprire` | 3217 |
+| POST | `/api/asistent/fir/voce` | `post_voce` | 3271 |
+| POST | `/api/asistent/atasamente` | `post_atasament` | 3319 |
+| GET | `/api/asistent/atasamente/<id_>` | `get_atasament` | 3384 |
+| GET | `/api/asistent/atasamente/<id_>/info` | `get_atasament_info` | 3406 |
+| POST | `/api/asistent/push/token` | `post_token` | 3442 |
+| DELETE | `/api/asistent/push/token` | `sterge_token` | 3478 |
 
 ## blueprints/calculator.py (5 rute)
 

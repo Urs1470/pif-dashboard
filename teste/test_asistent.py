@@ -384,7 +384,7 @@ class Vedere(Baza):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
                              'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol'],
-                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru'],
+                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse'],
                              'fir_rev': 0, 'fir_delta': False,
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
                              'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False, 'ultimele': [], 'erori': []},
@@ -432,7 +432,7 @@ class Vedere(Baza):
         self.assertEqual((len(fir), fir[0]['text'], fir[-1]['text']), (100, 'mesaj 30', 'mesaj 129'))
         self.assertEqual(set(fir[0]), {'id', 'ts', 'cine', 'tip', 'titlu', 'text', 'sursa', 'item_id', 'task_id',
                                         'link', 'butoane', 'raspuns_la', 'stare', 'stare_detaliu', 'via',
-                                        'ref', 'tinta', 'alegere', 'optiuni', 'masina', 'raspuns', 'carduri', 'card', 'are_detalii', 'sugestii', 'actualizat',
+                                        'ref', 'tinta', 'alegere', 'optiuni', 'masina', 'raspuns', 'carduri', 'card', 'surse', 'are_detalii', 'sugestii', 'actualizat',
                                     'pasi', 'durata_s', 'oprire_ceruta', 'atasamente', 'fisiere', 'conversatie', 'n', 'rev', 'loc',
                                     'clasa', 'cheie', 'repetari'})      # v1.21: alerta|info|rezultat poarta clasa (test_clase_randuri.py)
         self.assertEqual(fir[0]['butoane'], [])
@@ -664,7 +664,7 @@ class Fir(Baza):
                              'text': 'Ce am azi?', 'sursa': 'dictat', 'item_id': None, 'task_id': None, 'link': None,
                              'butoane': [], 'raspuns_la': None, 'stare': 'nou', 'stare_detaliu': None,
                              'via': 'dispozitiv', 'ref': None, 'tinta': 'auto', 'alegere': None, 'optiuni': [],
-                             'masina': None, 'raspuns': None, 'carduri': [], 'card': None, 'are_detalii': False, 'sugestii': [],
+                             'masina': None, 'raspuns': None, 'carduri': [], 'card': None, 'surse': [], 'are_detalii': False, 'sugestii': [],
                              'actualizat': None, 'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': [], 'fisiere': [],
                              'conversatie': None, 'n': None, 'rev': REV0 + 1, 'loc': 'chat'})
 
@@ -5118,7 +5118,7 @@ class CapabilitatiV17(Baza):
     def test_get_anunta_capabilitatile_si_pastreaza_ref_tipuri(self):
         for token in (DEVICE, FULL):
             v = self.vedere(token)
-            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru'])
+            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse'])
             self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol'])
 
     def test_un_client_vechi_scrie_ca_inainte(self):
@@ -5224,7 +5224,7 @@ class VoceV18(Baza):
                              'butoane': [], 'raspuns_la': None, 'stare': 'gata', 'stare_detaliu': None, 'via': 'dispozitiv',
                              'ref': None, 'tinta': 'auto', 'alegere': None, 'optiuni': [], 'sugestii': [], 'actualizat': None,
                              'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': [], 'fisiere': [], 'conversatie': 'ab-12_Z',
-                             'n': 3, 'masina': None, 'raspuns': None, 'carduri': [], 'card': None, 'are_detalii': False, 'rev': REV0 + 1, 'loc': 'chat'})
+                             'n': 3, 'masina': None, 'raspuns': None, 'carduri': [], 'card': None, 'surse': [], 'are_detalii': False, 'rev': REV0 + 1, 'loc': 'chat'})
 
     def test_randul_torq_e_raspuns_al_asistentului_cu_sursa_voce(self):
         r = self.voce_ok(randuri=[{'n': 4, 'cine': 'torq', 'text': 'Sunt 8 fara zece.'}])
@@ -6461,3 +6461,146 @@ class PasiLucruV117(Baza):
         id_ = self.lucreaza()
         self.assertEqual(self.edit(id_, {'text': 'a', 'pasi': [{'unealta': 'x'}]}).status_code, 400)
         self.assertEqual(self.edit(id_, {'text': 'a', 'pasi_total': 0}).status_code, 400)
+
+
+# --------------------------------------------------------------------------- v1.24: sursele raspunsului (V-T)
+
+class SurseV124(Baza):
+    """Mesajul `raspuns|info|rezultat` al asistentului poarta `surse`: nota, codul si manualul pe care Torq s-a bazat, ca Torqa sa le arate ca pastile.
+    Aditiv: lipsa lui da `[]`, un Torqa vechi ignora cheia, nu exista schema noua."""
+
+    NOTA = {'tip': 'nota', 'id': 'wiki/job/abb-acs880/commissioning.md', 'titlu': 'ACS880 commissioning', 'linie': 12}
+    COD = {'tip': 'cod', 'id': 'wiki/job/abb-acs880/fault-codes.md', 'titlu': 'F30001 · Overcurrent', 'cod': 'F30001', 'linie': 145, 'familie': 'abb-acs880'}
+    MANUAL = {'tip': 'manual', 'id': 'raw/abb-acs880/fw-sw-manuals/ACS880_Firmware.pdf', 'titlu': 'ACS880 Firmware manual', 'pagina': 311,
+              'familie': 'abb-acs880'}
+
+    @staticmethod
+    def intoarse(s):
+        return {'tip': s['tip'], 'id': s['id'], 'titlu': s['titlu'], 'pagina': s.get('pagina'), 'linie': s.get('linie'),
+                'familie': s.get('familie'), 'cod': s.get('cod')}
+
+    def test_sursele_se_intorc_in_ordine_cu_toate_cheile(self):
+        r = self.scrie_asistent(tip='raspuns', surse=[self.MANUAL, self.NOTA, self.COD])
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        for token in (FULL, DEVICE):
+            self.assertEqual(self.vedere(token)['fir'][0]['surse'], [self.intoarse(s) for s in (self.MANUAL, self.NOTA, self.COD)])
+        self.assertEqual(set(self.vedere()['fir'][0]['surse'][0]), {'tip', 'id', 'titlu', 'pagina', 'linie', 'familie', 'cod'})
+
+    def test_delta_si_filtrul_pe_loc_dau_aceleasi_surse(self):
+        self.scrie_asistent(tip='info', text='intai')
+        self.scrie_asistent(tip='raspuns', text='apoi', surse=[self.NOTA])
+        v = self.vedere()
+        delta = self.client.get('/api/asistent?dupa=%d&loc=chat' % (v['fir_rev'] - 1), headers=self.h(DEVICE)).get_json()
+        self.assertTrue(delta['fir_delta'])
+        self.assertEqual([(m['text'], m['surse']) for m in delta['fir']], [('apoi', [self.intoarse(self.NOTA)])])
+
+    def test_fara_surse_lista_e_goala_la_orice_mesaj(self):
+        self.assertEqual(self.scrie_asistent(tip='raspuns').status_code, 201)
+        self.assertEqual(self.scrie_asistent(tip='raspuns', surse=None).status_code, 201)
+        self.assertEqual(self.scrie_asistent(tip='raspuns', surse=[]).status_code, 201, 'lista goala e valida: un raspuns fara surse')
+        self.assertEqual(self.scrie_ion('Salut').status_code, 201)
+        self.assertEqual(self.scrie_asistent(tip='alerta').status_code, 201)
+        self.assertEqual([m['surse'] for m in self.vedere()['fir']], [[]] * 5)
+
+    def test_mesajele_vechi_fara_camp_dau_lista_goala(self):
+        self.scrie_randuri('fir.jsonl', [{'id': 'm_0000a1', 'ts': '2026-11-20T10:00:00Z', 'cine': 'asistent', 'tip': 'raspuns', 'text': 'vechi'}])
+        self.assertEqual(self.vedere()['fir'][0]['surse'], [])
+
+    def test_capabilitatea_se_anunta(self):
+        for token in (FULL, DEVICE):
+            self.assertIn('surse', self.vedere(token)['capabilitati'])
+
+    def test_doar_raspuns_info_si_rezultat(self):
+        for tip in ('raspuns', 'info', 'rezultat'):
+            with self.subTest(tip=tip):
+                self.assertEqual(self.scrie_asistent(tip=tip, surse=[self.NOTA]).status_code, 201)
+        for tip in ('brief', 'alerta', 'lucreaza'):
+            with self.subTest(tip=tip):
+                r = self.scrie_asistent(tip=tip, surse=[self.NOTA])
+                self.assertEqual(r.status_code, 400)
+                self.assertIn('corpul.surse', r.get_json()['error'])
+        r = self.scrie_asistent(tip='intrebare', optiuni=OPTIUNI, surse=[self.NOTA])
+        self.assertEqual(r.status_code, 400)
+
+    def test_mesajul_lui_ion_nu_poarta_surse(self):
+        for token in (DEVICE, FULL):
+            self.assertEqual(self.scrie_ion('Salut', token=token, surse=[self.NOTA]).status_code, 400)
+
+    def test_validarea_fiecarei_surse_da_400_cu_calea_campului(self):
+        def cu(**schimbari):
+            s = dict(self.NOTA)
+            s.update(schimbari)
+            return s
+        rele = (
+            ('corpul.surse[0].tip', cu(tip='pagina')), ('corpul.surse[0].tip', cu(tip=None)),
+            ('corpul.surse[0].id', cu(id='')), ('corpul.surse[0].id', cu(id=5)), ('corpul.surse[0].id', cu(id='../scapa.md')),
+            ('corpul.surse[0].id', cu(id='/etc/x.md')), ('corpul.surse[0].id', cu(id='C:/x.md')), ('corpul.surse[0].id', cu(id='wiki/.ascuns/x.md')),
+            ('corpul.surse[0].id', cu(id='wiki/a\nb.md')), ('corpul.surse[0].id', cu(id='wiki/job/x.pdf')), ('corpul.surse[0].id', cu(id='a' * 400 + '.md')),
+            ('corpul.surse[0].titlu', cu(titlu='')), ('corpul.surse[0].titlu', cu(titlu='   ')), ('corpul.surse[0].titlu', cu(titlu='x' * 141)),
+            ('corpul.surse[0].titlu', cu(titlu='a\nb')), ('corpul.surse[0].titlu', cu(titlu=7)),
+            ('corpul.surse[0].linie', cu(linie=0)), ('corpul.surse[0].linie', cu(linie=10 ** 7 + 1)), ('corpul.surse[0].linie', cu(linie='3')),
+            ('corpul.surse[0].linie', cu(linie=True)),
+            ('corpul.surse[0].pagina', cu(pagina=3)), ('corpul.surse[0].cod', cu(cod='F1')),
+            ('corpul.surse[0].familie', cu(familie='Mare')), ('corpul.surse[0].familie', cu(familie='../x')),
+            ('corpul.surse[0].extra', cu(extra=1)),
+            ('corpul.surse[0].id', dict(self.MANUAL, id='raw/a/b.docx')),
+            ('corpul.surse[0].pagina', dict(self.MANUAL, pagina=0)), ('corpul.surse[0].pagina', dict(self.MANUAL, pagina=100001)),
+            ('corpul.surse[0].linie', dict(self.MANUAL, linie=3)),
+            ('corpul.surse[0].cod', dict(self.COD, cod=None)), ('corpul.surse[0].cod', dict(self.COD, cod='  ')),
+            ('corpul.surse[0].cod', dict(self.COD, cod='x' * 41)), ('corpul.surse[0].pagina', dict(self.COD, pagina=4)),
+        )
+        for cale, surse in rele:
+            with self.subTest(cale=cale, surse=surse):
+                r = self.scrie_asistent(tip='raspuns', surse=[surse])
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                self.assertIn(cale, r.get_json()['error'])
+        for cale, surse in (('corpul.surse', 'nota'), ('corpul.surse', {}), ('corpul.surse[0]', ['x']), ('corpul.surse[0]', [None]), ('corpul.surse[0]', [[]])):
+            with self.subTest(cale=cale, surse=surse):
+                r = self.scrie_asistent(tip='raspuns', surse=surse)
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                self.assertIn(cale, r.get_json()['error'])
+        self.assertEqual(self.vedere()['fir'], [], 'un corp respins nu scrie nimic')
+
+    def test_cel_mult_20_de_surse(self):
+        surse = [dict(self.NOTA, id='wiki/job/n%d.md' % i) for i in range(21)]
+        r = self.scrie_asistent(tip='raspuns', surse=surse)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('corpul.surse', r.get_json()['error'])
+        self.assertEqual(self.scrie_asistent(tip='raspuns', surse=surse[:20]).status_code, 201)
+        self.assertEqual(len(self.vedere()['fir'][0]['surse']), 20)
+
+    def test_calea_se_normalizeaza_si_dublurile_se_strang_in_ordine(self):
+        r = self.scrie_asistent(tip='raspuns', surse=[
+            dict(self.NOTA, id='wiki//job\\abb-acs880/commissioning.md'),
+            dict(self.MANUAL, pagina=3), dict(self.MANUAL, pagina=4),
+            dict(self.NOTA, titlu='alt titlu, aceeasi nota'),
+            dict(self.COD), dict(self.COD, linie=146)])
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        surse = self.vedere()['fir'][0]['surse']
+        self.assertEqual([(s['tip'], s['id'], s['pagina'], s['linie'], s['cod']) for s in surse], [
+            ('nota', 'wiki/job/abb-acs880/commissioning.md', None, 12, None),
+            ('manual', self.MANUAL['id'], 3, None, None), ('manual', self.MANUAL['id'], 4, None, None),
+            ('cod', self.COD['id'], None, 145, 'F30001'), ('cod', self.COD['id'], None, 146, 'F30001')],
+            'aceeasi pagina a aceluiasi manual o data; alta pagina ramane; prima aparitie a unei note bate titlul celei de a doua')
+        self.assertEqual(surse[0]['titlu'], 'ACS880 commissioning')
+
+    def test_sursa_nu_cere_ca_fisierul_sa_existe_in_oglinda(self):
+        r = self.scrie_asistent(tip='raspuns', surse=[dict(self.NOTA, id='wiki/job/nota-scrisa-azi-pe-laptop.md')])
+        self.assertEqual(r.status_code, 201, 'oglinda serverului poate fi in urma: raspunsul nu se pierde pentru o pastila')
+
+    def test_titlul_si_codul_se_strang_de_spatii(self):
+        self.scrie_asistent(tip='raspuns', surse=[dict(self.COD, titlu='  F30001  ', cod=' F30001 ')])
+        s = self.vedere()['fir'][0]['surse'][0]
+        self.assertEqual((s['titlu'], s['cod']), ('F30001', 'F30001'))
+
+    def test_fara_token_401_si_dispozitivul_nu_scrie_ca_asistent(self):
+        corp = {'cine': 'asistent', 'tip': 'raspuns', 'text': 'x', 'surse': [self.NOTA]}
+        self.assertEqual(self.client.post('/api/asistent/fir', json=corp).status_code, 401)
+        self.assertEqual(self.client.post('/api/asistent/fir', json=corp, headers=self.h(DEVICE)).status_code, 403)
+        self.assertEqual(self.vedere()['fir'], [])
+
+    def test_raspunsul_la_o_cerere_de_rezumat_pastreaza_sursele_si_textul(self):
+        r = self.scrie_asistent(tip='raspuns', text='Rezumat', surse=[self.NOTA], sugestii=['Da'], pasi=[{'unealta': 'vault', 'eticheta': 'Citit nota'}])
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        m = self.vedere()['fir'][0]
+        self.assertEqual((m['text'], m['sugestii'], len(m['pasi']), len(m['surse'])), ('Rezumat', ['Da'], 1, 1), 'sursele nu strica celelalte campuri')

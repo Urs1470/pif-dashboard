@@ -144,6 +144,13 @@
 # aceeasi magazie a firului ca `POST /fir`; cand raspunsul `raspuns` al asistentului (cu `raspuns_la` = acel mesaj) intra in fir, textul lui (fara linia finala `SUGESTII:`)
 # se copiaza in `stiri_articole.rezumat` (blueprints/stiri_rezumat.py), in aceeasi tranzactie. Aditiv; schema v52 e a articolelor, nu a firului.
 #
+# v1.24 (sursele raspunsului lui Torq; V-T din decizia 2026-12-11-vault-integrat, docs/decizii/2026-12-11-cautare-unica-surse-torq.md): mesajul asistentului `raspuns|info|rezultat`
+# poate purta `surse`, cel mult 20 de {tip: nota|cod|manual, id (calea din vault), titlu, pagina?, linie?, familie?, cod?} din ce a folosit la raspuns, ca Torqa sa le arate ca pastile.
+# Validate ca forma (cale normalizata fara `..` si componente ascunse, `nota` = `.md`, `manual` = `.pdf`, `pagina` doar la manual, `linie` doar la nota si cod, `cod` obligatoriu doar
+# la cod), NU ca existenta: oglinda serverului poate fi in urma laptopului, iar un raspuns nu se pierde pentru o pastila. Duplicatele (acelasi tip, id, pagina, linie, cod) se
+# strang tacut, ordinea ramane. Stocat in documentul mesajului (fara schema, fara migrare); `GET /api/asistent` si `fir/noi` il dau mereu, `[]` cand lipseste, cu toate
+# cheile fiecarei surse (null cand lipsesc). `capabilitati`: `surse`. Aditiv: un Torqa vechi ignora cheia.
+#
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
 
@@ -251,6 +258,11 @@ TIPURI_CU_PASI = ('raspuns', 'info', 'rezultat', 'lucreaza')    # v1.7: pasii un
 MAX_PASI_TOTAL = 1000                               # v1.17: `pasi_total` = cati pasi are lucrarea, cand ea il stie; o garda de tip, nu o regula de produs
 MAX_PASI, MAX_ETICHETA_PAS, MAX_DURATA_S = 30, 120, 86400
 TIPURI_CU_CARDURI = ('brief',)                       # v1.10: brieful viu
+TIPURI_CU_SURSE = ('raspuns', 'info', 'rezultat')    # v1.24: mesajele care raspund cu ceva din vault
+TIPURI_SURSA = ('nota', 'cod', 'manual')
+EXTENSIE_SURSA = {'nota': '.md', 'manual': '.pdf'}   # `cod` e un rand dintr-un tabel generat (`fault-codes.md`/`parameters.md`): fara regula pe cale
+MAX_SURSE, MAX_ID_SURSA, MAX_TITLU_SURSA, MAX_COD_SURSA = 20, 400, 140, 40
+MAX_LINIE_SURSA = 10 ** 7
 MAX_CARDURI, MAX_CARD_ID, MAX_CARD_TITLU, MAX_CARD_TEXT = 5, 40, 80, 400
 MAX_ACTIUNE_CARD, MAX_DESCRIERE_CARD, MAX_MOTIV_CARD = 40, 200, 200
 RASPUNSURI_CARD = ('da', 'nu')
@@ -287,7 +299,7 @@ EXTENSII_DE_INLOCUIT = frozenset(EXTENSII_ATASAMENT.values()) | EXTENSII_REFUZAT
     'jpeg', 'jpe', 'jfif', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'xls', 'xlsm', 'xlsb', 'xltx', 'ods', 'doc', 'docm', 'dotx', 'odt', 'rtf', 'ppt',
     'pptm', 'ppsx', 'odp', 'markdown', 'text', 'log', 'tsv', 'json', 'xml', 'zip', 'wave', 'oga', 'opus', 'aac', 'm4v', 'mov', 'mkv'))
 SEMNE_MARCAJ = (b'<!doctype html', b'<html', b'<head', b'<body', b'<script', b'<svg')   # un text care incepe asa e HTML/SVG, nu text (415)
-CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru')   # v1.7-v1.17: ce stie serverul; clientul se poarta dupa lista
+CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse')   # v1.7-v1.24: ce stie serverul; clientul se poarta dupa lista
 RANDURI_VOCE_PE_CERERE = 50                         # v1.8: transcrierea vocala
 RANDURI_VOCE_PE_ORA = 300
 MAX_TEXT_VOCE = 2000
@@ -342,9 +354,10 @@ CAMPURI_PICAT = frozenset(('nume', 'detaliu'))
 CAMPURI_ACTIUNE = frozenset(('item_id', 'actiune', 'zile', 'din'))
 CAMPURI_CONSUMAT = frozenset(('rezultat', 'mesaj'))
 CAMPURI_FIR_ASISTENT = frozenset(('cine', 'tip', 'text', 'titlu', 'item_id', 'task_id', 'link', 'butoane',
-                                  'raspuns_la', 'push', 'optiuni', 'masina', 'ref', 'detalii', 'sugestii', 'pasi', 'pasi_total', 'durata_s', 'carduri', 'atasamente', 'loc', 'clasa', 'cheie'))
+                                  'raspuns_la', 'push', 'optiuni', 'masina', 'ref', 'detalii', 'sugestii', 'pasi', 'pasi_total', 'durata_s', 'carduri', 'atasamente', 'loc', 'clasa', 'cheie', 'surse'))
 CAMPURI_FIR_ION = frozenset(('cine', 'text', 'sursa', 'raspuns_la', 'ref', 'tinta', 'alegere', 'atasamente', 'loc'))   # `loc` de la Ion se ignora: mesajul lui e mereu `chat` (v1.14)
 CAMPURI_PAS = frozenset(('unealta', 'eticheta'))
+CAMPURI_SURSA_RASPUNS = frozenset(('tip', 'id', 'titlu', 'pagina', 'linie', 'familie', 'cod'))   # v1.24: o sursa a raspunsului (nu `CAMPURI_SURSA`, care e a registrului)
 CAMPURI_CARD = frozenset(('id', 'titlu', 'text', 'propunere'))
 CAMPURI_PROPUNERE = frozenset(('actiune', 'descriere'))
 CAMPURI_RASPUNS_CARD = frozenset(('raspuns', 'motiv'))
@@ -798,6 +811,52 @@ def _pasi(corp, cale):
     return pasi
 
 
+def _surse(corp, cale):
+    """v1.24: pana la 20 de surse {tip nota|cod|manual, id, titlu, pagina?, linie?, familie?, cod?}, in ordinea trimisa, fara dubluri (acelasi tip, id, pagina, linie
+    si cod: doar prima ramane). `id` = calea din vault, normalizata cu functia cititorului (`..`, componente ascunse, cai absolute: 400); `nota` se termina in `.md`,
+    `manual` in `.pdf`; existenta fisierului NU se verifica (oglinda serverului poate fi in urma laptopului). `pagina` (1-100000) doar la manual, `linie` (1-10^7) doar la
+    nota si cod, `cod` (<= 40) obligatoriu la cod si numai acolo, `familie` = slug (ca la `/api/vault/family`). Se stocheaza cu toate cheile (null cand lipsesc).
+    Lista goala e valida."""
+    from blueprints import vault as cititor          # import tarziu: `vault.py` importa din modulul asta
+    surse, vazute = [], set()
+    for ix, v in enumerate(_lista(corp, 'surse', cale, MAX_SURSE)):
+        c = '%s.surse[%d]' % (cale, ix)
+        _obiect(v, c, CAMPURI_SURSA_RASPUNS)
+        tip = _enum(v, 'tip', c, TIPURI_SURSA)
+        id_ = _text(v, 'id', c, MAX_ID_SURSA, nevid=True)
+        _fara_control(id_, '%s.id' % c)
+        try:
+            id_ = cititor._normalizeaza(id_)
+        except cititor.Refuz:
+            raise EroareCorp('%s.id: calea trebuie sa fie relativa la vault, fara `..` si fara componente ascunse' % c) from None
+        if tip in EXTENSIE_SURSA and not id_.lower().endswith(EXTENSIE_SURSA[tip]):
+            raise EroareCorp('%s.id: la tipul %s calea se termina in %s' % (c, tip, EXTENSIE_SURSA[tip]))
+        titlu = _text(v, 'titlu', c, MAX_TITLU_SURSA, nevid=True).strip()
+        if not titlu:
+            raise EroareCorp('%s.titlu: nu poate fi gol' % c)
+        _fara_control(titlu, '%s.titlu' % c)
+        for camp, tipuri in (('pagina', ('manual',)), ('linie', ('nota', 'cod')), ('cod', ('cod',))):
+            if v.get(camp) is not None and tip not in tipuri:
+                raise EroareCorp('%s.%s: doar la %s' % (c, camp, '|'.join(tipuri)))
+        pagina = _intreg(v, 'pagina', c, 1, MAX_PAGINA_REF) if v.get('pagina') is not None else None
+        linie = _intreg(v, 'linie', c, 1, MAX_LINIE_SURSA) if v.get('linie') is not None else None
+        cod = None
+        if tip == 'cod':
+            cod = _text(v, 'cod', c, MAX_COD_SURSA, nevid=True).strip()
+            if not cod:
+                raise EroareCorp('%s.cod: nu poate fi gol' % c)
+            _fara_control(cod, '%s.cod' % c)
+        familie = _text(v, 'familie', c, 61, nevid=True) if v.get('familie') is not None else None
+        if familie is not None and not cititor.RE_FAMILIE.match(familie):
+            raise EroareCorp('%s.familie: litere mici, cifre si cratime' % c)
+        cheie = (tip, id_, pagina, linie, cod)
+        if cheie in vazute:
+            continue
+        vazute.add(cheie)
+        surse.append({'tip': tip, 'id': id_, 'titlu': titlu, 'pagina': pagina, 'linie': linie, 'familie': familie, 'cod': cod})
+    return surse
+
+
 def _carduri(corp, cale):
     """v1.10: 1-5 carduri {id 1-40 din A-Za-z0-9_-, titlu 1-80, text 1-400, propunere?: {actiune 1-40 din a-z0-9_-, descriere 1-200}}, id-uri
     unice, fara caractere de control, camp necunoscut = 400. `propunere` lipsa sau null = cardul doar informeaza (fara da/nu). Se stocheaza cu
@@ -1150,6 +1209,7 @@ def _mesaj(r, cu_detalii):
             'raspuns': r.get('raspuns') if isinstance(r.get('raspuns'), dict) else None,
             'carduri': [_card(c) for c in r['carduri'] if isinstance(c, dict)] if isinstance(r.get('carduri'), list) else [],
             'card': r.get('card') if isinstance(r.get('card'), dict) else None,
+            'surse': [x for x in r['surse'] if isinstance(x, dict)] if isinstance(r.get('surse'), list) else [],      # v1.24
             'are_detalii': r['id'] in cu_detalii,
             'rev': _rev(r),
             'loc': r['loc'] if r.get('loc') in LOCURI else 'chat',             # v1.14: unde se arata mesajul (orice rand are `loc` dupa migrarea v50)
@@ -2975,6 +3035,11 @@ def _fir_asistent(corp):
             if tip not in TIPURI_CU_CARDURI:
                 raise EroareCorp('corpul.carduri: doar la %s' % '|'.join(TIPURI_CU_CARDURI))
             carduri = _carduri(corp, 'corpul')
+        surse = []
+        if corp.get('surse') is not None:
+            if tip not in TIPURI_CU_SURSE:
+                raise EroareCorp('corpul.surse: doar la %s' % '|'.join(TIPURI_CU_SURSE))
+            surse = _surse(corp, 'corpul')
         masina = _enum(corp, 'masina', 'corpul', IDS_MASINI) if corp.get('masina') is not None else None
         ref = _ref(corp['ref'], 'corpul.ref') if corp.get('ref') is not None else None
         atasamente = _atasamente(corp, 'corpul') if corp.get('atasamente') is not None else []     # v1.13: aceleasi reguli si erori ca la mesajul lui Ion
@@ -3013,6 +3078,8 @@ def _fir_asistent(corp):
                     rand[camp] = valoare
             if carduri:
                 rand['carduri'] = carduri
+            if surse:                                              # ca `carduri`: mesajele fara surse isi pastreaza randul de pe disc
+                rand['surse'] = surse
             if atasamente:                                         # ca `carduri`: mesajele fara atasamente isi pastreaza randul de pe disc
                 rand['atasamente'] = atasamente
             fir.adauga(rand)
