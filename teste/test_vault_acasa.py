@@ -221,6 +221,7 @@ def reseteaza_cache():
     vault._corp_cache.update(vault=None, commit=None, fisiere={})
     vault._manifest_cache.update(vault=None, sig=None, meta=None, disc=None, existente=None, verificat=0.0)
     vault._filtrat_cache.update(cheie=None, lista=None)
+    vault._editii_cache.update(vault=None, sig=None, date=None, vechi=None)
 
 
 # =============================================================== functii pure

@@ -17,6 +17,8 @@
 #                                 rezolvate ca in Torqa; `blueprints/vault_legaturi.py`), unice, dupa cale, cel mult 50; indexul se tine pe HEAD
 #   /api/vault/search?q&kind&n    `tools/vaultq.py` din oglinda, parsat
 #   /api/vault/term?q&family&n    `tools/kb.py find --json` din oglinda: claims, noduri de cuprins, pagini din manuale
+#   /api/vault/find?q&project&kinds&n  o singura cautare: note + coduri (vaultq) si manuale (lista `raw/` + manifestul: titlu, familie, editie, pagini),
+#                                 cu ordonare dupa proiectul curent (`project` = README-ul lui sau `dashboard_id`); `/search` ramane neschimbata
 #   /api/vault/link?path=         URL semnat (2 ore) pentru un fisier din oglinda; `?src=asistent&id=a_...` pentru un atasament
 #   /api/vault/home               {commit, projects, families, changes, changes_available}: toate dosarele de proiect, familiile de
 #                                 echipament (note, proiecte, manuale) si „nou in vault” (git-ul oglinzii, 30 de zile); cache pe HEAD
@@ -1723,6 +1725,272 @@ def vault_codes():
     pagina = [_rand_index(DOCURI_INDEX[doc], tabel, r) for r in randuri[offset:offset + limita]]
     return jsonify({'family': familie, 'doc': doc, 'path': tabel['path'], 'edition': tabel['edition'], 'stale': tabel['stale'],
                     'total': len(randuri), 'cats': tabel['cats'], 'cat': cat, 'offset': offset, 'limit': limita, 'rows': pagina})
+
+
+# --------------------------------------------------------------------------- o singura cautare (V-S)
+
+KINDURI_FIND = ('note', 'code', 'manual')
+RANG_FEL = {'code': 0, 'note': 1, 'manual': 2}              # ordinea de afisare in aceeasi situatie fata de proiect: un cod exact bate o nota, nota bate un manual
+TABEL_DUPA_NUME = {nume: cheie for cheie, nume in TABELE}
+FEREASTRA_VAULTQ_FIND = 100                                 # cate rezultate cere `/find` de la vaultq inainte de filtre si de impartirea pe feluri
+NEMANUALE = frozenset(('clienti', 'mail-archive', 'mail-attachments', 'meta', 'ofertare', 'personal', 'pif-dashboard', 'projects', 'team'))
+RE_ID_PROIECT = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+RE_DATA_EDITIE = re.compile(r'^\d{4}-\d{2}(-\d{2})?$')
+_RE_REV_IN_NUME = re.compile(r'\bRev(?:ision)?\s?[A-Za-z0-9]{1,2}\b', re.IGNORECASE)
+_editii_cache = {'vault': None, 'sig': None, 'date': None, 'vechi': None}      # sub `_manifest_lock`
+
+
+def _cale_raw_manifest(brut):
+    """'raw/<cale normalizata>' pentru o cale din manifest (ca in `_citeste_manifest`), sau None."""
+    if not isinstance(brut, str):
+        return None
+    parti = [x for x in brut.replace('\\', '/').split('/') if x]
+    return 'raw/' + '/'.join(parti) if parti else None
+
+
+def _editii_manifest(vault):
+    """({'raw/<cale>': 'AAAA-LL[-ZZ]'}, {'raw/<cale>', ...}) din manifest: data editiei si caile pe care o editie mai noua le inlocuieste
+    (`supersedes`). Se reciteste cand manifestul isi schimba (mtime, marime); lipsa sau un manifest ilizibil dau ({}, set())."""
+    sig, real = _semnatura_manifest(vault)
+    if sig is None:
+        return {}, frozenset()
+    with _manifest_lock:
+        c = _editii_cache
+        if c['vault'] == vault and c['sig'] == sig:
+            return c['date'], c['vechi']
+    date, vechi = {}, set()
+    try:
+        with open(real, 'r', encoding='utf-8', errors='replace') as fh:
+            for linie in fh:
+                try:
+                    r = json.loads(linie)
+                except ValueError:
+                    continue
+                cale = _cale_raw_manifest(r.get('path')) if isinstance(r, dict) else None
+                if cale is None:
+                    continue
+                if isinstance(r.get('date'), str) and RE_DATA_EDITIE.match(r['date']) and cale not in date:
+                    date[cale] = r['date']
+                if isinstance(r.get('supersedes'), list):
+                    vechi.update(x for x in map(_cale_raw_manifest, r['supersedes']) if x)
+    except OSError:
+        return {}, frozenset()
+    vechi = frozenset(vechi)
+    with _manifest_lock:
+        _editii_cache.update(vault=vault, sig=sig, date=date, vechi=vechi)
+    return date, vechi
+
+
+def _tokeni(text):
+    return [t for t in re.split(r'[^a-z0-9]+', _norm_antet(text)) if t]
+
+
+def _titlu_manual(nume, doc):
+    """Titlul unui manual din numele fisierului: fara extensie, `_` ca spatiu, fara numarul documentului si fara `RevX` (ele au campurile lor)."""
+    t = posixpath.splitext(nume)[0].replace('_', ' ')
+    if doc:
+        t = t.replace(doc, ' ')
+    t = _RE_REV_IN_NUME.sub(' ', t)
+    t = ' '.join(t.split()).strip(' -')
+    return t or posixpath.splitext(nume)[0]
+
+
+def _manuale_gasite(existente, q, nume_fam, familii_proiect, editii, vechi):
+    """Manualele (PDF-uri din `raw/<familie>/`, fara dosarele de clienti, mail si personale) care se potrivesc cu `q`: fiecare cuvant (fara diacritice)
+    trebuie sa apara in numele fisierului (cu subdosarele, fara extensie), numarul documentului sau familia (slug si nume afisat); cel putin un cuvant are
+    2 caractere. Intoarce [(scor, element)] fara ordine finala; scor pe cuvant = 3 gasit in nume sau document, 2 doar in familie, +1 cand e cuvant intreg."""
+    tokeni = _tokeni(q)
+    if not any(len(t) >= 2 for t in tokeni):
+        return []
+    gasite = []
+    for e in existente:
+        parti = e['path'].split('/')
+        if e['ext'] != 'pdf' or len(parti) < 3 or parti[1] in NEMANUALE or not RE_FAMILIE.match(parti[1]):
+            continue
+        familie = parti[1]
+        titlu_fam = nume_fam.get(familie)
+        nume_t = _tokeni(' '.join(parti[2:-1] + [posixpath.splitext(parti[-1])[0]]))
+        doc_t = _tokeni(e.get('doc') or '')
+        fam_t = _tokeni(familie + ' ' + (titlu_fam or ''))
+        scor = 0
+        for t in tokeni:
+            for cuvinte, puncte in ((nume_t, 3), (doc_t, 3), (fam_t, 2)):
+                if any(t in c for c in cuvinte):
+                    scor += puncte + (1 if t in cuvinte else 0)
+                    break
+            else:
+                scor = 0
+                break
+        if not scor:
+            continue
+        gasite.append((scor, {
+            'kind': 'manual', 'path': e['path'], 'title': _titlu_manual(e['name'], e.get('doc')), 'family': familie, 'family_title': titlu_fam,
+            'doc': e.get('doc'), 'edition': e.get('rev'), 'date': editii.get(e['path']), 'pages': e.get('pages'),
+            'current': e['path'] not in vechi, 'in_project': familie in familii_proiect}))
+    return gasite
+
+
+def _proiect_cerut():
+    """`?project=`: calea README-ului unui proiect (sau a dosarului lui), ori `dashboard_id`. None cand lipseste; 400 `project_invalid` cand arata gresit."""
+    brut = request.args.get('project')
+    if brut is None:
+        return None
+    brut = brut.strip()
+    if '/' in brut or '\\' in brut:
+        cale = _cale_din_rezultat(brut)
+        if cale is None or len(cale) > MAX_CALE or _ascuns(cale):
+            raise Refuz(400, 'project_invalid', 'project: calea README-ului unui proiect sau dashboard_id')
+        return ('cale', cale.rstrip('/'))
+    if not RE_ID_PROIECT.match(brut):
+        raise Refuz(400, 'project_invalid', 'project: calea README-ului unui proiect sau dashboard_id')
+    return ('id', brut)
+
+
+def _gaseste_proiect(proiecte, cerut):
+    if cerut is None:
+        return None
+    gen, valoare = cerut
+    for p in proiecte:
+        if gen == 'id' and p['dashboard_id'] == valoare:
+            return p
+        if gen == 'cale' and valoare in (p['path'], posixpath.dirname(p['path'])):
+            return p
+    return None
+
+
+def _feluri_cerute():
+    """`?kinds=note,code,manual` (lipsa = toate trei); alt fel sau gol: 400 `kinds_invalid`."""
+    if 'kinds' not in request.args:
+        return KINDURI_FIND
+    cerute = [k.strip() for k in request.args.get('kinds', '').split(',')]
+    if not cerute or any(k not in KINDURI_FIND for k in cerute):
+        raise Refuz(400, 'kinds_invalid', 'kinds: una sau mai multe dintre %s, separate prin virgula' % ', '.join(KINDURI_FIND))
+    return tuple(k for k in KINDURI_FIND if k in cerute)
+
+
+def _familie_din_cale(cale, familii):
+    """Familia unei note `wiki/job/<familie>/...` (doar familiile cunoscute), altfel None."""
+    parti = cale.split('/')
+    return parti[2] if len(parti) >= 4 and cale.startswith(DIR_JOB) and parti[2] in familii else None
+
+
+def _index_tabel(cache, vault, commit, note, familie, cheie):
+    """(tabel, {linie: rand}, {cod in litere mici: numar de randuri}) pentru tabelul `cheie` al familiei, sau None; tinut pe durata cererii."""
+    k = (familie, cheie)
+    if k not in cache:
+        t = _tabele_familie(vault, commit, note, familie).get(cheie)
+        if t is None:
+            cache[k] = None
+        else:
+            dupa_linie, numar = {}, {}
+            for r in t['randuri']:
+                dupa_linie[r[0]] = r
+                numar[r[2][0].lower()] = numar.get(r[2][0].lower(), 0) + 1
+            cache[k] = (t, dupa_linie, numar)
+    return cache[k]
+
+
+def _coduri_gasite(vault, commit, note, hituri_cod, proiect, nume_fam, exclus, n, familii):
+    """Rezultatele de fel `code`: randurile din `fault-codes.md` / `parameters.md` ale hit-urilor vaultq (un cod cu mai multe randuri in acelasi tabel
+    iese o data, cu `entries`), iar cu proiect, intai potrivirea exacta sau pe prefix in tabelele familiilor lui (un singur cuvant, 2-40 de caractere).
+    Intoarce cel mult `n` elemente, cele din proiect intai."""
+    tab = {}
+    iesire, vazute = [], set()
+    familii_proiect = set(proiect['families']) if proiect else set()
+
+    def adauga(familie, cheie, linie, cod_implicit):
+        idx = _index_tabel(tab, vault, commit, note, familie, cheie)
+        rand = idx[1].get(linie) if idx else None
+        cod = rand[2][0] if rand else cod_implicit
+        grup = (familie, cheie, cod.lower())
+        if not cod or grup in vazute:
+            return
+        vazute.add(grup)
+        iesire.append({
+            'kind': 'code', 'path': '%s%s/%s' % (DIR_JOB, familie, dict(TABELE)[cheie]), 'line': linie, 'family': familie,
+            'family_title': nume_fam.get(familie), 'doc': 'fault-codes' if cheie == 'faults' else 'parameters', 'table': cheie, 'code': cod,
+            'name': rand[2][1] if rand and len(rand[2]) > 1 else '', 'entries': idx[2].get(cod.lower(), 1) if idx else 1,
+            'edition': idx[0]['edition'] if idx else None, 'stale': idx[0]['stale'] if idx else None, 'in_project': familie in familii_proiect})
+
+    qn = re.sub(r'\s+', '', request.args.get('q', '')).lower()
+    if proiect and len(request.args.get('q', '').split()) == 1 and MIN_COD <= len(qn) <= MAX_COD:
+        for familie in proiect['families']:
+            if familie not in familii or (exclus and exclus(DIR_JOB + familie)):
+                continue
+            for r in _randuri_cod(_tabele_familie(vault, commit, note, familie), qn, exclus):
+                adauga(familie, r['table'], r['line'], r['code'])
+    for h in sorted(hituri_cod, key=lambda h: h['family'] not in familii_proiect):
+        if len(iesire) >= n:
+            break
+        adauga(h['family'], h['table'], h['line'], h['title'].split(' › ')[-1].strip())
+    iesire.sort(key=lambda x: not x['in_project'])
+    return iesire[:n]
+
+
+@vault_bp.route('/api/vault/find', methods=['GET'])
+@login_required
+def vault_find():
+    """O singura cautare pentru note, coduri si manuale (V-S din decizia 2026-12-11-vault-integrat): `{query, project, counts, results}`.
+
+    Query: `q` (obligatoriu, <= 200), `n` (1-25, implicit 8: cel mult atatea rezultate PE FEL), `kinds` (`note,code,manual`; implicit toate trei),
+    `project` (optional: calea README-ului unui proiect sau a dosarului lui, ori `dashboard_id`).
+
+    `results` = lista plata; fiecare element are `kind` (`note` | `code` | `manual`) si `in_project`. Ordinea: cele din proiect intai, apoi cod, nota, manual;
+    in fiecare grup, ordinea motorului (note, coduri: bm25 din vaultq) sau a scorului (manuale: nume, document, familie; editia curenta inaintea celei inlocuite).
+    `note`: {path, line, title, snippet, zone, family}; `code`: {path, line, family, family_title, doc, table, code, name, entries, edition, stale};
+    `manual`: {path, title, family, family_title, doc, edition, date, pages, current}. `project` = {path, title, families} cand proiectul cerut exista
+    (si dispozitivul il poate vedea), altfel null (cautarea merge fara context). `counts` = cate rezultate de fiecare fel s-au intors.
+    In proiect = nota din dosarul proiectului sau din `wiki/job/<familie>/` a unei familii a lui; codul si manualul unei familii a lui."""
+    try:
+        vault = _vault_sau_eroare()
+        q = _interogare()
+        n = _intreg(request.args.get('n'), 8, 1, 25, 'n')
+        feluri = _feluri_cerute()
+        cerut = _proiect_cerut()
+        exclus = _filtru_dispozitiv(vault)
+        _maybe_refresh_vault(vault)
+        commit, note, _ = _arbore(vault)
+        proiecte, familii = _proiecte_si_familii(vault, commit, note)
+        nume_fam = _nume_familii(vault, commit)
+        if exclus:
+            proiecte = [p for p in proiecte if not exclus(p['path'])]
+        proiect = _gaseste_proiect(proiecte, cerut)
+        familii_proiect = set(proiect['families']) if proiect else set()
+        dosar_proiect = posixpath.dirname(proiect['path']) + '/' if proiect else None
+        rezultate = []
+        if 'note' in feluri or 'code' in feluri:
+            hituri = _cauta_vaultq(vault, q, None, FEREASTRA_VAULTQ_FIND, FEREASTRA_VAULTQ_FIND, exclus)
+            note_h, cod_h = [], []
+            for h in hituri:
+                familie = _familie_din_cale(h['path'], familii)
+                nume = posixpath.basename(h['path'])
+                if familie and nume in CAI_TABELE and h['path'] == '%s%s/%s' % (DIR_JOB, familie, nume):
+                    cod_h.append({**h, 'family': familie, 'table': TABEL_DUPA_NUME[nume]})
+                else:
+                    note_h.append({**h, 'family': familie})
+            if 'note' in feluri:
+                elemente = [{'kind': 'note', **h, 'in_project': bool(proiect) and (h['path'].startswith(dosar_proiect) or h['family'] in familii_proiect)}
+                            for h in note_h]
+                elemente.sort(key=lambda x: not x['in_project'])
+                rezultate += elemente[:n]
+            if 'code' in feluri:
+                rezultate += _coduri_gasite(vault, commit, note, cod_h, proiect, nume_fam, exclus, n, familii)
+        if 'manual' in feluri:
+            sig, existente, verificat = _manifest_raw(vault)
+            if exclus:
+                existente = _manifest_pentru_dispozitiv(vault, exclus, sig, verificat, existente)
+            editii, vechi = _editii_manifest(vault)
+            gasite = _manuale_gasite(existente, q, nume_fam, familii_proiect, editii, vechi)
+            gasite.sort(key=lambda g: (not g[1]['in_project'], -g[0], not g[1]['current'], g[1]['path'].lower()))
+            rezultate += [g[1] for g in gasite[:n]]
+    except Refuz as e:
+        return _refuz(e)
+    rezultate.sort(key=lambda x: (not x['in_project'], RANG_FEL[x['kind']]))
+    return jsonify({
+        'query': q,
+        'project': {'path': proiect['path'], 'title': proiect['title'], 'families': proiect['families']} if proiect else None,
+        'counts': {k: sum(1 for x in rezultate if x['kind'] == k) for k in KINDURI_FIND},
+        'results': rezultate})
 
 
 # --------------------------------------------------------------------------- „Recent” pe server
