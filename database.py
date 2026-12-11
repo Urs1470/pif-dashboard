@@ -152,7 +152,10 @@ def close_db(exc=None):
 # v52: cititorul de articole din News: tabelele `stiri_articole` (itemii adunati de rulant pentru un sablon: citit, salvat, rezumat) si
 #      `stiri_evidentieri` (pasajele marcate de Ion, cu nota). Aditiva si idempotenta (`CREATE TABLE/INDEX IF NOT EXISTS`): nicio alta tabela
 #      nu se atinge. Decizia: docs/decizii/2026-12-10-reader-articole.md.
-SCHEMA_VERSION = 52
+# v53: tabela `stiri_citite` (ce stiri dintr-un rezultat al sablonului zilnic a citit Ion: o stire = (`rezultat`, `cheie`), cheia o face Torqa),
+#      ca telefonul si PC-ul sa vada aceeasi „editie de azi”. Aditiva si idempotenta (`CREATE TABLE/TRIGGER IF NOT EXISTS`): nicio alta tabela
+#      nu se atinge. Decizia: docs/decizii/2026-12-11-stiri-citite.md.
+SCHEMA_VERSION = 53
 
 # Coloanele v47 ale `implementari` (sincronizarea cu Gantt-ul SRP); migrarea si self-heal-ul le citesc de aici.
 COLOANE_SRP = ('srp_activitate_id', 'srp_sincron_start', 'srp_sincron_end')
@@ -416,13 +419,43 @@ SQL_STIRI_EVIDENTIERI_INDEX = 'CREATE INDEX IF NOT EXISTS idx_stiri_evidentieri_
 
 def asigura_stiri_articole(conn):
     """Creeaza tabelele `stiri_articole` si `stiri_evidentieri` si indexurile lor daca lipsesc. Nu pune niciun rand: o a doua rulare nu schimba nimic.
-    Il folosesc migrarea v51->v52, `init_db` si self-heal-ul de la pornire (un db-upload de dinainte de v52 le lasa fara tabele; un restore nu le
-    atinge, ele nu sunt in `TABELE_BACKUP`). Tranzactia o inchide apelantul."""
+    Il folosesc migrarea v51->v52, `init_db` si self-heal-ul de la pornire (un db-upload de dinainte de v52 le lasa fara tabele; un restore dintr-un
+    backup fara ele le goleste, nu le sterge). Tranzactia o inchide apelantul."""
     conn.execute(SQL_STIRI_ARTICOLE)
     for sql in SQL_STIRI_ARTICOLE_INDEXURI:
         conn.execute(sql)
     conn.execute(SQL_STIRI_EVIDENTIERI)
     conn.execute(SQL_STIRI_EVIDENTIERI_INDEX)
+
+
+# v53: starea „citita” a unei stiri dintr-un rezultat (blueprints/stiri.py, `/api/stiri/rezultate/<id>/citite`). `rezultat` = id-ul mesajului din
+# firul asistentului (`m_<hex>`), `cheie` = `<sectiune>/<12 hex din sha1 al titlului>`, facuta de Torqa si pastrata opac; `la` = momentul citirii
+# (ISO UTC cu `Z`). Fara cheie straina spre `asistent_fir`: un backup restaurat poate purta rezultate pe care plafonul firului le-a taiat intre timp,
+# iar o cheie straina ar anula tot restore-ul. In loc de ea, un trigger sterge randurile unui mesaj cand firul il taie (orice cale de stergere).
+SQL_STIRI_CITITE = '''
+    CREATE TABLE IF NOT EXISTS stiri_citite (
+        rezultat TEXT NOT NULL,
+        cheie TEXT NOT NULL,
+        la TEXT NOT NULL,
+        PRIMARY KEY (rezultat, cheie)
+    ) WITHOUT ROWID
+'''
+SQL_STIRI_CITITE_TRIGGER = '''
+    CREATE TRIGGER IF NOT EXISTS trg_stiri_citite_mesaj_sters AFTER DELETE ON asistent_fir
+    BEGIN
+        DELETE FROM stiri_citite WHERE rezultat = OLD.id;
+    END
+'''
+
+
+def asigura_stiri_citite(conn):
+    """Creeaza tabela `stiri_citite` si triggerul care o curata cand firul asistentului taie un mesaj, daca lipsesc. Nu pune niciun rand: o a doua
+    rulare nu schimba nimic. Il folosesc migrarea v52->v53, `init_db` si self-heal-ul de la pornire (un db-upload de dinainte de v53 o lasa fara
+    tabela; un `DROP TABLE asistent_fir` duce cu el si triggerul). Triggerul se pune doar cand `asistent_fir` exista (altfel ar da eroare); tranzactia
+    o inchide apelantul."""
+    conn.execute(SQL_STIRI_CITITE)
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'asistent_fir'").fetchone():
+        conn.execute(SQL_STIRI_CITITE_TRIGGER)
 
 
 def get_schema_version():
@@ -1996,6 +2029,16 @@ def migrate_v51_to_v52():
     logger.info("Migration v51->v52 completed (tabelele stiri_articole, stiri_evidentieri)")
 
 
+def migrate_v52_to_v53():
+    """v52 -> v53: tabela `stiri_citite` (stirile citite din rezultatele zilnice) si triggerul ei. Aditiva si idempotenta (`CREATE ... IF NOT EXISTS`):
+    nicio alta tabela nu se atinge si nu se insereaza niciun rand. Decizia: docs/decizii/2026-12-11-stiri-citite.md."""
+    conn = sqlite3.connect(DATABASE_PATH)
+    asigura_stiri_citite(conn)
+    conn.commit()
+    conn.close()
+    logger.info("Migration v52->v53 completed (tabela stiri_citite)")
+
+
 def run_migrations():
     """Check current schema version and apply needed migrations"""
     current_version = get_schema_version()
@@ -2255,6 +2298,11 @@ def run_migrations():
         set_schema_version(52)
         current_version = 52
 
+    if current_version < 53:
+        migrate_v52_to_v53()
+        set_schema_version(53)
+        current_version = 53
+
     # Self-heal: a backup/restore can leave schema_version at the latest while
     # an earlier migration's structural changes never ran. Re-apply migrations
     # if their structures are missing — all are idempotent.
@@ -2393,12 +2441,19 @@ def run_migrations():
     conn_v51.commit()
     conn_v51.close()
 
-    # Aditiv-only, ca mai sus: un db-upload al unei baze de dinainte de v52 lasa News fara tabelele de articole si de evidentieri (un restore
-    # nu le atinge: nu sunt in TABELE_BACKUP). `CREATE ... IF NOT EXISTS` la FIECARE pornire; nu schimba niciun rand.
+    # Aditiv-only, ca mai sus: un db-upload al unei baze de dinainte de v52 lasa News fara tabelele de articole si de evidentieri
+    # (din v53 intra si in TABELE_BACKUP, dar un backup mai vechi nu le are). `CREATE ... IF NOT EXISTS` la FIECARE pornire; nu schimba niciun rand.
     conn_v52 = get_db()
     asigura_stiri_articole(conn_v52)
     conn_v52.commit()
     conn_v52.close()
+
+    # Aditiv-only, ca mai sus: un db-upload al unei baze de dinainte de v53 lasa News fara `stiri_citite`, iar un `DROP TABLE asistent_fir` (un
+    # self-heal care il reface) lasa tabela fara trigger. `CREATE ... IF NOT EXISTS` la FIECARE pornire, dupa self-heal-ul firului (v49); nu schimba niciun rand.
+    conn_v53 = get_db()
+    asigura_stiri_citite(conn_v53)
+    conn_v53.commit()
+    conn_v53.close()
 
     if current_version == SCHEMA_VERSION:
         logger.info(f"Database schema is up to date (v{SCHEMA_VERSION})")
@@ -2542,6 +2597,9 @@ def init_db():
 
     # v52: articolele si evidentierile din News.
     asigura_stiri_articole(conn)
+
+    # v53: stirile citite din rezultatele zilnice (dupa `asistent_fir`: triggerul se leaga de el).
+    asigura_stiri_citite(conn)
 
     # Create indexes
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_proiecte_status ON proiecte(status)')

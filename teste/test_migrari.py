@@ -682,6 +682,8 @@ class MigrareaV52(CuBazaNoua):
         shutil.copyfile(self.db, cale)
         c = sqlite3.connect(cale)
         try:
+            c.execute('DROP TRIGGER trg_stiri_citite_mesaj_sters')     # v53: triggerul sta pe `asistent_fir`, deci nu pleaca odata cu tabela
+            c.execute('DROP TABLE stiri_citite')
             c.execute('DROP TABLE stiri_evidentieri')
             c.execute('DROP TABLE stiri_articole')                    # scoate si indexurile
             c.execute('UPDATE schema_version SET version = ?', (versiune,))
@@ -739,9 +741,9 @@ class MigrareaV52(CuBazaNoua):
             self.assertEqual(c.execute('SELECT MAX(version) FROM schema_version').fetchone()[0], database.SCHEMA_VERSION)
         finally:
             c.close()
-        self.assertEqual(self._tabele(cale), {'stiri_articole', 'stiri_evidentieri'})
+        self.assertEqual(self._tabele(cale), {'stiri_articole', 'stiri_evidentieri', 'stiri_citite'})   # run_migrations urca pana la versiunea curenta
         self.assertEqual(self._indexuri(cale), self.INDEXURI)
-        dupa = self._tot(cale, fara=('stiri_articole', 'stiri_evidentieri', 'schema_version'))
+        dupa = self._tot(cale, fara=('stiri_articole', 'stiri_evidentieri', 'stiri_citite', 'schema_version'))
         self.assertEqual(dupa, {t: r for t, r in inainte.items() if t != 'schema_version'}, 'nicio alta tabela nu s-a schimbat')
         for tabela in ('stiri_articole', 'stiri_evidentieri'):
             self.assertEqual(_forma(cale, tabela), _forma(self.db, tabela), tabela)
@@ -781,7 +783,7 @@ class MigrareaV52(CuBazaNoua):
         cale = self._baza_v51(versiune=52)
         self.assertEqual(self._tabele(cale), set())
         self._ruleaza_pe(cale, database.run_migrations)
-        self.assertEqual(self._tabele(cale), {'stiri_articole', 'stiri_evidentieri'})
+        self.assertEqual(self._tabele(cale), {'stiri_articole', 'stiri_evidentieri', 'stiri_citite'})   # run_migrations urca pana la versiunea curenta
         self.assertEqual(self._indexuri(cale), self.INDEXURI)
         self.assertEqual(_forma(cale, 'stiri_articole'), _forma(self.db, 'stiri_articole'))
         self.assertEqual(_forma(cale, 'stiri_evidentieri'), _forma(self.db, 'stiri_evidentieri'))
@@ -814,6 +816,152 @@ class MigrareaV52(CuBazaNoua):
         inainte = (_forma(cale, 'stiri_articole'), _forma(cale, 'stiri_evidentieri'), self._indexuri(cale))
         self._ruleaza_pe(cale, database.init_db)
         self.assertEqual((_forma(cale, 'stiri_articole'), _forma(cale, 'stiri_evidentieri'), self._indexuri(cale)), inainte)
+
+
+class MigrareaV53(CuBazaNoua):
+    """v52 -> v53: tabela `stiri_citite` (stirile citite din rezultatele zilnice) si triggerul care o curata cand firul asistentului taie un mesaj;
+    aditiva, fara randuri sadite, nicio alta tabela nu se atinge."""
+
+    _ruleaza_pe = MigrareaV44._ruleaza_pe
+    _tot = staticmethod(MigrareaV46._tot)
+
+    COLOANE = {('rezultat', 'TEXT', 1, None, 1), ('cheie', 'TEXT', 1, None, 2), ('la', 'TEXT', 1, None, 0)}
+    TRIGGER = 'trg_stiri_citite_mesaj_sters'
+
+    def _baza_v52(self, versiune=52):
+        """Baza clasei coborata la v52 (fara `stiri_citite` si fara triggerul ei), cu randuri in alte tabele, ca sa se vada ca migrarea nu le atinge."""
+        import shutil
+        import tempfile
+        cale = os.path.join(tempfile.mkdtemp(prefix='pif-v52-'), 'v52.db')
+        self.addCleanup(shutil.rmtree, os.path.dirname(cale), ignore_errors=True)
+        shutil.copyfile(self.db, cale)
+        c = sqlite3.connect(cale)
+        try:
+            c.execute('DROP TRIGGER %s' % self.TRIGGER)
+            c.execute('DROP TABLE stiri_citite')
+            c.execute('UPDATE schema_version SET version = ?', (versiune,))
+            c.execute("INSERT INTO proiecte (id, tip, nume, status, nr_oferta) VALUES ('p1', 'PIF', 'Vechi', 'pregatire', 'OF_26_1')")
+            c.execute("INSERT INTO sabloane_stiri (id, nume) VALUES ('mine', 'Al meu')")
+            c.execute("INSERT INTO stiri_articole (id, sablon, sursa, tip_sursa, url, titlu, adus, salvat) "
+                      "VALUES ('a_0123456789abcdef', 'mine', 'r/PLC', 'reddit', 'https://r.ro/1', 'T', '2026-12-10T08:00:00Z', '2026-12-10T09:30:00Z')")
+            c.execute("INSERT INTO asistent_fir (id, ts, cine, tip, loc, rev, rand) VALUES ('m_0123456789ab', '2026-12-10T08:00:00Z', 'asistent', 'rezultat', "
+                      "'activitate', 1, '{\"loc\":\"activitate\"}')")
+            c.commit()
+        finally:
+            c.close()
+        return cale
+
+    @staticmethod
+    def _obiecte(cale):
+        c = sqlite3.connect(cale)
+        try:
+            return {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE name = 'stiri_citite' OR name LIKE 'trg_stiri_%'")}
+        finally:
+            c.close()
+
+    def test_baza_noua_are_tabela_cheia_si_triggerul(self):
+        import database
+        self.assertGreaterEqual(database.SCHEMA_VERSION, 53)
+        coloane, chei = _forma(self.db, 'stiri_citite')
+        self.assertEqual({(c[0], c[1], c[2], c[3], c[4]) for c in coloane}, self.COLOANE)
+        self.assertEqual(chei, set(), 'fara cheie straina spre asistent_fir: un backup restaurat poate purta mesaje taiate intre timp')
+        self.assertEqual(self._obiecte(self.db), {'stiri_citite', self.TRIGGER})
+        self.assertEqual(sqlite3.connect(self.db).execute('SELECT COUNT(*) FROM stiri_citite').fetchone()[0], 0, 'niciun rand sadit')
+
+    def test_o_baza_v52_urca_la_v53_cu_datele_intacte(self):
+        import database
+        cale = self._baza_v52()
+        inainte = self._tot(cale)
+        self.assertEqual(self._obiecte(cale), set())
+        self._ruleaza_pe(cale, database.run_migrations)
+        c = sqlite3.connect(cale)
+        try:
+            self.assertEqual(c.execute('SELECT MAX(version) FROM schema_version').fetchone()[0], database.SCHEMA_VERSION)
+        finally:
+            c.close()
+        self.assertEqual(self._obiecte(cale), {'stiri_citite', self.TRIGGER})
+        self.assertEqual(_forma(cale, 'stiri_citite'), _forma(self.db, 'stiri_citite'))
+        dupa = self._tot(cale, fara=('stiri_citite', 'schema_version'))
+        self.assertEqual(dupa, {t: r for t, r in inainte.items() if t != 'schema_version'}, 'nicio alta tabela nu s-a schimbat')
+        self.assertEqual(self._tot(cale)['stiri_citite'], [], 'tabela noua e goala')
+
+    def test_migrarea_singura_nu_atinge_si_nu_sadeste_nimic(self):
+        import database
+        cale = self._baza_v52()
+        inainte = self._tot(cale)
+        self._ruleaza_pe(cale, database.migrate_v52_to_v53)
+        dupa = self._tot(cale)
+        self.assertEqual({t: r for t, r in dupa.items() if t != 'stiri_citite'}, inainte)
+        self.assertEqual(dupa['stiri_citite'], [])
+
+    def test_a_doua_rulare_nu_schimba_nimic_nici_cu_randuri_in_tabela(self):
+        import database
+        cale = self._baza_v52()
+        self._ruleaza_pe(cale, database.run_migrations)
+        c = sqlite3.connect(cale)
+        try:
+            c.execute("INSERT INTO stiri_citite (rezultat, cheie, la) VALUES ('m_0123456789ab', 'top-5/0123456789ab', '2026-12-11T07:00:00Z')")
+            c.commit()
+        finally:
+            c.close()
+        dupa_prima = self._tot(cale)
+        self._ruleaza_pe(cale, database.run_migrations)
+        self._ruleaza_pe(cale, database.migrate_v52_to_v53)
+        self.assertEqual(self._tot(cale), dupa_prima)
+        self.assertEqual(len(dupa_prima['stiri_citite']), 1)
+
+    def test_triggerul_sterge_stirile_citite_ale_mesajului_taiat_si_numai_pe_ale_lui(self):
+        import database
+        cale = self._baza_v52()
+        self._ruleaza_pe(cale, database.run_migrations)
+        c = sqlite3.connect(cale)
+        try:
+            c.execute("INSERT INTO asistent_fir (id, ts, cine, tip, rand) VALUES ('m_ffffffffffff', '2026-12-10T08:00:00Z', 'asistent', 'rezultat', '{}')")
+            c.executemany("INSERT INTO stiri_citite (rezultat, cheie, la) VALUES (?, ?, 'z')",
+                          [('m_0123456789ab', 'a/1'), ('m_0123456789ab', 'a/2'), ('m_ffffffffffff', 'a/1')])
+            c.execute("DELETE FROM asistent_fir WHERE id = 'm_0123456789ab'")
+            self.assertEqual(c.execute('SELECT rezultat, cheie FROM stiri_citite').fetchall(), [('m_ffffffffffff', 'a/1')])
+        finally:
+            c.rollback()
+            c.close()
+
+    def test_self_heal_cu_versiunea_53_si_tabela_lipsa(self):
+        # Un db-upload al unei baze de dinainte de v53 peste o baza la v53 (versiunea ramane 53, structurile lipsesc): la pornire revin, goale.
+        import database
+        cale = self._baza_v52(versiune=53)
+        self.assertEqual(self._obiecte(cale), set())
+        self._ruleaza_pe(cale, database.run_migrations)
+        self.assertEqual(self._obiecte(cale), {'stiri_citite', self.TRIGGER})
+        self.assertEqual(_forma(cale, 'stiri_citite'), _forma(self.db, 'stiri_citite'))
+
+    def test_self_heal_pune_la_loc_triggerul_sters_fara_sa_atinga_randurile(self):
+        import database
+        cale = self._baza_v52()
+        self._ruleaza_pe(cale, database.run_migrations)
+        c = sqlite3.connect(cale)
+        try:
+            c.execute("INSERT INTO stiri_citite (rezultat, cheie, la) VALUES ('m_0123456789ab', 'a/1', 'z')")
+            c.execute('DROP TRIGGER %s' % self.TRIGGER)
+            c.commit()
+        finally:
+            c.close()
+        self._ruleaza_pe(cale, database.run_migrations)
+        self.assertEqual(self._obiecte(cale), {'stiri_citite', self.TRIGGER})
+        self.assertEqual(len(self._tot(cale)['stiri_citite']), 1)
+
+    def test_baza_noua_a_doua_pornire_are_aceeasi_schema(self):
+        # init_db + run_migrations de doua ori pe o baza goala: aceeasi forma (capcana v19 din comentariul lui init_db).
+        import banc
+        import database
+        import shutil
+        import tempfile
+        d = tempfile.mkdtemp(prefix='pif-v53-')
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        cale = os.path.join(d, 'noua.db')
+        banc.schema_noua(cale)
+        inainte = (_forma(cale, 'stiri_citite'), self._obiecte(cale))
+        self._ruleaza_pe(cale, database.init_db)
+        self.assertEqual((_forma(cale, 'stiri_citite'), self._obiecte(cale)), inainte)
 
 
 class CheileFaraCodPleaca(CuBazaNoua):

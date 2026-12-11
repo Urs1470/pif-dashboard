@@ -37,7 +37,7 @@ o data per clona: `git config core.hooksPath .githooks`.
 ```
 app.py              # intrare Flask, auth PIN, CSP (nonce, fara surse externe), rate limit pe IP-ul din
                     #   socket (CF-Connecting-IP doar de la proxy de incredere), webhook deploy; / duce la /torqa/
-database.py         # schema v52, migrari v1-v52 idempotente, WAL
+database.py         # schema v53, migrari v1-v53 idempotente, WAL
 utils.py            # login_required, UUID, app_settings, norm_date, tokenurile de masina/dispozitiv
 csrf.py labels.py   # CSRF double-submit; etichetele de status
 ratelimit.py        # limita de PIN pe fisier SQLite separat (comuna workerilor, peste redeploy)
@@ -58,7 +58,7 @@ blueprints/
   asistent.py       # /api/asistent/*: registrul asistentului, actiunile, firul de chat si tokenurile FCM, prezenta masinilor (fisiere sub uploads/asistent/; firul de chat din v49 in tabela `asistent_fir`)
   asistent_fir.py   # magazia firului asistentului in SQLite (tranzactii scurte `BEGIN IMMEDIATE`, `rev`, plafonul pe `loc`: chat 500, restul 300); fara rute
   asistent_loc.py   # `loc` al unui mesaj din fir (chat|lucru|activitate|sistem|idei): cele 9 reguli, completarea randurilor vechi la migrarea v50; nu importa nimic din proiect
-  stiri.py          # /api/stiri/*: sabloanele de stiri din Torqa (tabela `sabloane_stiri`, v51: CRUD, `ruleaza`, starea rularii de la masina) si rezultatele lor din firul asistentului
+  stiri.py          # /api/stiri/*: sabloanele de stiri din Torqa (tabela `sabloane_stiri`, v51: CRUD, `ruleaza`, starea rularii de la masina), rezultatele lor din firul asistentului si stirile citite din ele (tabela `stiri_citite`, v53)
   stiri_articole.py # /api/stiri/articole*, /api/stiri/evidentieri/*: cititorul de articole din News (tabelele `stiri_articole` si `stiri_evidentieri`, v52: preluarea de la masina, citit/salvat, evidentieri, rezumatul cerut lui Torq)
   stiri_rezumat.py  # copierea raspunsului lui Torq in `stiri_articole.rezumat` (cazul `loc: stiri`); fara rute, il importa si asistent.py
   fcm.py            # transportul FCM HTTP v1 (JWT RS256 cu biblioteca standard), folosit de asistent.py; nu are rute

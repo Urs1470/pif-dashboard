@@ -14,6 +14,10 @@ Unde aceeași decizie a fost scrisă de două ori (o dată în `CLAUDE.md`, o da
 din `CLAUDE.md`; un fișier de aici poate descrie o stare depășită (multe chiar o fac — vezi
 toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
+## 2026-12-11
+
+- [2026-12-11 Stirile citite din „Editia de azi”](2026-12-11-stiri-citite.md) — schema v53: tabela `stiri_citite` ((rezultat, cheie) + momentul citirii, curatata de un trigger cand firul taie mesajul), rutele `/api/stiri/rezultate/<id>/citite` (GET, PUT|PATCH, POST `/lot`), starea pe server ca telefonul si PC-ul sa fie de acord; `stiri_articole`, `stiri_evidentieri` si `stiri_citite` intra in `TABELE_BACKUP`; aditiva.
+
 ## 2026-12-10
 
 - [2026-12-10 Cititorul de articole din News](2026-12-10-reader-articole.md) — schema v52: tabelele `stiri_articole` (itemii adunati de rulant pentru un sablon, cu citit, Read later, rezumat) si `stiri_evidentieri` (pasaje marcate cu nota), rutele `/api/stiri/articole*` (preluare doar masina, lista cu cursor, PATCH citit/salvat, evidentieri, `rezuma`), `loc: stiri` si `ref.tip: stiri-articol` in firul asistentului; Ion a ales motorul A (sabloanele sunt feed-uri, articolele pe server); aditiva.

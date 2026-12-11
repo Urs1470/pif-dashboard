@@ -9,10 +9,16 @@
 #   POST   /api/stiri/sabloane/<id>/ruleaza      „ruleaza acum”: cerut_la = acum, rulare = asteapta (409 daca lucreaza de sub 45 de minute)
 #   PUT    /api/stiri/sabloane/<id>/rulare       DOAR masina/sesiune (dispozitivul: 403): starea rularii, scrisa de rulantul din Knowledge
 #   GET    /api/stiri/rezultate                  rezultatele din firul asistentului (tip `rezultat`, ref `stiri`, plus vechile „Știrile zilei, …”)
+#   GET    /api/stiri/rezultate/<id>/citite      stirile citite dintr-un rezultat (v53): `{rezultat, citite: [cheie]}`; `<id>` = `id` din lista de rezultate
+#   PUT    /api/stiri/rezultate/<id>/citite      `{cheie, citita?}` (PATCH la fel): pune sau scoate „citita” pe o stire; aceeasi valoare a doua oara nu schimba nimic
+#   POST   /api/stiri/rezultate/<id>/citite/lot  `{chei: [cheie], citita?}`: la fel pe 1-100 de stiri deodata (butonul „marcheaza sectiunea citita”)
+#
+# Stirile citite sunt pe server ca telefonul si PC-ul sa arate aceeasi editie. `cheie` e opaca pentru server: o face Torqa (`<sectiune>/<12 hex din sha1
+# al titlului>`), 1-80 de caractere din [a-z0-9/-]. Randurile unui rezultat pleaca odata cu mesajul lui din fir (trigger). Decizia: docs/decizii/2026-12-11-stiri-citite.md.
 #
 # Repetarea unei cereri (retea proasta): POST cu acelasi id da 409 cu id-ul in corp, fara nicio schimbare; PUT cu aceleasi valori nu schimba
 # nimic (nici `modificat`); DELETE a doua oara da 404; `ruleaza` repetat cat sablonul asteapta doar muta `cerut_la`; PUT `rulare` repetat
-# reface aceeasi stare (cu `la` nou).
+# reface aceeasi stare (cu `la` nou); `citite` PUT/POST repetat nu schimba nimic (momentul citirii ramane cel dintai, `marcate: 0` la lot).
 #
 # Eroarea are forma `{'error': text}` ca in restul API-ului (409 la POST cu `id`); fiecare cerere esuata lasa un rand in log (ruta, status,
 # motiv; niciodata corpul cererii).
@@ -40,6 +46,7 @@ RE_SUBREDDIT = re.compile(r'[A-Za-z0-9_]{2,21}')
 RE_ORA = re.compile(r'([01][0-9]|2[0-3]):[0-5][0-9]')
 RE_MESAJ_ID = re.compile(r'm_[0-9a-f]{6,16}')           # id-ul unui mesaj din firul asistentului (raspunsul lui POST /api/asistent/fir)
 RE_CONTROL = re.compile(r'[\x00-\x1f\x7f]')
+RE_CHEIE_STIRE = re.compile(r'[a-z0-9/-]{1,80}')        # cheia unei stiri dintr-un rezultat; o face Torqa, serverul o tine opac
 
 TIPURI = ('sablon', 'cerere')
 TIPURI_SURSA = ('rss', 'reddit', 'site')
@@ -53,6 +60,9 @@ CONTEXT_TEXT_MAX = 160
 RULARE_VECHIME_MAX = timedelta(minutes=45)             # o rulare `lucreaza` mai veche de atat se considera abandonata
 MASINA_MAX, EROARE_RULARE_MAX = 40, 1000
 REZULTATE_ZILE_IMPLICIT, REZULTATE_ZILE_MAX, REZULTATE_MAX = 14, 60, 500
+CITITE_LOT_MAX = 100                                    # chei pe un POST `.../citite/lot`
+CAMPURI_CITITA = frozenset(('cheie', 'citita'))
+CAMPURI_CITITE_LOT = frozenset(('chei', 'citita'))
 PREFIX_ZILNIC = 'Știrile zilei, '                       # titlul mesajelor de dinainte de v51 (fara `ref`)
 SUFIX_PROBA = '(probă)'
 
@@ -538,3 +548,127 @@ def get_rezultate():
         if len(rezultate) >= REZULTATE_MAX:
             break
     return jsonify({'rezultate': rezultate})
+
+
+# --------------------------------------------------------------------------- stirile citite dintr-un rezultat (v53)
+
+def _cheie_stire(v, camp='cheie'):
+    if not isinstance(v, str) or not RE_CHEIE_STIRE.fullmatch(v):
+        raise EroareCorp('%s: 1-80 de caractere din [a-z0-9/-]' % camp)
+    return v
+
+
+def _citita(data):
+    """`citita` din corp (implicit true): true = pune „citita”, false = o scoate."""
+    citita = data.get('citita', True)
+    if not isinstance(citita, bool):
+        raise EroareCorp('citita trebuie sa fie true sau false')
+    return citita
+
+
+def _corp_citite(campuri):
+    """Corpul JSON ca dict cu doar `campuri`, sau (None, raspuns de eroare)."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return None, _eroare('Body JSON invalid sau lipsa', 400)
+    try:
+        _obiect_cu(data, 'corpul', campuri)
+    except EroareCorp as e:
+        return None, _eroare(str(e), 400)
+    return data, None
+
+
+def _rezultat_exista(conn, id_):
+    """Id-ul e al unui mesaj `rezultat` din firul asistentului (rezultatul unui sablon de stiri nu are alta tabela)."""
+    if not RE_MESAJ_ID.fullmatch(id_):
+        return False
+    r = conn.execute('SELECT tip FROM asistent_fir WHERE id = ?', (id_,)).fetchone()
+    return r is not None and r['tip'] == 'rezultat'
+
+
+def _aplica_citite(conn, id_, chei, citita):
+    """Pune sau scoate „citita” pe `chei` ale rezultatului `id_`, intr-o tranzactie; intoarce cate randuri s-au schimbat, sau None cand rezultatul
+    nu exista. Un rand deja in starea ceruta nu se atinge (momentul `la` ramane cel dintai)."""
+    cursor = conn.cursor()
+    cursor.execute('BEGIN IMMEDIATE')
+    if not _rezultat_exista(conn, id_):
+        conn.rollback()
+        return None
+    schimbate = 0
+    if citita:
+        la = _z(_acum())
+        for cheie in chei:
+            schimbate += cursor.execute('INSERT OR IGNORE INTO stiri_citite (rezultat, cheie, la) VALUES (?, ?, ?)', (id_, cheie, la)).rowcount
+    else:
+        for cheie in chei:
+            schimbate += cursor.execute('DELETE FROM stiri_citite WHERE rezultat = ? AND cheie = ?', (id_, cheie)).rowcount
+    conn.commit()
+    return schimbate
+
+
+@stiri_bp.route('/api/stiri/rezultate/<id_>/citite', methods=['GET'])
+@login_required
+@_baza_ocupata
+def get_citite(id_):
+    """Cheile stirilor citite dintr-un rezultat (`id` din `GET /api/stiri/rezultate`), in ordinea in care au fost citite:
+    `{rezultat, citite: [cheie]}`. 404 daca rezultatul nu exista (sau a fost taiat din fir)."""
+    conn = asistent_fir.conexiune()
+    try:
+        if not _rezultat_exista(conn, id_):
+            return _eroare('Rezultat inexistent', 404)
+        citite = [r['cheie'] for r in conn.execute('SELECT cheie FROM stiri_citite WHERE rezultat = ? ORDER BY la, cheie', (id_,))]
+        return jsonify({'rezultat': id_, 'citite': citite})
+    finally:
+        conn.close()
+
+
+@stiri_bp.route('/api/stiri/rezultate/<id_>/citite', methods=['PUT', 'PATCH'])
+@login_required
+@_baza_ocupata
+def pune_citita(id_):
+    """`{cheie, citita?}` (`citita` implicit true): pune sau scoate „citita” pe o stire. Idempotent: aceeasi valoare a doua oara nu schimba nimic
+    (momentul citirii ramane cel dintai); a scoate o stire necitita e tot 200. Raspuns: `{rezultat, cheie, citita}`. 400 la corp sau cheie gresita
+    (cheia: 1-80 de caractere din [a-z0-9/-]); 404 daca rezultatul nu exista."""
+    data, eroare = _corp_citite(CAMPURI_CITITA)
+    if eroare:
+        return eroare
+    try:
+        cheie = _cheie_stire(data.get('cheie'))
+        citita = _citita(data)
+    except EroareCorp as e:
+        return _eroare(str(e), 400)
+    conn = asistent_fir.conexiune()
+    try:
+        if _aplica_citite(conn, id_, (cheie,), citita) is None:
+            return _eroare('Rezultat inexistent', 404)
+        return jsonify({'rezultat': id_, 'cheie': cheie, 'citita': citita})
+    finally:
+        conn.close()
+
+
+@stiri_bp.route('/api/stiri/rezultate/<id_>/citite/lot', methods=['POST'])
+@login_required
+@_baza_ocupata
+def pune_citite_lot(id_):
+    """`{chei: [cheie], citita?}`: la fel ca `PUT .../citite`, pe 1-100 de chei deodata, intr-o singura tranzactie (o cheie gresita anuleaza tot lotul,
+    cu 400). Cheile care se repeta in lista se numara o data. Raspuns: `{rezultat, marcate}`, `marcate` = cate stiri si-au schimbat starea (repetat: 0).
+    404 daca rezultatul nu exista."""
+    data, eroare = _corp_citite(CAMPURI_CITITE_LOT)
+    if eroare:
+        return eroare
+    try:
+        chei = data.get('chei')
+        if not isinstance(chei, list) or not 1 <= len(chei) <= CITITE_LOT_MAX:
+            raise EroareCorp('chei: lista de 1-%d de chei' % CITITE_LOT_MAX)
+        chei = list(dict.fromkeys(_cheie_stire(c, 'chei[%d]' % i) for i, c in enumerate(chei)))
+        citita = _citita(data)
+    except EroareCorp as e:
+        return _eroare(str(e), 400)
+    conn = asistent_fir.conexiune()
+    try:
+        marcate = _aplica_citite(conn, id_, chei, citita)
+        if marcate is None:
+            return _eroare('Rezultat inexistent', 404)
+        return jsonify({'rezultat': id_, 'marcate': marcate})
+    finally:
+        conn.close()

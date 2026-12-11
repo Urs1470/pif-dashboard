@@ -119,7 +119,8 @@ cere `GET /api/proiecte/<id>/implementari`.
 
 Doar tokenul de masina sau sesiunea cu PIN (dispozitivul e refuzat). Backup-ul e un JSON cu cate o
 lista per tabela (`proiecte`, `implementari`, `tasks`, `task_subtasks`, `global_tasks`, `sabloane`,
-`stari_proiect`, `sabloane_stiri`, `app_settings`; `implementari` vine inaintea lui `tasks`, care o refera), fiecare rand cu TOATE coloanele tabelei,
+`stari_proiect`, `sabloane_stiri`, `stiri_articole`, `stiri_evidentieri`, `stiri_citite`, `app_settings`; `implementari` vine inaintea lui `tasks`, care o refera;
+`stiri_articole` inaintea lui `stiri_evidentieri`; ultimele trei din v53, un backup mai vechi nu le are, iar restore-ul din el le goleste, cu avertisment), fiecare rand cu TOATE coloanele tabelei,
 si `schema_version` (numarul schemei care a produs fisierul; fisierele facute inainte de el nu-l au);
 cheile `push_*` din `app_settings` nu pleaca niciodata de pe masina.
 
@@ -221,7 +222,7 @@ citit, „Read later”, evidentierile cu nota si rezumatul lui Torq stau pe ser
 `stiri_articole` (un rand pe articol; `id` = `a_` + 16 cifre hex din sha1(`sablon` + `\n` + `url`), UNIQUE(`sablon`, `url`), fara cheie straina spre sablon, ca
 articolele salvate sa ramana dupa stergerea lui) si `stiri_evidentieri` (un rand pe pasaj marcat, `id` = `e_` + 12 hex, sterse odata cu articolul). Toate rutele au
 `login_required`; tokenul de dispozitiv le poate folosi pe toate in afara de `POST /api/stiri/articole`. Eroarea e `{"error": text}`. Retentie: la fiecare
-`POST /api/stiri/articole` pleaca articolele cu `adus` mai vechi de 30 de zile, nesalvate si fara evidentieri. Tabelele nu sunt in `TABELE_BACKUP`.
+`POST /api/stiri/articole` pleaca articolele cu `adus` mai vechi de 30 de zile, nesalvate si fara evidentieri. Din v53 tabelele intra in backup (`TABELE_BACKUP`).
 
 | ruta | raspuns |
 |---|---|
@@ -238,6 +239,21 @@ articolele salvate sa ramana dupa stergerea lui) si `stiri_evidentieri` (un rand
 Firul asistentului: `loc` primeste valoarea `stiri` (un raspuns mosteneste locul parintelui, deci rezumatul nu apare in chat) si `ref.tip` primeste `stiri-articol` (`id` =
 id-ul articolului, `titlu` <= 140, `citat` optional <= 1000 de caractere: textul selectat de Ion, doar la acest tip; stocat si intors mereu, `null` cand lipseste).
 „Ask Torq” dintr-un articol e un mesaj obisnuit (`loc: chat`) cu acelasi `ref`. Decizia: `docs/decizii/2026-12-10-reader-articole.md`.
+
+## Stirile citite din „Editia de azi” — `/api/stiri/rezultate/<id>/citite` (v53, din 2026-12-11)
+
+Pagina News arata rezultatul zilnic stire cu stire; ce a citit Ion sta pe server (telefonul si PC-ul arata acelasi lucru). Tabela `stiri_citite` (`rezultat`, `cheie`, `la`;
+cheie primara (`rezultat`, `cheie`)): `rezultat` = `id` din `GET /api/stiri/rezultate` (mesajul `rezultat` din fir, `m_<hex>`), `cheie` = o face Torqa (`<sectiune>/<12 hex din sha1 al
+titlului>`), serverul o tine opaca: 1-80 de caractere din `[a-z0-9/-]`. Randurile pleaca odata cu mesajul din fir (trigger). Toate rutele au `login_required`; tokenul de dispozitiv le poate
+folosi pe toate. Eroarea e `{"error": text}`; corp cu camp necunoscut sau de alt tip: 400; rezultat necunoscut (sau mesaj care nu e `rezultat`): 404 (corpul gresit bate 404).
+
+| ruta | raspuns |
+|---|---|
+| `GET /api/stiri/rezultate/<id>/citite` | 200 `{rezultat, citite: [cheie]}`, in ordinea citirii; 404 |
+| `PUT /api/stiri/rezultate/<id>/citite` `{cheie, citita?}` (`PATCH` la fel; `citita` implicit `true`) | 200 `{rezultat, cheie, citita}`; pune sau scoate „citita”; aceeasi valoare a doua oara nu schimba nimic (momentul ramane cel dintai), a scoate o stire necitita e tot 200; 400; 404 |
+| `POST /api/stiri/rezultate/<id>/citite/lot` `{chei: [cheie], citita?}` | 200 `{rezultat, marcate}`: `marcate` = cate stiri si-au schimbat starea (repetat: 0); 1-100 de chei (400 in rest), cele care se repeta se numara o data; o cheie gresita anuleaza tot lotul (400); 404 |
+
+Decizia: `docs/decizii/2026-12-11-stiri-citite.md`.
 
 ## Ce nu mai exista
 

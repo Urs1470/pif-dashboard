@@ -48,6 +48,7 @@ LEGATURI = {
     ('tasks', 'implementare_id'): lambda n: 'implementari-%d' % n,
     ('stari_proiect', 'proiect_id'): lambda n: 'proiecte-%d' % n,
     ('stari_proiect', 'implementare_id'): lambda n: 'implementari-%d' % n,
+    ('stiri_evidentieri', 'articol'): lambda n: 'stiri_articole-%d' % n,
 }
 # `liste` pleaca din fabrica cu doua randuri fixe, iar restore-ul le pune la loc oricum (v46): cele
 # doua randuri de proba SUNT cele fixe, cu toate coloanele pe valori non-implicite, altfel
@@ -355,6 +356,65 @@ class BackupSiRestore(CuAplicatia):
         # `stirile-zilei` (v51), ca sa existe in Torqa dupa un restore dintr-un backup fara el.
         self.assertEqual([l['id'] for l in citeste(self.destinatie, 'liste')], ['munca', 'personal'])
         self.assertEqual([s['id'] for s in citeste(self.destinatie, 'sabloane_stiri')], ['stirile-zilei'])
+
+    # ------------------------------------------- articolele din News (v53: intra in backup)
+
+    def test_articolele_evidentierile_si_stirile_citite_intra_in_backup(self):
+        for tabela in ('stiri_articole', 'stiri_evidentieri', 'stiri_citite'):
+            self.assertIn(tabela, TABELE_BACKUP)
+        # parintele inaintea copilului: la reinserare, evidentierea cere articolul
+        self.assertLess(TABELE_BACKUP.index('stiri_articole'), TABELE_BACKUP.index('stiri_evidentieri'))
+
+    def test_articol_salvat_cu_evidentiere_si_stire_citita_supravietuiesc_restore_ului(self):
+        scrie(self.sursa, "INSERT INTO stiri_articole (id, sablon, sursa, tip_sursa, url, titlu, adus, citit, salvat, rezumat) "
+                          "VALUES ('a_0123456789abcdef', 'reddit-plc', 'r/PLC', 'reddit', 'https://r.ro/1', 'Titlu', '2026-12-10T08:00:00Z', "
+                          "'2026-12-10T09:00:00Z', '2026-12-10T09:30:00Z', 'Rezumat')")
+        scrie(self.sursa, "INSERT INTO stiri_evidentieri (id, articol, text, nota, creat, modificat) "
+                          "VALUES ('e_0123456789ab', 'a_0123456789abcdef', 'un pasaj', 'o nota', '2026-12-10T10:00:00Z', '2026-12-10T10:00:00Z')")
+        scrie(self.sursa, "INSERT INTO stiri_citite (rezultat, cheie, la) VALUES ('m_0123456789ab', 'top-5/0123456789ab', '2026-12-11T07:00:00Z')")
+        backup = self.backup()
+        self.assertEqual([a['id'] for a in backup['stiri_articole']], ['a_0123456789abcdef'])
+        self.assertEqual([e['id'] for e in backup['stiri_evidentieri']], ['e_0123456789ab'])
+        self.assertEqual([(c['rezultat'], c['cheie']) for c in backup['stiri_citite']], [('m_0123456789ab', 'top-5/0123456789ab')])
+
+        self.assertEqual(self.restaureaza(backup, self.destinatie).status_code, 200)
+        for tabela in ('stiri_articole', 'stiri_evidentieri', 'stiri_citite'):
+            self.assertEqual(citeste(self.destinatie, tabela), citeste(self.sursa, tabela), tabela)
+        self.assertEqual(len(citeste(self.destinatie, 'stiri_articole')), 1)
+
+    def test_restore_inlocuieste_articolele_din_baza_cu_cele_din_fisier(self):
+        scrie(self.sursa, "INSERT INTO stiri_articole (id, sablon, sursa, tip_sursa, url, titlu, adus) "
+                          "VALUES ('a_0123456789abcdef', 's', 'x', 'rss', 'https://r.ro/1', 'Din fisier', 'z')")
+        backup = self.backup()
+        self.catre(self.destinatie)
+        scrie(self.destinatie, "INSERT INTO stiri_articole (id, sablon, sursa, tip_sursa, url, titlu, adus) "
+                               "VALUES ('a_fedcba9876543210', 's', 'x', 'rss', 'https://r.ro/2', 'Doar in baza', 'z')")
+        scrie(self.destinatie, "INSERT INTO stiri_evidentieri (id, articol, text, creat, modificat) "
+                               "VALUES ('e_ffffffffffff', 'a_fedcba9876543210', 'pasaj', 'z', 'z')")
+        self.assertEqual(self.restaureaza(backup).status_code, 200)
+        self.assertEqual([a['id'] for a in citeste(self.destinatie, 'stiri_articole')], ['a_0123456789abcdef'])
+        self.assertEqual(citeste(self.destinatie, 'stiri_evidentieri'), [], 'evidentierea articolului disparut nu ramane orfana')
+
+    def test_stire_citita_a_unui_mesaj_taiat_intre_timp_nu_strica_restore_ul(self):
+        # Backup-ul poarta o stire citita al carei mesaj nu mai e in fir (plafonul l-a taiat dupa backup): nicio cheie straina nu anuleaza restore-ul.
+        scrie(self.sursa, "INSERT INTO stiri_citite (rezultat, cheie, la) VALUES ('m_ffffffffffff', 'top-5/0123456789ab', '2026-12-11T07:00:00Z')")
+        self.assertEqual(self.restaureaza(self.backup(), self.destinatie).status_code, 200)
+        self.assertEqual(len(citeste(self.destinatie, 'stiri_citite')), 1)
+
+    def test_un_backup_dinainte_de_v53_goleste_articolele_si_o_spune(self):
+        # Un fisier fara cele trei tabele (facut inainte de v53) le goleste, ca la orice alta tabela absenta; copia de dinainte ramane in `safety_copy`.
+        scrie(self.destinatie, "INSERT INTO stiri_articole (id, sablon, sursa, tip_sursa, url, titlu, adus, salvat) "
+                               "VALUES ('a_0123456789abcdef', 's', 'x', 'rss', 'https://r.ro/1', 'Salvat', 'z', 'z')")
+        scrie(self.destinatie, "INSERT INTO stiri_citite (rezultat, cheie, la) VALUES ('m_0123456789ab', 'k', 'z')")
+        corp = self.restaureaza({'proiecte': []}, self.destinatie).get_json()
+        self.assertEqual(corp['absent_tables']['stiri_articole'], 1)
+        self.assertEqual(corp['absent_tables']['stiri_citite'], 1)
+        self.assertTrue(any('stiri_articole' in a for a in corp['warnings']))
+        copie = sqlite3.connect(os.path.join(os.path.dirname(self.destinatie), 'backups', corp['safety_copy']))
+        try:
+            self.assertEqual(copie.execute('SELECT COUNT(*) FROM stiri_articole').fetchone()[0], 1, 'copia de siguranta le pastreaza')
+        finally:
+            copie.close()
 
     # ------------------------------------------- backup mai vechi decat schema, copia de siguranta
 
