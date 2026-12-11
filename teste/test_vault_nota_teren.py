@@ -3,6 +3,7 @@
 Pazite aici, toate tacute daca se strica:
   - inserarea da acelasi text, la octet, ca `pifVaultFieldNoteInsert` din Torqa: cazurile din spec-ul lui (`pif-vault-knowledge-docs.util.spec.ts`) sunt repetate
     mai jos, in aceeasi ordine; mai sus de ele, 4000 de cazuri generate au fost comparate cu functia TS rulata in node (cu zero diferente; proba nu e in repo);
+  - o retrimitere (aceeasi zi, acelasi minut, acelasi text) da 201 cu `exista: true` si nu face commit; alt minut sau alta zi se adauga;
   - sesiunea (cu CSRF), tokenul de masina si cel de dispozitiv scriu: 201 `{path, rev}`, un commit „Field note in <slug>” doar cu `notes.md`, oglinda curata;
   - calea e exact `wiki/job/projects/<client>/<slug>/notes.md`, exista deja, nu e legatura simbolica, nu se declara generata, iar dispozitivul nu ajunge la una exclusa;
   - textul 1-4000 de caractere dupa taiere, fara NUL; ziua `DD.MM.YYYY`, ora `HH:MM`; chei necunoscute, tipuri gresite, corp mare: 400/413 fara nicio comanda git;
@@ -142,11 +143,63 @@ class AdaugareReusita(CuProiecte):
         self.assertEqual(r.status_code, 201)
         self.assertTrue(self.citeste_disc(NOTES).endswith(b'## [11.12.2026]\n\n**14:05** a b c\n'))
 
-    def test_aceeasi_cerere_de_doua_ori_adauga_doua_linii(self):
-        """Nu e idempotenta, si asta e contractul: serverul nu poate sti ca doua note identice sunt o retrimitere."""
+    def test_a_doua_cerere_identica_nu_face_commit_si_spune_exista(self):
+        """Clientul retrimite dupa un raspuns pierdut: aceeasi zi, acelasi minut, acelasi text nu se scrie a doua oara."""
+        r1 = self.post()
+        self.assertEqual(r1.status_code, 201)
+        self.assertNotIn('exista', r1.get_json())
+        n, cap = self.comituri_remote(), self.remote('rev-parse', 'main')
+        for token in (FULL, DEVICE):
+            with self.subTest(token=token):
+                r2 = self.post(token=token)
+                self.assertEqual(r2.status_code, 201, r2.get_data(as_text=True))
+                self.assertEqual(r2.get_json(), {'path': NOTES, 'rev': r1.get_json()['rev'], 'exista': True})
+        self.assertEqual(self.comituri_remote(), n, 'niciun commit nou')
+        self.assertEqual(self.remote('rev-parse', 'main'), cap)
+        self.assertEqual(self.citeste_disc(NOTES), self.asteptat())
+        self.asteapta_curat()
+
+    def test_a_doua_cerere_cu_acelasi_text_pe_mai_multe_randuri_e_tot_o_retrimitere(self):
+        self.assertEqual(self.post(text='a\nb').status_code, 201)
+        r = self.post(text=' a\r\nb ')
+        self.assertEqual((r.status_code, r.get_json().get('exista')), (201, True))
+        self.assertEqual(self.citeste_disc(NOTES).count(b'**14:05** a b'), 1)
+
+    def test_acelasi_text_la_alt_minut_se_adauga(self):
         self.assertEqual(self.post().status_code, 201)
+        n = self.comituri_remote()
+        r = self.post(time='14:06')
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertNotIn('exista', r.get_json())
+        self.assertEqual(self.comituri_remote(), n + 1)
+        self.assertTrue(self.citeste_disc(NOTES).endswith(b'**14:05** Letoff blocat\n\n**14:06** Letoff blocat\n'))
+
+    def test_acelasi_text_in_alta_zi_se_adauga(self):
         self.assertEqual(self.post().status_code, 201)
-        self.assertTrue(self.citeste_disc(NOTES).endswith(b'**14:05** Letoff blocat\n\n**14:05** Letoff blocat\n'))
+        n = self.comituri_remote()
+        r = self.post(day='12.12.2026')
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertNotIn('exista', r.get_json())
+        self.assertEqual(self.comituri_remote(), n + 1)
+        self.assertTrue(self.citeste_disc(NOTES).endswith(b'## [11.12.2026]\n\n**14:05** Letoff blocat\n\n## [12.12.2026]\n\n**14:05** Letoff blocat\n'))
+
+    def test_aceeasi_linie_sub_alta_zi_nu_conteaza(self):
+        """Linia exista, dar sub alt antet: ziua ceruta nu o are, deci se adauga."""
+        c = CONTINUT + b'\n## [11.12.2026]\n\n**14:05** Letoff blocat\n\n## [12.12.2026]\n\nvechi\n'
+        self.alt_scrie(NOTES, c)
+        r = self.post(day='12.12.2026')
+        self.assertEqual((r.status_code, r.get_json().get('exista')), (201, None))
+        self.assertTrue(self.citeste_disc(NOTES).endswith(b'vechi\n\n**14:05** Letoff blocat\n'))
+
+    def test_retrimiterea_dupa_ce_alt_scriitor_a_impins_linia_nu_dubleaza(self):
+        """Raspunsul s-a pierdut dupa ce linia a ajuns in remote, iar oglinda inca nu o stie: fetch-ul din cerere o vede."""
+        self.alt_scrie(NOTES, self.asteptat())
+        n = self.comituri_remote()
+        r = self.post()
+        self.assertEqual((r.status_code, r.get_json().get('exista')), (201, True))
+        self.assertEqual(self.comituri_remote(), n)
+        self.assertEqual(self.citeste_disc(NOTES), self.asteptat())
+        self.asteapta_curat()
 
     def test_un_alt_scriitor_care_a_impins_inainte_nu_da_conflict(self):
         self.alt_scrie(NOTES, CONTINUT + b'\n## [11.12.2026]\n\ndin alta parte\n')
@@ -458,7 +511,7 @@ class EsecuriGitSiLog(CuProiecte):
         self.assertEqual(self.post(text=MARCAJ, day='nu').status_code, 400)
         self.assertEqual(self.post(corp={'path': NOTES, 'text': MARCAJ, 'extra': 1, 'day': ZI, 'time': ORA}).status_code, 400)
         self.inlocuieste(lambda a: 'push' in a, rezultat=(1, '', 'fatal: nu merge'))
-        self.assertEqual(self.post(text=MARCAJ).status_code, 503)
+        self.assertEqual(self.post(text=MARCAJ + ' bis').status_code, 503, 'alt text: aceeasi linie ar fi fost o retrimitere, fara git')
         self.assertTrue(inregistrari, 'captura nu a prins nimic (proba n-ar dovedi nimic)')
         self.assertTrue(any('/api/vault/nota-teren' in i for i in inregistrari))
         self.assertEqual([i for i in inregistrari if MARCAJ in i], [])
@@ -551,6 +604,29 @@ class InserareaCaInTorqa(unittest.TestCase):
 
     def test_nota_goala(self):
         self.assertEqual(insereaza('', '11.12.2026', '09:00', 'x'), '\n\n## [11.12.2026]\n\n**09:00** x\n')
+
+
+class ExistaDeja(unittest.TestCase):
+    """`exista`: linia exacta, doar in sectiunea zilei si in afara gardurilor de cod."""
+
+    def test_cazuri(self):
+        e = '**09:00** x'
+        for nume, continut, asteptat in (
+            ('sub antetul zilei', '## [11.12.2026]\n\n%s\n' % e, True),
+            ('dupa alte linii ale zilei', '## [11.12.2026]\n\nold\n\n%s\n\n### S\n' % e, True),
+            ('antet ISO', '## 2026-12-11 — dosar\n\n%s\n' % e, True),
+            ('CRLF', '## [11.12.2026]\r\n\r\n%s\r\n' % e, True),
+            ('alta zi', '## [10.12.2026]\n\n%s\n\n## [11.12.2026]\n\nold\n' % e, False),
+            ('dupa un sub-antet, nu mai e a zilei', '## [11.12.2026]\n\n### S\n\n%s\n' % e, False),
+            ('in gard de cod', '## [11.12.2026]\n\n```\n%s\n```\n' % e, False),
+            ('alt minut', '## [11.12.2026]\n\n**09:01** x\n', False),
+            ('alt text', '## [11.12.2026]\n\n**09:00** xy\n', False),
+            ('linia doar contine textul', '## [11.12.2026]\n\ncu %s in mijloc\n' % e, False),
+            ('fara antet', '%s\n' % e, False),
+            ('nota goala', '', False),
+        ):
+            with self.subTest(nume):
+                self.assertIs(vault_nota_teren.exista(continut, '11.12.2026', '09:00', 'x'), asteptat)
 
 
 class Validatori(unittest.TestCase):

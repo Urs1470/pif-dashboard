@@ -257,18 +257,18 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 | GET | `/api/vault/backlinks` | `vault_backlinks` | 765 |
 | PUT | `/api/vault/note` | `vault_note_put` | 983 |
 | POST | `/api/vault/nota-teren` | `vault_nota_teren_post` | 1094 |
-| GET | `/api/vault/home` | `vault_home` | 1696 |
-| GET | `/api/vault/family` | `vault_family` | 1736 |
-| GET | `/api/vault/code` | `vault_code` | 1767 |
-| GET | `/api/vault/codes` | `vault_codes` | 1803 |
-| GET | `/api/vault/find` | `vault_find` | 2059 |
-| GET | `/api/vault/recent` | `vault_recent_get` | 2224 |
-| PUT | `/api/vault/recent` | `vault_recent_put` | 2236 |
-| GET | `/api/vault/link` | `vault_link` | 2752 |
-| GET | `/vault-file/<path:rel>` | `vault_file` | 2806 |
-| GET | `/pdfjs/<path:rel>` | `pdfjs` | 2898 |
-| GET | `/katex/<path:rel>` | `katex` | 2917 |
-| GET | `/mermaid/<path:rel>` | `mermaid` | 2924 |
+| GET | `/api/vault/home` | `vault_home` | 1704 |
+| GET | `/api/vault/family` | `vault_family` | 1744 |
+| GET | `/api/vault/code` | `vault_code` | 1775 |
+| GET | `/api/vault/codes` | `vault_codes` | 1811 |
+| GET | `/api/vault/find` | `vault_find` | 2067 |
+| GET | `/api/vault/recent` | `vault_recent_get` | 2232 |
+| PUT | `/api/vault/recent` | `vault_recent_put` | 2244 |
+| GET | `/api/vault/link` | `vault_link` | 2760 |
+| GET | `/vault-file/<path:rel>` | `vault_file` | 2814 |
+| GET | `/pdfjs/<path:rel>` | `pdfjs` | 2906 |
+| GET | `/katex/<path:rel>` | `katex` | 2925 |
+| GET | `/mermaid/<path:rel>` | `mermaid` | 2932 |
 
 ## app.py (7 rute)
 

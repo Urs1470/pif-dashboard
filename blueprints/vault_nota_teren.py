@@ -89,6 +89,25 @@ def _fara_newline_final(text):
     return text[:sfarsit]
 
 
+def exista(continut, zi, ora, text):
+    """True daca linia exacta `**HH:MM** text` (cu textul adus pe un rand ca la `insereaza`) e deja in sectiunea zilei: dupa primul antet al zilei si pana la
+    primul antet de nivel 1-3, in afara gardurilor de cod. Pe asta se bazeaza retrimiterea dupa un raspuns pierdut: aceeasi nota, aceeasi zi si acelasi minut nu se
+    scrie a doua oara. Singura abatere de la `pifVaultFieldNoteInsert` din Torqa, care adauga mereu."""
+    linii = _RE_LINII.split(continut)
+    e_text = _linii_text(linii)
+    antet = _antet_zi(zi)
+    la = next((i for i, l in enumerate(linii) if e_text[i] and antet.fullmatch(l)), -1)
+    if la < 0:
+        return False
+    intrare = linie_nota(ora, text)
+    for i in range(la + 1, len(linii)):
+        if e_text[i] and _RE_SECTIUNE.match(linii[i]):
+            break
+        if e_text[i] and linii[i] == intrare:
+            return True
+    return False
+
+
 def insereaza(continut, zi, ora, text):
     """Textul notei cu nota de teren scrisa sub antetul zilei: dupa ce e deja direct sub antet si inainte de primul sub-antet, ziua urmatoare sau un titlu nou
     (nivel 1-3), ca sa apartina zilei si nu ultimei sub-sectiuni de deasupra. Liniile dintr-un gard de cod nu sunt antete. O zi fara antet primeste unul, la

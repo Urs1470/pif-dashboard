@@ -18,11 +18,11 @@ scriere: adaugarea. Alternativa respinsa: sa poata `PUT /api/vault/note` si disp
   calendar. `time`: `HH:MM`.
 - Inserarea e `pifVaultFieldNoteInsert` din Torqa, portata in `blueprints/vault_nota_teren.py`: `**HH:MM** text` sub antetul zilei (`## [DD.MM.YYYY]`, `## DD.MM.YYYY`,
   `## YYYY-MM-DD ...`), dupa ce e deja sub el si inainte de primul sub-antet, ziua urmatoare sau un titlu nou; antete in garduri de cod ignorate; ziua fara antet primeste unul la sfarsit;
-  sfarsitul de linie al notei se pastreaza. Dovada de egalitate: cazurile din spec-ul Torqa sunt repetate in `teste/test_vault_nota_teren.py`, iar 4000 de cazuri generate (note cu CRLF,
+  sfarsitul de linie al notei se pastreaza. Dovada de egalitate (inserarea; `exista` e peste ea): cazurile din spec-ul Torqa sunt repetate in `teste/test_vault_nota_teren.py`, iar 4000 de cazuri generate (note cu CRLF,
   garduri, antete in toate formele, spatii Unicode) au dat zero diferente fata de functia TS rulata in node (proba nu e in repo).
 - Serverul citeste fisierul **sub acelasi lacat ca `PUT /api/vault/note`**, insereaza si salveaza pe aceeasi cale (`_salveaza_nota`: fetch, reset, scriere, `add`, commit ca „PIF Dashboard”,
   push, verificarea HEAD), cu mesajul **„Field note in <slug>”**. Fara `base`: o adaugare nu poate da 409, iar dupa un push respins se reia peste fisierul reimprospatat.
-- Raspunsuri: **201 `{path, rev}`**; 400 `{error, code}` (corp, camp, cale; coduri: `corp_invalid`, `camp_necunoscut`, `camp_invalid`, `nul`, `text_invalid`, `text_gol`, `text_lung`,
+- Raspunsuri: **201 `{path, rev}`** (`+ exista: true` la o retrimitere, vezi mai jos); 400 `{error, code}` (corp, camp, cale; coduri: `corp_invalid`, `camp_necunoscut`, `camp_invalid`, `nul`, `text_invalid`, `text_gol`, `text_lung`,
   `zi_invalida`, `ora_invalida`, `cale_invalida`); 403 `exclus` / `nu_se_salveaza` / `cale_refuzata`; 404 `nu_exista`; 413 (corp peste 64 KiB, sau nota ar trece de 1 MiB); **429
   `prea_multe`** peste 60 pe ora pe identitate, cu `Retry-After: 3600`; 503 la git, lacat sau disc, cu oglinda curata si nimic scris (ca la PUT).
 - Identitati: sesiune (cu CSRF), token de masina si token de dispozitiv, prin mecanismul existent: `utils.DEVICE_TOKEN_WRITE_EXCEPTIONS` e acum un dict cale -> singura metoda de scriere
@@ -47,9 +47,12 @@ mesaj=None)` (doar cai in plus; `PUT /api/vault/note` ruleaza aceleasi instructi
 
 ## Idempotenta si riscuri
 
-- **Nu e idempotenta**: aceeasi cerere de doua ori adauga doua linii. Serverul nu poate deosebi o retrimitere de doua note identice in acelasi minut. Daca Torqa retrimite dupa un
-  raspuns pierdut, apare un duplicat. Varianta de deduplicare (daca linia exacta `**HH:MM** text` e deja sub antetul zilei, 201 fara commit) nu s-a facut: schimba contractul fata de
-  `pifVaultFieldNoteInsert` si o decide Ion/clientul. Costul ei e mic daca se cere.
+- **Retrimiterea nu dubleaza linia (adaugat tot pe 2026-12-11, la cererea coordonatorului).** Clientul retrimite mereu dupa un raspuns pierdut, deci serverul cauta linia exacta
+  `**HH:MM** text` (textul adus pe un rand) in sectiunea zilei, de la primul antet al zilei pana la primul antet de nivel 1-3, in afara gardurilor de cod. Daca e acolo: **201
+  `{path, rev, exista: true}`**, cu `rev`-ul fisierului de acum, fara commit si fara push (verificarea se face sub lacat, dupa fetch, deci prinde si cazul in care linia a ajuns in
+  remote, iar oglinda n-o stia). Cheia `exista` apare doar atunci. Acelasi text la alt minut sau in alta zi se adauga. **Diferenta fata de `pifVaultFieldNoteInsert` din Torqa:** functia
+  TS adauga mereu; serverul o precede cu `exista` (`blueprints/vault_nota_teren.py`), deci ruta si functia TS nu mai dau acelasi rezultat cand linia exista deja. Pretul: doua note
+  identice scrise intentionat in acelasi minut ajung ca una singura.
 - Un telefon pierdut poate adauga pana la 60 de linii pe ora in `notes.md` ale proiectelor care nu-s excluse. Nu poate sterge sau rescrie nimic; ce a adaugat se vede in git si se
   intoarce cu un `git revert`.
 - Lungimea textului se numara in caractere (puncte de cod), nu in unitati UTF-16 ca in JS: un emoji conta 2 in Torqa si 1 aici, deci serverul nu refuza ce clientul accepta.

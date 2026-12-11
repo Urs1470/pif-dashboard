@@ -1096,10 +1096,10 @@ def _corp_nota_teren():
 def vault_nota_teren_post():
     """`POST {path, text, day, time}`: adauga `**HH:MM** text` sub antetul `## [DD.MM.YYYY]` al zilei in `notes.md` al unui proiect (aceeasi inserare ca
     `pifVaultFieldNoteInsert` din Torqa, `blueprints/vault_nota_teren.py`), cu commit „Field note in <slug>” si push in Knowledge, sub acelasi lacat si pe aceeasi
-    cale de salvare ca `PUT /api/vault/note`. Fisierul se citeste sub lacat, deci nu exista `base` si nu exista 409. 201 `{path, rev}`. 400 la corp, camp sau cale gresite,
+    cale de salvare ca `PUT /api/vault/note`. Fisierul se citeste sub lacat, deci nu exista `base` si nu exista 409. 201 `{path, rev}`; daca linia exacta `**HH:MM** text` e deja sub antetul zilei (retrimitere dupa un raspuns pierdut): 201 cu `rev`-ul de acum, `exista: true`, fara commit. 400 la corp, camp sau cale gresite,
     403 `exclus` (dispozitivul, cale din lista de excluderi) sau `nu_se_salveaza`, 404 cand nota nu exista (nu se creeaza), 413 daca nota ar depasi 1 MiB, 429 peste
     60 pe ora pe identitate (sesiune, masina, dispozitiv; numara cererile valide), 503 la git, lacat sau disc: oglinda ramane curata si nimic nu se scrie.
-    Sesiune (cu CSRF), token de masina sau token de dispozitiv. NU e idempotenta: aceeasi cerere de doua ori adauga doua linii. Textul nu intra in log."""
+    Sesiune (cu CSRF), token de masina sau token de dispozitiv. Idempotenta pe linia exacta: aceeasi zi, acelasi minut si acelasi text a doua oara nu se mai scrie (alt minut, alta zi sau alt text se adauga). Textul nu intra in log."""
     inceput = time.monotonic()
     try:
         vault = _vault_sau_eroare()
@@ -1113,7 +1113,12 @@ def vault_nota_teren_post():
         if not limita_nota_teren.permite(_identitate_scriere()):
             return _eroare(429, 'prea_multe', 'cel mult %d note de teren pe ora' % LIMITA_NOTA_TEREN, Retry_After=FEREASTRA_NOTA_TEREN)
 
+        gasita = []                                  # ultima trecere a lui `anexeaza`: linia exista deja sub antetul zilei (retrimitere)
+
         def anexeaza(curent):
+            gasita[:] = [vault_nota_teren.exista(curent.decode('utf-8'), zi, ora, text)]
+            if gasita[0]:
+                return curent                        # nimic de scris: `_salveaza_nota` intoarce `rev`-ul de acum, fara commit
             octeti = vault_nota_teren.insereaza(curent.decode('utf-8'), zi, ora, text).encode('utf-8')
             if len(octeti) > MAX_NOTA_EDITARE:
                 raise Refuz(413, 'nota_prea_mare', 'nota ar depasi 1 MiB')
@@ -1129,7 +1134,10 @@ def vault_nota_teren_post():
     except OSError:
         logger.exception('vault: nota de teren a esuat pe disc')
         return _eroare(503, 'disc', 'oglinda vault-ului nu se poate scrie; nu s-a scris nimic, retrimite')
-    return jsonify({'path': rezultat['path'], 'rev': rezultat['rev']}), 201
+    corp = {'path': rezultat['path'], 'rev': rezultat['rev']}
+    if gasita and gasita[0]:
+        corp['exista'] = True
+    return jsonify(corp), 201
 
 
 # --------------------------------------------------------------------------- acasa, familie, cod
