@@ -151,6 +151,15 @@
 # strang tacut, ordinea ramane. Stocat in documentul mesajului (fara schema, fara migrare); `GET /api/asistent` si `fir/noi` il dau mereu, `[]` cand lipseste, cu toate
 # cheile fiecarei surse (null cand lipsesc). `capabilitati`: `surse`. Aditiv: un Torqa vechi ignora cheia.
 #
+# v1.25 (urma lui Torq pe un obiect; cererea lui Ion din 2026-12-12): `GET /api/asistent/urme?tip=<tip ref>&id=<id ref>[&titlu=<exact>][&limita=1..20]` (sesiune sau orice Bearer valid,
+# ca `GET /api/asistent`): intrebarile lui Ion (`cine: ion`, din orice `loc`) al caror `ref` are `tip` si `id` exact ca in cerere (si `titlu` exact, cand e dat: la `stiri` toate stirile
+# editiei au acelasi `id`), cu primele randuri din raspunsul lui Torq. Citeste tot firul, nu doar cele 100 din vedere. `tip` din `ref_tipuri`; `id` 1-160 de caractere (la `vault` 1-400),
+# fara caractere de control; `titlu` <= 140; `limita` 1-20 (implicit 5); orice altceva: 400 `{"error": ...}`. 200: `{tip, id, total, urme: [...]}`, `total` = toate intrebarile potrivite,
+# `urme` = cele mai noi `limita`, cele mai noi intai, fiecare `{id, ts, text (<= 300), citat?, pagina?, raspuns, lucreaza}`: `citat`/`pagina` apar doar cand ref-ul le are; `raspuns` = ultimul
+# mesaj `raspuns` sau `rezultat` al asistentului cu `raspuns_la` = intrebarea, `{id, ts, tip, text (primele 300, fara linia finala SUGESTII), titlu?}`, sau null; `lucreaza` = true cat nu e
+# raspuns si Torq are intrebarea in lucru (stare `preluat`, sau `nou` cu o linie `lucreaza` pe ea), altfel false. Doar citire (idempotenta), fara schema, fara index nou, fara
+# capabilitate de negociat dincolo de `capabilitati`: `urme`. Aditiv: un Torqa vechi nu o cheama. Limita de cereri si CORS: ale aplicatiei, ca la celelalte GET.
+#
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
 
@@ -299,7 +308,7 @@ EXTENSII_DE_INLOCUIT = frozenset(EXTENSII_ATASAMENT.values()) | EXTENSII_REFUZAT
     'jpeg', 'jpe', 'jfif', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'xls', 'xlsm', 'xlsb', 'xltx', 'ods', 'doc', 'docm', 'dotx', 'odt', 'rtf', 'ppt',
     'pptm', 'ppsx', 'odp', 'markdown', 'text', 'log', 'tsv', 'json', 'xml', 'zip', 'wave', 'oga', 'opus', 'aac', 'm4v', 'mov', 'mkv'))
 SEMNE_MARCAJ = (b'<!doctype html', b'<html', b'<head', b'<body', b'<script', b'<svg')   # un text care incepe asa e HTML/SVG, nu text (415)
-CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse')   # v1.7-v1.24: ce stie serverul; clientul se poarta dupa lista
+CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme')   # v1.7-v1.25: ce stie serverul; clientul se poarta dupa lista
 RANDURI_VOCE_PE_CERERE = 50                         # v1.8: transcrierea vocala
 RANDURI_VOCE_PE_ORA = 300
 MAX_TEXT_VOCE = 2000
@@ -312,6 +321,8 @@ IDS_MASINI = tuple(m for m, _ in MASINI)
 TINTE = ('auto',) + IDS_MASINI
 TIPURI_REF = ('item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol')   # v1.6: 'task' si 'proiect' (asistentul din orice ecran Torqa); v1.20: 'vault'; v1.22: 'stiri'; v1.23: 'stiri-articol'
 MAX_ID_REF, MAX_ID_REF_VAULT = 160, 400             # v1.20: `ref.id` al tipului `vault` e o cale din vault; la celelalte tipuri e un id
+MAX_URME, URME_IMPLICIT, MAX_TEXT_URMA = 20, 5, 300         # v1.25: `GET /urme`: cate intrebari intorc cel mult / implicit; cate caractere din text (al lui Ion si al lui Torq)
+TIPURI_RASPUNS_URMA = ('raspuns', 'rezultat')           # v1.25: mesajele asistentului care sunt „raspunsul” la o intrebare (nu `lucreaza`, `info`, `intrebare`)
 MAX_PAGINA_REF = 100000                             # v1.20: `ref.pagina` (doar la `vault`); o garda de tip, nu o regula de produs
 MAX_CITAT_REF = 1000                                # v1.23: `ref.citat` (doar la `stiri-articol`): textul selectat de Ion
 TIPURI_CU_CITAT = ('stiri', 'stiri-articol')        # v1.24: si o stire din editia zilei (`stiri`, `titlu` = titlul stirii) poarta textul selectat
@@ -2682,6 +2693,71 @@ def _raspuns_cu_etag(corp, fara=()):
     raspuns.set_etag(amprenta, weak=True)
     raspuns.headers['Cache-Control'] = 'private, no-cache'
     return raspuns
+
+
+def _urma(intrebare, raspunsuri):
+    """v1.25: intrebarea lui Ion (rand din fir) + mesajele asistentului care ii raspund (`raspuns_la`, in ordinea firului) -> intrarea din `GET /urme`."""
+    ref = intrebare.get('ref') if isinstance(intrebare.get('ref'), dict) else {}
+    raspuns = next((r for r in reversed(raspunsuri) if r.get('tip') in TIPURI_RASPUNS_URMA), None)
+    stare = intrebare.get('stare')
+    in_lucru = (raspuns is None and stare in ('nou', 'preluat')
+                and (stare == 'preluat' or any(r.get('tip') == 'lucreaza' for r in raspunsuri)))
+    urma = {'id': intrebare['id'], 'ts': intrebare.get('ts'), 'text': (intrebare.get('text') or '')[:MAX_TEXT_URMA]}
+    if isinstance(ref.get('citat'), str) and ref['citat']:
+        urma['citat'] = ref['citat']
+    if isinstance(ref.get('pagina'), int) and not isinstance(ref.get('pagina'), bool):
+        urma['pagina'] = ref['pagina']
+    if raspuns is None:
+        urma['raspuns'] = None
+    else:
+        urma['raspuns'] = {'id': raspuns['id'], 'ts': raspuns.get('ts'), 'tip': raspuns['tip'],
+                           'text': stiri_rezumat.curata(raspuns.get('text') if isinstance(raspuns.get('text'), str) else '')[:MAX_TEXT_URMA]}
+        if isinstance(raspuns.get('titlu'), str) and raspuns['titlu']:
+            urma['raspuns']['titlu'] = raspuns['titlu']
+    urma['lucreaza'] = in_lucru
+    return urma
+
+
+@asistent_bp.route('/api/asistent/urme', methods=['GET'])
+@login_required
+def get_urme():
+    """v1.25: urma lui Torq pe un obiect: `?tip=<din ref_tipuri>&id=<id din ref>[&titlu=<exact>][&limita=1..20]` -> `{tip, id, total, urme: [...]}`
+    (forma si regulile in antetul fisierului, v1.25). Sesiune sau orice Bearer valid, ca `GET /api/asistent`. 400: `tip` necunoscut, `id` lipsa, gol,
+    prea lung (160, la `vault` 400) sau cu caractere de control, `titlu` peste 140, `limita` in afara 1-20. Doar citire; nimic nu se scrie."""
+    tip = request.args.get('tip')
+    if tip not in TIPURI_REF:
+        return _eroare(400, 'tip: unul din %s' % '|'.join(TIPURI_REF))
+    id_ = request.args.get('id')
+    max_id = MAX_ID_REF_VAULT if tip == 'vault' else MAX_ID_REF
+    if not id_ or len(id_) > max_id:
+        return _eroare(400, 'id: 1-%d de caractere' % max_id)
+    titlu = request.args.get('titlu')
+    if titlu is not None and len(titlu) > MAX_TITLU_MESAJ:
+        return _eroare(400, 'titlu: cel mult %d de caractere' % MAX_TITLU_MESAJ)
+    brut_limita = request.args.get('limita')
+    if brut_limita is None:
+        limita = URME_IMPLICIT
+    elif re.fullmatch(r'[0-9]{1,2}', brut_limita) and 1 <= int(brut_limita) <= MAX_URME:
+        limita = int(brut_limita)
+    else:
+        return _eroare(400, 'limita: intreg intre 1 si %d' % MAX_URME)
+    try:
+        for valoare, camp in ((id_, 'id'), (titlu or '', 'titlu')):
+            _fara_control(valoare, camp)
+    except EroareCorp as e:
+        return _eroare(400, str(e))
+    try:
+        with _fir_citire(snapshot=True) as conn:                # total, intrebari si raspunsuri din acelasi moment
+            total, intrebari = asistent_fir.urme_ion(conn, tip, id_, titlu, limita)
+            raspunsuri = asistent_fir.raspunsuri_la(conn, [r['id'] for r in intrebari])
+    except sqlite3.Error:
+        logger.exception('Asistent: firul nu se poate citi')
+        return _eroare(500, 'Eroare la citirea firului.')
+    pe_intrebare = {}
+    for r in raspunsuri:
+        pe_intrebare.setdefault(r.get('raspuns_la'), []).append(r)
+    return _raspuns_cu_etag({'tip': tip, 'id': id_, 'total': total,
+                             'urme': [_urma(q, pe_intrebare.get(q['id'], [])) for q in intrebari]})
 
 
 def _vedere_setari():

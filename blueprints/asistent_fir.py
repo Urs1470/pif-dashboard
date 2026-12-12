@@ -191,6 +191,30 @@ def ale_asistentului(conn):
     return _randuri(conn.execute("SELECT rand, rev FROM asistent_fir WHERE cine = 'asistent' ORDER BY pos"))
 
 
+def urme_ion(conn, tip, id_, titlu, limita):
+    """v1.25: mesajele lui Ion (din orice `loc`) al caror `ref` are `tip` si `id` exact ca cele date, si `titlu` exact cand e dat (`stiri`: toate
+    stirile editiei au acelasi `id`, deci se deosebesc dupa titlu). Intoarce `(total, randuri)`: cate se potrivesc in tot firul si cele mai noi
+    `limita`, cele mai noi intai. Doar interogari parametrizate; `json_extract` pe documentul din `rand` (fara coloana, fara index nou)."""
+    unde = "cine = 'ion' AND json_extract(rand, '$.ref.tip') = ? AND json_extract(rand, '$.ref.id') = ?"
+    arg = [tip, id_]
+    if titlu is not None:
+        unde += " AND json_extract(rand, '$.ref.titlu') = ?"
+        arg.append(titlu)
+    total = conn.execute('SELECT COUNT(*) FROM asistent_fir WHERE ' + unde, arg).fetchone()[0]
+    randuri = _randuri(conn.execute('SELECT rand, rev FROM asistent_fir WHERE %s ORDER BY pos DESC LIMIT ?' % unde, arg + [limita]))
+    return total, randuri
+
+
+def raspunsuri_la(conn, ids):
+    """Mesajele asistentului cu `raspuns_la` in `ids` (raspunsuri, rezultate, linii `lucreaza` etc.), in ordinea firului."""
+    ids = list(ids)
+    if not ids:
+        return []
+    return _randuri(conn.execute(
+        "SELECT rand, rev FROM asistent_fir WHERE cine = 'asistent' AND json_extract(rand, '$.raspuns_la') IN (%s) ORDER BY pos" % ','.join('?' * len(ids)),
+        ids))
+
+
 def deschise_ion(conn, n=FIR_IN_VEDERE):
     """Id-urile mesajelor lui Ion `nou` sau `preluat` dintre ultimele `n` (cele care pot primi text live)."""
     return {a for (a,) in conn.execute(

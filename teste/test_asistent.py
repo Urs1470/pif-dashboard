@@ -67,6 +67,10 @@ v1.20 (clasa `RefVaultV120`):
   - `ref.tip: vault`: `id` = calea unei note sau a unui fisier din vault (pana la 400 de caractere), validata cu functiile cititorului si cu
     excluderile identitatii care trimite; cale cu `..`, exclusa pentru dispozitiv, inexistenta sau vault neconfigurat = 400 cu acelasi mesaj;
     `pagina` (1-100000) doar la `vault`; `ref_tipuri` il anunta; `fir/noi` si GET il dau neschimbat.
+v1.25 (clasa `UrmeV125`):
+  - `GET /api/asistent/urme?tip&id[&titlu][&limita]`: intrebarile lui Ion cu acel `ref` (si `titlu` exact, ca sa se deosebeasca stirile editiei), cele
+    mai noi intai, `total` pe tot firul, `limita` 1-20 (implicit 5), cu primele 300 de caractere din ultimul `raspuns`/`rezultat` al lui Torq,
+    `lucreaza` cat intrebarea e in lucru; 400 la tip/id/titlu/limita gresite, 401 fara token, dispozitivul si masina trec; `urme` in `capabilitati`.
 Directorul datelor e unul temporar: un test nu scrie niciodata in `uploads/` din proiect. Nicio proba nu atinge
 reteaua: `fcm.trimite_date` sau `fcm._http_post` sunt inlocuite.
 """
@@ -384,7 +388,7 @@ class Vedere(Baza):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
                              'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol'],
-                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse'],
+                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme'],
                              'fir_rev': 0, 'fir_delta': False,
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
                              'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False, 'ultimele': [], 'erori': []},
@@ -5118,7 +5122,7 @@ class CapabilitatiV17(Baza):
     def test_get_anunta_capabilitatile_si_pastreaza_ref_tipuri(self):
         for token in (DEVICE, FULL):
             v = self.vedere(token)
-            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse'])
+            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme'])
             self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol'])
 
     def test_un_client_vechi_scrie_ca_inainte(self):
@@ -6604,3 +6608,226 @@ class SurseV124(Baza):
         self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
         m = self.vedere()['fir'][0]
         self.assertEqual((m['text'], m['sugestii'], len(m['pasi']), len(m['surse'])), ('Rezumat', ['Da'], 1, 1), 'sursele nu strica celelalte campuri')
+
+
+class UrmeV125(Baza):
+    """`GET /api/asistent/urme`: ce a intrebat Ion despre un obiect si ce a raspuns Torq, cautat in tot firul (nu doar in cele 100 din vedere)."""
+
+    TASK = {'tip': 'task', 'id': 'task-7', 'titlu': 'Verifica STO'}
+
+    def urme(self, token=DEVICE, **params):
+        return self.client.get('/api/asistent/urme', query_string=params, headers=self.h(token))
+
+    def intreaba(self, text='Ce inseamna?', ref=None, token=DEVICE):
+        r = self.scrie_ion(text, token=token, ref=ref or self.TASK)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.acum += timedelta(minutes=2)
+        return r.get_json()['id']
+
+    def raspunde(self, id_, tip='raspuns', text='Raspuns', **camp):
+        r = self.scrie_asistent(tip=tip, text=text, raspuns_la=id_, **camp)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.acum += timedelta(minutes=1)
+        return r.get_json()['id']
+
+    def ok(self, **params):
+        r = self.urme(**params)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        return r.get_json()
+
+    def test_o_intrebare_cu_raspunsul_ei(self):
+        q = self.intreaba('Ce inseamna STO aici?')
+        a = self.raspunde(q, text='STO taie cuplul.\nSUGESTII: Da | Nu', titlu='STO')
+        v = self.ok(tip='task', id='task-7')
+        self.assertEqual((v['tip'], v['id'], v['total']), ('task', 'task-7', 1))
+        self.assertEqual(len(v['urme']), 1)
+        u = v['urme'][0]
+        self.assertEqual((u['id'], u['text'], u['lucreaza']), (q, 'Ce inseamna STO aici?', False))
+        self.assertEqual(u['ts'], '2026-11-22T08:00:00Z')
+        self.assertEqual(u['raspuns'], {'id': a, 'ts': '2026-11-22T08:02:00Z', 'tip': 'raspuns', 'text': 'STO taie cuplul.', 'titlu': 'STO'})
+        self.assertNotIn('citat', u)
+        self.assertNotIn('pagina', u)
+
+    def test_cu_sesiune_sau_cu_tokenul_de_masina_la_fel(self):
+        self.intreaba()
+        self.assertEqual(self.ok(token=FULL, tip='task', id='task-7')['total'], 1)
+        self.assertEqual(self.ok(token=DEVICE, tip='task', id='task-7')['total'], 1)
+
+    def test_doua_intrebari_ordine_total_si_limita(self):
+        ids = [self.intreaba('Intrebarea %d' % i) for i in range(3)]
+        self.intreaba('Alt obiect', ref={'tip': 'task', 'id': 'task-8', 'titlu': 'Alt task'})
+        self.raspunde(ids[0], text='r0')
+        v = self.ok(tip='task', id='task-7')
+        self.assertEqual((v['total'], [u['id'] for u in v['urme']]), (3, ids[::-1]), 'cea mai noua intai')
+        v = self.ok(tip='task', id='task-7', limita='2')
+        self.assertEqual((v['total'], [u['id'] for u in v['urme']]), (3, [ids[2], ids[1]]), 'total ramane pe tot firul')
+        self.assertEqual(self.ok(tip='task', id='task-7', limita='20')['total'], 3)
+        v = self.ok(tip='task', id='task-7')
+        self.assertEqual([u['raspuns'] and u['raspuns']['text'] for u in v['urme']], [None, None, 'r0'])
+
+    def test_limita_implicita_e_5(self):
+        for i in range(7):
+            self.intreaba('q%d' % i)
+            self.acum += timedelta(minutes=3)
+        v = self.ok(tip='task', id='task-7')
+        self.assertEqual((v['total'], len(v['urme'])), (7, 5))
+
+    def test_stirile_editiei_se_deosebesc_dupa_titlu(self):
+        a = {'tip': 'stiri', 'id': '42', 'titlu': 'Stirea A'}
+        b = {'tip': 'stiri', 'id': '42', 'titlu': 'Stirea B', 'citat': 'un fragment selectat'}
+        qa, qb1, qb2 = self.intreaba('despre A', ref=a), self.intreaba('despre B', ref=b), self.intreaba('iar B', ref=b)
+        v = self.ok(tip='stiri', id='42', titlu='Stirea B')
+        self.assertEqual((v['total'], [u['id'] for u in v['urme']]), (2, [qb2, qb1]))
+        self.assertEqual(v['urme'][0]['citat'], 'un fragment selectat')
+        v = self.ok(tip='stiri', id='42', titlu='Stirea A')
+        self.assertEqual((v['total'], [u['id'] for u in v['urme']]), (1, [qa]))
+        self.assertNotIn('citat', v['urme'][0])
+        self.assertEqual(self.ok(tip='stiri', id='42')['total'], 3, 'fara titlu: toate stirile cu acel id')
+        self.assertEqual(self.ok(tip='stiri', id='42', titlu='stirea a')['total'], 0, 'titlul se potriveste exact')
+
+    def test_nota_de_vault_poarta_pagina(self):
+        vault, _ = vault_de_proba(self.dir_temp())
+        from utils import set_app_setting
+        set_app_setting('obsidian_vault_path', vault)
+        reseteaza_lista()
+        self.addCleanup(reseteaza_lista)
+        q = self.intreaba('Ce scrie aici?', ref={'tip': 'vault', 'id': 'raw/manual.pdf', 'titlu': 'Manual p. 9', 'pagina': 9})
+        v = self.ok(tip='vault', id='raw/manual.pdf')
+        self.assertEqual((v['total'], v['urme'][0]['id'], v['urme'][0]['pagina']), (1, q, 9))
+
+    def test_intrebare_in_lucru_cu_linie_lucreaza(self):
+        q = self.intreaba()
+        self.assertEqual(self.stare(q, 'preluat').status_code, 200)
+        self.raspunde(q, tip='lucreaza', text='Caut in manual')
+        u = self.ok(tip='task', id='task-7')['urme'][0]
+        self.assertEqual((u['raspuns'], u['lucreaza']), (None, True), 'o linie `lucreaza` nu e raspuns')
+
+    def test_intrebare_preluata_dar_fara_linie_tot_in_lucru(self):
+        q = self.intreaba()
+        self.stare(q, 'preluat')
+        self.assertTrue(self.ok(tip='task', id='task-7')['urme'][0]['lucreaza'])
+
+    def test_lucreaza_cade_la_raspuns_rezultat_si_la_sfarsitul_fara_raspuns(self):
+        q1, q2, q3 = self.intreaba('1'), self.intreaba('2'), self.intreaba('3')
+        for q in (q1, q2, q3):
+            self.stare(q, 'preluat')
+            self.raspunde(q, tip='lucreaza', text='lucrez')
+        self.raspunde(q1, tip='rezultat', text='Gata: am gasit')
+        self.stare(q1, 'gata')
+        self.stare(q3, 'eroare')
+        u = {x['id']: x for x in self.ok(tip='task', id='task-7')['urme']}
+        self.assertEqual((u[q1]['raspuns']['tip'], u[q1]['raspuns']['text'], u[q1]['lucreaza']), ('rezultat', 'Gata: am gasit', False))
+        self.assertEqual((u[q2]['raspuns'], u[q2]['lucreaza']), (None, True))
+        self.assertEqual((u[q3]['raspuns'], u[q3]['lucreaza']), (None, False), 'a esuat fara raspuns: nu mai e in lucru')
+
+    def test_ultimul_raspuns_bate_cel_dinainte(self):
+        q = self.intreaba()
+        self.raspunde(q, text='primul')
+        self.raspunde(q, tip='rezultat', text='al doilea')
+        self.raspunde(q, tip='info', text='o linie de sistem')
+        self.raspunde(q, tip='lucreaza', text='iar lucrez')
+        r = self.ok(tip='task', id='task-7')['urme'][0]['raspuns']
+        self.assertEqual((r['tip'], r['text']), ('rezultat', 'al doilea'))
+
+    def test_intrebare_noua_fara_nimic_nu_e_in_lucru(self):
+        self.intreaba()
+        u = self.ok(tip='task', id='task-7')['urme'][0]
+        self.assertEqual((u['raspuns'], u['lucreaza']), (None, False))
+
+    def test_fara_nicio_intrebare_lista_goala(self):
+        self.assertEqual(self.ok(tip='task', id='nu-exista'), {'tip': 'task', 'id': 'nu-exista', 'total': 0, 'urme': []})
+
+    def test_numai_mesajele_lui_ion_sunt_intrebari(self):
+        self.assertEqual(self.scrie_asistent(tip='info', ref=self.TASK).status_code, 201)
+        self.assertEqual(self.ok(tip='task', id='task-7')['total'], 0)
+
+    def test_intrebarea_din_alt_loc_si_veche_se_gaseste(self):
+        """O intrebare din afara celor 100 din vedere, cu `loc` altul decat chatul."""
+        q = self.intreaba('veche', ref={'tip': 'stiri-articol', 'id': '9', 'titlu': 'Articol'})
+        self.raspunde(q, text='r veche')
+        for i in range(105):
+            self.scrie_asistent(tip='info', text='zgomot %d' % i, loc='activitate')
+        self.assertNotIn(q, [m['id'] for m in self.vedere()['fir']])
+        v = self.ok(tip='stiri-articol', id='9')
+        self.assertEqual((v['total'], v['urme'][0]['id'], v['urme'][0]['raspuns']['text']), (1, q, 'r veche'))
+
+    def test_textele_se_taie_la_300(self):
+        q = self.intreaba('i' * 1000)
+        self.raspunde(q, text='r' * 1500)
+        u = self.ok(tip='task', id='task-7')['urme'][0]
+        self.assertEqual((len(u['text']), len(u['raspuns']['text'])), (300, 300))
+
+    def test_raspunsul_la_alta_intrebare_nu_se_amesteca(self):
+        q1, q2 = self.intreaba('1'), self.intreaba('2')
+        self.raspunde(q2, text='doar pentru 2')
+        u = {x['id']: x for x in self.ok(tip='task', id='task-7')['urme']}
+        self.assertIsNone(u[q1]['raspuns'])
+        self.assertEqual(u[q2]['raspuns']['text'], 'doar pentru 2')
+
+    def test_cheile_exacte_ale_unei_intrari(self):
+        q = self.intreaba()
+        self.raspunde(q)
+        u = self.ok(tip='task', id='task-7')['urme'][0]
+        self.assertEqual(set(u), {'id', 'ts', 'text', 'raspuns', 'lucreaza'})
+        self.assertEqual(set(u['raspuns']), {'id', 'ts', 'tip', 'text'})
+
+    def test_400_cu_forma_casei(self):
+        rele = [
+            ({}, 'tip'),
+            ({'id': 'x'}, 'tip'),
+            ({'tip': 'necunoscut', 'id': 'x'}, 'tip'),
+            ({'tip': 'task'}, 'id'),
+            ({'tip': 'task', 'id': ''}, 'id'),
+            ({'tip': 'task', 'id': 'x' * 161}, 'id'),
+            ({'tip': 'vault', 'id': 'x' * 401}, 'id'),
+            ({'tip': 'task', 'id': 'a\x01b'}, 'id'),
+            ({'tip': 'task', 'id': 'x', 'titlu': 't' * 141}, 'titlu'),
+            ({'tip': 'task', 'id': 'x', 'titlu': 'a\nb'}, 'titlu'),
+            ({'tip': 'task', 'id': 'x', 'limita': '0'}, 'limita'),
+            ({'tip': 'task', 'id': 'x', 'limita': '21'}, 'limita'),
+            ({'tip': 'task', 'id': 'x', 'limita': '-1'}, 'limita'),
+            ({'tip': 'task', 'id': 'x', 'limita': 'abc'}, 'limita'),
+            ({'tip': 'task', 'id': 'x', 'limita': ''}, 'limita'),
+            ({'tip': 'task', 'id': 'x', 'limita': '5.0'}, 'limita'),
+        ]
+        for params, camp in rele:
+            with self.subTest(params=params):
+                r = self.urme(**params)
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                self.assertEqual(set(r.get_json()), {'error'})
+                self.assertTrue(r.get_json()['error'].startswith(camp), r.get_json())
+
+    def test_limitele_de_la_margine_trec(self):
+        for params in ({'tip': 'task', 'id': 'x' * 160}, {'tip': 'vault', 'id': 'x' * 400}, {'tip': 'task', 'id': 'x', 'titlu': 't' * 140},
+                       {'tip': 'task', 'id': 'x', 'limita': '1'}, {'tip': 'task', 'id': 'x', 'limita': '20'}):
+            with self.subTest(params=params):
+                self.assertEqual(self.urme(**params).status_code, 200)
+
+    def test_fara_autentificare_401(self):
+        self.intreaba()
+        r = self.urme(token=None, tip='task', id='task-7')
+        self.assertEqual(r.status_code, 401)
+        self.assertEqual(self.urme(token='gresit', tip='task', id='task-7').status_code, 401)
+
+    def test_ruta_nu_scrie_nimic(self):
+        q = self.intreaba()
+        self.raspunde(q)
+        inainte = (self.randuri('fir.jsonl'), self.vedere()['fir_rev'])
+        self.ok(tip='task', id='task-7')
+        self.assertEqual((self.randuri('fir.jsonl'), self.vedere()['fir_rev']), inainte)
+
+    def test_baza_care_pica_da_500_cu_forma_casei(self):
+        with self.baza_pica():
+            r = self.urme(tip='task', id='task-7')
+        self.assertEqual(r.status_code, 500)
+        self.assertEqual(set(r.get_json()), {'error'})
+
+    def test_etag_si_304(self):
+        self.intreaba()
+        r = self.urme(tip='task', id='task-7')
+        r2 = self.client.get('/api/asistent/urme?tip=task&id=task-7', headers={**self.h(DEVICE), 'If-None-Match': r.headers['ETag']})
+        self.assertEqual(r2.status_code, 304)
+
+    def test_get_anunta_urme(self):
+        for token in (DEVICE, FULL):
+            self.assertIn('urme', self.vedere(token)['capabilitati'])
