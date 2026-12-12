@@ -314,6 +314,7 @@ TIPURI_REF = ('item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiec
 MAX_ID_REF, MAX_ID_REF_VAULT = 160, 400             # v1.20: `ref.id` al tipului `vault` e o cale din vault; la celelalte tipuri e un id
 MAX_PAGINA_REF = 100000                             # v1.20: `ref.pagina` (doar la `vault`); o garda de tip, nu o regula de produs
 MAX_CITAT_REF = 1000                                # v1.23: `ref.citat` (doar la `stiri-articol`): textul selectat de Ion
+TIPURI_CU_CITAT = ('stiri', 'stiri-articol')        # v1.24: si o stire din editia zilei (`stiri`, `titlu` = titlul stirii) poarta textul selectat
 MODURI_REF = ('discuta', 'raspuns')
 BUTOANE = ('claude', 'gata', 'amana', 'ignora', 'deschide')
 BUTOANE_ACTIUNE = ACTIUNI_ITEM                    # butoanele care sunt actiuni (`deschide` doar deschide)
@@ -363,7 +364,7 @@ CAMPURI_PROPUNERE = frozenset(('actiune', 'descriere'))
 CAMPURI_RASPUNS_CARD = frozenset(('raspuns', 'motiv'))
 CAMPURI_VOCE = frozenset(('conversatie', 'randuri'))
 CAMPURI_RAND_VOCE = frozenset(('n', 'cine', 'text'))
-CAMPURI_REF = frozenset(('tip', 'id', 'titlu', 'sursa', 'masina', 'mod', 'pagina', 'citat'))   # `pagina`: doar la tipul `vault` (v1.20); `citat`: doar la `stiri-articol` (v1.23)
+CAMPURI_REF = frozenset(('tip', 'id', 'titlu', 'sursa', 'masina', 'mod', 'pagina', 'citat'))   # `pagina`: doar la tipul `vault` (v1.20); `citat`: la `stiri-articol` (v1.23) si `stiri` (v1.24)
 CAMPURI_OPTIUNE = frozenset(('id', 'eticheta'))
 CAMPURI_PREZENTA = frozenset(('activ', 'idle_s', 'versiune', 'claude', 'resurse'))
 CAMPURI_CLAUDE = frozenset(('logat', 'expira', 'verificat'))
@@ -728,7 +729,7 @@ def _ref(v, cale, dispozitiv=False):
     tip = _enum(v, 'tip', cale, TIPURI_REF)
     if 'pagina' in v and tip != 'vault':
         raise EroareCorp('%s.pagina: camp necunoscut la tipul %s' % (cale, tip))
-    if 'citat' in v and tip != 'stiri-articol':
+    if 'citat' in v and tip not in TIPURI_CU_CITAT:
         raise EroareCorp('%s.citat: camp necunoscut la tipul %s' % (cale, tip))
     id_ = _text(v, 'id', cale, MAX_ID_REF_VAULT if tip == 'vault' else MAX_ID_REF, nevid=True)
     _fara_control(id_, '%s.id' % cale)
@@ -743,11 +744,12 @@ def _ref(v, cale, dispozitiv=False):
     ref = {'tip': tip, 'id': id_, 'titlu': titlu, 'sursa': sursa, 'masina': masina, 'mod': mod}
     if tip == 'vault':
         ref['pagina'] = _intreg(v, 'pagina', cale, 1, MAX_PAGINA_REF) if v.get('pagina') is not None else None
-    if tip == 'stiri-articol':
+    if tip in TIPURI_CU_CITAT:
         citat = _text(v, 'citat', cale, MAX_CITAT_REF, nevid=True) if v.get('citat') is not None else None
         if citat is not None:
             _fara_control(citat.replace('\n', ' ').replace('\t', ' ').replace('\r', ' '), '%s.citat' % cale)
-        ref['citat'] = citat
+        if tip == 'stiri-articol' or citat is not None:   # v1.24: la `stiri` cheia apare doar cu un citat, ca ref-urile vechi sa ramana la fel
+            ref['citat'] = citat
     return ref
 
 

@@ -542,6 +542,19 @@ class RefStiri(CuStiri):
         self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
         self.assertEqual(self.client.get('/api/asistent', headers=self.h()).get_json()['fir'][-1]['ref']['tip'], 'stiri')
 
+    def test_stirea_din_editie_poarta_citatul(self):
+        # v1.24: Ask Torq pe textul selectat intr-o stire din editie; fara citat, ref-ul ramane cum era (fara cheia `citat`)
+        r = self.client.post('/api/asistent/fir', json={'text': 'Ce inseamna?', 'ref': self.ref(titlu='Zelenski la Bruxelles', citat='Zelenski')},
+                             headers=self.h(DEVICE))
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        m = self.client.get('/api/asistent', headers=self.h()).get_json()['fir'][-1]
+        self.assertEqual(m['ref']['citat'], 'Zelenski')
+        self.assertEqual(m['ref']['titlu'], 'Zelenski la Bruxelles')
+        for citat in ('', '   ', 'x' * 1001, 'cu\x00control', 5):
+            with self.subTest(citat=str(citat)[:10]):
+                r = self.client.post('/api/asistent/fir', json={'text': 'x', 'ref': self.ref(citat=citat)}, headers=self.h(DEVICE))
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+
     def test_ref_stiri_gresit_400(self):
         gresite = {'fara titlu': {'tip': 'stiri', 'id': SISTEM}, 'titlu gol': self.ref(titlu=''), 'titlu lung': self.ref(titlu='x' * 141),
                    'id gol': self.ref(id=''), 'id lung': self.ref(id='x' * 161), 'cu pagina': self.ref(pagina=3),

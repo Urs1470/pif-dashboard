@@ -929,8 +929,8 @@ class RefArticol(CuArticole):
                 self.assertIn('citat', r.get_json()['error'])
         self.assertEqual(self.scrie(self.ref(citat='x' * 1000)).status_code, 201)
 
-    def test_citat_doar_la_stiri_articol(self):
-        for tip in ('stiri', 'vault', 'task'):
+    def test_citat_doar_la_stiri_articol_si_stiri(self):
+        for tip in ('vault', 'task'):
             r = self.scrie({'tip': tip, 'id': 'x', 'titlu': 'T', 'citat': 'c'})
             self.assertEqual(r.status_code, 400, tip)
             self.assertIn('citat', r.get_json()['error'])

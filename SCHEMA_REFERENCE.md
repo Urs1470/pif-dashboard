@@ -239,7 +239,7 @@ articolele salvate sa ramana dupa stergerea lui) si `stiri_evidentieri` (un rand
 | `POST /api/stiri/articole/<id>/rezuma` (`?din_nou=1`) | 202 `{mesaj_id}`: scrie in firul asistentului, prin aceeasi magazie ca `POST /api/asistent/fir` (aceeasi limita de 30 pe ora, 429), un mesaj al lui Ion cu `loc: stiri`, text „Rezumă articolul: <titlu>” si `ref` `{tip: stiri-articol, id, titlu}`; cat cererea asteapta (sub 3 minute) acelasi `mesaj_id`, fara mesaj nou; 409 daca exista rezumat (`?din_nou=1` il goleste si cere altul); 404. Raspunsul `raspuns` al asistentului la acel mesaj (fara linia finala `SUGESTII:`) intra singur in `rezumat`; Torqa citeste `GET .../<id>` din 3 in 3 secunde |
 
 Firul asistentului: `loc` primeste valoarea `stiri` (un raspuns mosteneste locul parintelui, deci rezumatul nu apare in chat) si `ref.tip` primeste `stiri-articol` (`id` =
-id-ul articolului, `titlu` <= 140, `citat` optional <= 1000 de caractere: textul selectat de Ion, doar la acest tip; stocat si intors mereu, `null` cand lipseste).
+id-ul articolului, `titlu` <= 140, `citat` optional <= 1000 de caractere: textul selectat de Ion, stocat si intors mereu, `null` cand lipseste). Din v1.24 `citat` merge si la `stiri` (o stire din editia zilei, `titlu` = titlul stirii); acolo cheia apare doar cand e trimisa.
 „Ask Torq” dintr-un articol e un mesaj obisnuit (`loc: chat`) cu acelasi `ref`. Decizia: `docs/decizii/2026-12-10-reader-articole.md`.
 
 ## Stirile citite din „Editia de azi” — `/api/stiri/rezultate/<id>/citite` (v53, din 2026-12-11)
