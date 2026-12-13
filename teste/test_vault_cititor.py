@@ -24,7 +24,9 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from unittest import mock
+from xml.etree import ElementTree
 
 from _aplicatia import CuAplicatia, DEVICE, FULL, zip_cu
 from _baza import Test
@@ -1686,6 +1688,120 @@ class Office(CuOglinda):
                 self.assertEqual(self.get(url, token=None).status_code, 502)
                 self.assertEqual(len(apeluri), nr, 'marcajul tine si ruta ODF: nici soffice, nici lock')
         self.assertEqual([n for n in os.listdir(self.cache) if n.endswith('.pdf') or n.startswith('.conv-')], [])
+
+    NS = (b' xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+          b' xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"'
+          b' xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"')
+    FOAIE_CU_FC = (b'<worksheet' + NS + b'><sheetData><row r="1"><c r="A1" t="b"><v>1</v></c></row></sheetData>'
+                   b'<conditionalFormatting sqref="A1:A9"><cfRule type="expression" dxfId="0" priority="1"><formula>A1=TRUE</formula>'
+                   b'</cfRule></conditionalFormatting><extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}"><x14:conditionalFormattings>'
+                   b'<x14:conditionalFormatting><xm:sqref>A1</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>'
+                   b'</worksheet>')
+
+    def xlsx_cu_fc(self):
+        return zip_cu(('[Content_Types].xml', b'<Types/>'), ('xl/styles.xml', b'<styleSheet><dxfs count="1"/></styleSheet>'),
+                      ('xl/worksheets/sheet1.xml', self.FOAIE_CU_FC), ('xl/worksheets/sheet2.xml', b'<worksheet/>'))
+
+    def test_foaia_care_moare_si_pe_ods_se_reia_fara_formatarea_conditionata(self):
+        mort, apeluri = self.soffice_care_moare_direct(pdf_din_odf_bun=False)
+        vazut = {}
+
+        def fals(cmd, cwd, env, timeout):
+            sursa = cmd[-1]
+            if os.path.basename(os.path.dirname(sursa)) != 'fara-fc':
+                return mort(cmd, cwd, env, timeout)
+            apeluri.append((cmd[cmd.index('--convert-to') + 1], 'fara-fc/' + os.path.basename(sursa)))
+            with zipfile.ZipFile(sursa) as z:
+                vazut.update({n: z.read(n) for n in z.namelist()})
+            with open(os.path.join(cmd[cmd.index('--outdir') + 1], 'in.pdf'), 'wb') as fh:
+                fh.write(b'%PDF-1.7\nfara fc')
+            return 0, ''
+        self.conversie(fals)
+        scrie(self.insync, 'clienti/montaj.xlsx', self.xlsx_cu_fc())
+        r = self.get(self.url_pdf('raw/clienti/montaj.xlsx')['url'], token=None)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertIn(b'fara fc', r.data)
+        self.assertEqual(apeluri, [(vault.FILTRU_FOAIE, 'in.xlsx'), ('ods', 'in.xlsx'), (vault.FILTRU_FOAIE, 'in.ods'),
+                                   (vault.FILTRU_FOAIE, 'fara-fc/in.xlsx')])
+        self.assertNotIn(b'onditionalFormatting', vazut['xl/worksheets/sheet1.xml'])
+        self.assertIn(b'<c r="A1" t="b"><v>1</v></c>', vazut['xl/worksheets/sheet1.xml'], 'valorile raman')
+        self.assertEqual(vazut['xl/styles.xml'], b'<styleSheet><dxfs count="1"/></styleSheet>')
+        self.assertEqual([n for n in os.listdir(self.cache) if n.endswith('.fail') or n.startswith('.conv-')], [])
+
+    def test_copia_fara_fc(self):
+        d = self.dir_temp()
+        sursa, dest = os.path.join(d, 'a.xlsx'), os.path.join(d, 'b.xlsx')
+        with open(sursa, 'wb') as fh:
+            fh.write(self.xlsx_cu_fc())
+        self.assertTrue(vault._copie_fara_fc(sursa, dest))
+        with zipfile.ZipFile(dest) as z:
+            self.assertEqual(z.namelist(), ['[Content_Types].xml', 'xl/styles.xml', 'xl/worksheets/sheet1.xml', 'xl/worksheets/sheet2.xml'])
+            foaie = z.read('xl/worksheets/sheet1.xml')
+        self.assertEqual(foaie, b'<worksheet' + self.NS + b'><sheetData><row r="1"><c r="A1" t="b"><v>1</v></c></row></sheetData>'
+                                b'<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}"></ext></extLst></worksheet>')
+        ElementTree.fromstring(foaie)                                     # ramane XML bine format
+        for nume, continut in (('fara-fc.xlsx', zip_cu(('xl/worksheets/sheet1.xml', b'<worksheet/>'))), ('stricat.xlsx', b'PK nu e zip'),
+                               ('deflate-stricat.xlsx', self.xlsx_cu_deflate_stricat())):
+            with self.subTest(nume=nume):
+                cale, iesire = os.path.join(d, nume), os.path.join(d, 'out-' + nume)
+                with open(cale, 'wb') as fh:
+                    fh.write(continut)
+                self.assertFalse(vault._copie_fara_fc(cale, iesire))
+                self.assertFalse(os.path.exists(iesire), 'fara copie')
+        self.patch(vault, 'MAX_DESPACHETAT_FC', 100)
+        self.assertFalse(vault._copie_fara_fc(sursa, os.path.join(d, 'mare.xlsx')), 'peste plafonul despachetat: nicio copie')
+        self.assertFalse(os.path.exists(os.path.join(d, 'mare.xlsx')))
+
+    def test_formele_formatarii_conditionate(self):
+        for intrare, iesire in (
+                (b'<w><conditionalFormatting sqref="A1"/><dataValidations count="1"><dataValidation sqref="B1"/></dataValidations>'
+                 b'<conditionalFormatting sqref="C1"><cfRule type="expression" priority="1"><formula>C1</formula></cfRule>'
+                 b'</conditionalFormatting></w>',
+                 b'<w><dataValidations count="1"><dataValidation sqref="B1"/></dataValidations></w>'),     # forma goala nu inghite nimic
+                (b'<x:w xmlns:x="u"><x:conditionalFormatting sqref="A1"><x:cfRule/></x:conditionalFormatting><x:c/></x:w>',
+                 b'<x:w xmlns:x="u"><x:c/></x:w>'),                                                         # prefix pe spatiul principal
+                (b'<w xmlns:z="u"><ext><z:conditionalFormattings><z:conditionalFormatting/></z:conditionalFormattings></ext>'
+                 b'<conditionalFormatting>\n<cfRule/></conditionalFormatting ></w>',
+                 b'<w xmlns:z="u"><ext></ext></w>'),                                                        # alt prefix x14, fara atribute
+                (b'<w><conditionalFormattingX/><c/></w>', b'<w><conditionalFormattingX/><c/></w>')):       # alt element, neatins
+            with self.subTest(intrare=intrare):
+                self.assertEqual(vault._RE_FC.sub(b'', intrare), iesire)
+                ElementTree.fromstring(iesire)
+
+    def test_zipul_stricat_dupa_ruta_odf_da_502_si_marcaj(self):
+        fals, apeluri = self.soffice_care_moare_direct(pdf_din_odf_bun=False)
+        self.conversie(fals)
+        scrie(self.insync, 'clienti/stricat.xlsx', self.xlsx_cu_deflate_stricat())
+        url = self.url_pdf('raw/clienti/stricat.xlsx')['url']
+        r = self.get(url, token=None)
+        self.assertEqual((r.status_code, r.get_json()['code']), (502, 'conversie_esuata'))
+        self.assertEqual(len(apeluri), 3, 'direct, ods, pdf din ods; fara a patra incercare')
+        self.assertEqual(len([n for n in os.listdir(self.cache) if n.endswith('.fail')]), 1)
+        self.assertEqual(self.get(url, token=None).status_code, 502)
+        self.assertEqual(len(apeluri), 3, 'marcajul tine: soffice nu se reia')
+
+    def test_timeoutul_pe_ultima_incercare_da_504(self):
+        mort, apeluri = self.soffice_care_moare_direct(pdf_din_odf_bun=False)
+
+        def fals(cmd, cwd, env, timeout):
+            if os.path.basename(os.path.dirname(cmd[-1])) == 'fara-fc':
+                raise subprocess.TimeoutExpired('soffice', 60)
+            return mort(cmd, cwd, env, timeout)
+        self.conversie(fals)
+        scrie(self.insync, 'clienti/lent-fc.xlsx', self.xlsx_cu_fc())
+        r = self.get(self.url_pdf('raw/clienti/lent-fc.xlsx')['url'], token=None)
+        self.assertEqual((r.status_code, r.get_json()['code']), (504, 'conversie_timeout'))
+        self.assertEqual([n for n in os.listdir(self.cache) if n.endswith('.pdf') or n.startswith('.conv-')], [])
+
+    def xlsx_cu_deflate_stricat(self):
+        """Un xlsx cu formatare conditionata al carui sheet1.xml are fluxul deflate stricat: `read` da zlib.error."""
+        brut = bytearray(self.xlsx_cu_fc())
+        z = zipfile.ZipFile(io.BytesIO(bytes(brut)))
+        m = z.getinfo('xl/worksheets/sheet1.xml')
+        inceput = m.header_offset + 30 + len(m.filename.encode()) + len(m.extra)
+        for i in range(inceput + 2, inceput + min(m.compress_size, 40)):
+            brut[i] ^= 0xA5
+        return bytes(brut)
 
     def test_timeoutul_direct_nu_incearca_ruta_odf(self):
         fals, stare = soffice_fals(urma=subprocess.TimeoutExpired('soffice', 60))

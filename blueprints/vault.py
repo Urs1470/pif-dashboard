@@ -68,6 +68,7 @@ import threading
 import time
 import unicodedata
 import urllib.parse
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -2447,6 +2448,15 @@ RAPORT_FOAIE_MAX = 4
 # exportul PDF al unei foi Excel cu formatare conditionata `K4=TRUE` pe celule bifa (TRUE/FALSE); acelasi document trecut prin
 # .ods se exporta (Montaj_GSM3_26_230.xlsx, 2026-12-06). Formatele ODF si csv n-au alta ruta.
 RUTA_ODF = {'doc': 'odt', 'docx': 'odt', 'rtf': 'odt', 'xls': 'ods', 'xlsx': 'ods', 'xlsm': 'ods', 'ppt': 'odp', 'pptx': 'odp'}
+# Ultima incercare, doar la foile OOXML: o copie fara formatarea conditionata (`<conditionalFormatting>` si varianta x14 din
+# extLst), exportata cu acelasi filtru. Montaj_GSM3_26_230.xlsx, in forma din 2026-12-08 (4 foi), moare (134) si pe ruta .ods;
+# fara formatarea conditionata iese (4 pagini). LibreOffice 26.2.5 si 26.8.3 mor la fel (E-541), deci nu ajuta o versiune noua.
+# Se pierd doar culorile conditionate; valorile raman.
+EXT_FARA_FC = frozenset({'xlsx', 'xlsm'})
+MAX_DESPACHETAT_FC = 200 * 1024 * 1024   # suma membrilor despachetati; peste ea copia nu se mai face (zip bomb)
+# Elementul cu orice prefix (`conditionalFormatting`, `x:conditionalFormatting`, `x14:conditionalFormattings`), gol (`<.../>`) sau
+# cu continut pana la inchiderea cu acelasi nume; forma goala nu inghite XML-ul de dupa ea.
+_RE_FC = re.compile(rb'<((?:[\w.-]+:)?conditionalFormattings?)\b(?:[^>]*/>|[^>]*(?<!/)>.*?</\1\s*>)', re.S)
 _RE_MEDIABOX =re.compile(rb'/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]')
 
 
@@ -2665,6 +2675,34 @@ def _pdf_scris(cod, iesire):
         return fh.read(5) == b'%PDF-'
 
 
+def _copie_fara_fc(sursa, destinatie):
+    """Scrie in `destinatie` foaia OOXML `sursa` fara formatarea conditionata din foi (`EXT_FARA_FC`). True daca a scos ceva;
+    False daca nu era nimic de scos, zip-ul nu se citeste sau despachetat trece de MAX_DESPACHETAT_FC (atunci `destinatie` nu ramane).
+    Membrii se copiaza pe rand, deci in memorie sta un singur membru odata."""
+    scos = False
+    try:
+        with zipfile.ZipFile(sursa) as zin:
+            membri = zin.infolist()
+            if sum(m.file_size for m in membri) > MAX_DESPACHETAT_FC:
+                return False
+            with zipfile.ZipFile(destinatie, 'w', zipfile.ZIP_DEFLATED) as zout:
+                for m in membri:
+                    date = zin.read(m)
+                    if m.filename.startswith('xl/worksheets/') and m.filename.endswith('.xml'):
+                        nou = _RE_FC.sub(b'', date)
+                        scos = scos or nou != date
+                        date = nou
+                    zout.writestr(m, date)
+    except Exception:                    # orice zip stricat (BadZipFile, zlib.error, EOFError, criptat...): fara ultima incercare, 502
+        scos = False
+    if not scos:
+        try:
+            os.remove(destinatie)
+        except OSError:
+            pass
+    return scos
+
+
 def _pdf_convertit(fisier):
     """Calea PDF-ului convertit din `fisier` (cache pe sha256). Refuz: 501 fara soffice, 413 sursa prea mare, 504 timeout,
     502 conversie esuata (si 502 pe loc, 5 minute, pentru acelasi continut care tocmai a esuat), 503 ocupat.
@@ -2737,6 +2775,15 @@ def _pdf_convertit(fisier):
                     intrare_odf = os.path.join(lucru, 'in.' + odf)
                     if cod == 0 and os.path.isfile(intrare_odf) and os.path.getsize(intrare_odf) > 0:
                         ok, cod, err = in_pdf(intrare_odf)
+                if not ok and fisier.ext in EXT_FARA_FC:
+                    fara_fc = os.path.join(lucru, 'fara-fc')                 # alt dosar, acelasi nume: PDF-ul iese tot in.pdf
+                    os.makedirs(fara_fc)
+                    intrare_fara_fc = os.path.join(fara_fc, 'in.' + fisier.ext)
+                    if _copie_fara_fc(intrare, intrare_fara_fc):
+                        logger.warning('vault: si ruta ODF a esuat (cod %s); reiau fara formatarea conditionata', cod)
+                        if os.path.exists(iesire):
+                            os.remove(iesire)
+                        ok, cod, err = in_pdf(intrare_fara_fc)
                 if not ok:
                     logger.warning('vault: conversia a esuat (cod %s): %s', cod, err.strip()[-200:])
                     raise Refuz(502, 'conversie_esuata', 'conversia documentului a esuat')

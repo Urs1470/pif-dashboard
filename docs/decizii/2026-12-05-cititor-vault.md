@@ -78,6 +78,10 @@ MAI PUTIN lista de excluderi; pana azi citea doar notele din dosarele de proiect
   (ZetaOffice, beta, 32 MB binar + 15 MB date, cere SharedArrayBuffer, nedovedit in WebView-ul Capacitor), docx-preview (fara paginare,
   fara campuri, doar fonturile incorporate: antetul PV-urilor ar cadea pe Roboto) si SheetJS CE (fara formatare conditionala). Un export
   pe care LibreOffice 24.2 il pica se reia o data prin ODF (`RUTA_ODF`, commitul „Retry a failed Office export through its ODF format”).
+- 2026-12-13: un xlsx/xlsm pe care il pica si ruta ODF se mai incearca o data, fara formatarea conditionata (`EXT_FARA_FC`,
+  `_copie_fara_fc`): Montaj_GSM3_26_230.xlsx, in forma din 2026-12-08 (4 foi), moare (134) si prin .ods; fara formatarea
+  conditionata iese in 4 pagini. LibreOffice 26.2.5 si 26.8.3 mor la fel pe el (E-541 in Knowledge), deci versiunea nu e calea.
+  Pretul: culorile conditionate (verdele bifelor) lipsesc din PDF; valorile raman.
 
 ## Dupa deploy (neverificat pe serverul real)
 

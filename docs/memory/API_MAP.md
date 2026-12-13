@@ -250,26 +250,26 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| GET | `/api/vault/search` | `vault_search` | 283 |
-| GET | `/api/vault/term` | `vault_term` | 316 |
-| GET | `/api/vault/tree` | `vault_tree` | 468 |
-| GET | `/api/vault/raw` | `vault_raw` | 621 |
-| GET | `/api/vault/note` | `vault_note` | 673 |
-| GET | `/api/vault/backlinks` | `vault_backlinks` | 765 |
-| PUT | `/api/vault/note` | `vault_note_put` | 983 |
-| POST | `/api/vault/nota-teren` | `vault_nota_teren_post` | 1094 |
-| GET | `/api/vault/home` | `vault_home` | 1704 |
-| GET | `/api/vault/family` | `vault_family` | 1744 |
-| GET | `/api/vault/code` | `vault_code` | 1775 |
-| GET | `/api/vault/codes` | `vault_codes` | 1811 |
-| GET | `/api/vault/find` | `vault_find` | 2067 |
-| GET | `/api/vault/recent` | `vault_recent_get` | 2232 |
-| PUT | `/api/vault/recent` | `vault_recent_put` | 2244 |
-| GET | `/api/vault/link` | `vault_link` | 2760 |
-| GET | `/vault-file/<path:rel>` | `vault_file` | 2814 |
-| GET | `/pdfjs/<path:rel>` | `pdfjs` | 2906 |
-| GET | `/katex/<path:rel>` | `katex` | 2925 |
-| GET | `/mermaid/<path:rel>` | `mermaid` | 2932 |
+| GET | `/api/vault/search` | `vault_search` | 284 |
+| GET | `/api/vault/term` | `vault_term` | 317 |
+| GET | `/api/vault/tree` | `vault_tree` | 469 |
+| GET | `/api/vault/raw` | `vault_raw` | 622 |
+| GET | `/api/vault/note` | `vault_note` | 674 |
+| GET | `/api/vault/backlinks` | `vault_backlinks` | 766 |
+| PUT | `/api/vault/note` | `vault_note_put` | 984 |
+| POST | `/api/vault/nota-teren` | `vault_nota_teren_post` | 1095 |
+| GET | `/api/vault/home` | `vault_home` | 1705 |
+| GET | `/api/vault/family` | `vault_family` | 1745 |
+| GET | `/api/vault/code` | `vault_code` | 1776 |
+| GET | `/api/vault/codes` | `vault_codes` | 1812 |
+| GET | `/api/vault/find` | `vault_find` | 2068 |
+| GET | `/api/vault/recent` | `vault_recent_get` | 2233 |
+| PUT | `/api/vault/recent` | `vault_recent_put` | 2245 |
+| GET | `/api/vault/link` | `vault_link` | 2807 |
+| GET | `/vault-file/<path:rel>` | `vault_file` | 2861 |
+| GET | `/pdfjs/<path:rel>` | `pdfjs` | 2953 |
+| GET | `/katex/<path:rel>` | `katex` | 2972 |
+| GET | `/mermaid/<path:rel>` | `mermaid` | 2979 |
 
 ## app.py (7 rute)
 
