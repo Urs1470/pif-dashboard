@@ -148,9 +148,12 @@ async function porneste(po) {
   const trimite = (mesaj, tinta = po) => posteaza(mesaj, tinta);
 
   // zoomul din gest (ciupit, Ctrl+rotita) si cel animat (butoane, dublu-tap): vezi `zoomNeted`
+  let scaraAnuntata = 0;
   const neted = zoomNeted(app, scara => {
-    if (gata) {
-      trimite({ type: 'scale-changed', scale: Math.round(scara * 100) / 100, fit: false });
+    const rotunda = Math.round(scara * 100) / 100;
+    if (gata && rotunda !== scaraAnuntata) {
+      scaraAnuntata = rotunda;
+      trimite({ type: 'scale-changed', scale: rotunda, fit: false });
     }
   });
 
@@ -178,6 +181,7 @@ async function porneste(po) {
   // zoom ales (2026-12-06)
   bus.on('scalechanging', e => {
     if (gata && Number.isFinite(e.scale)) {
+      scaraAnuntata = Math.round(e.scale * 100) / 100;
       trimite({ type: 'scale-changed', scale: Math.round(e.scale * 100) / 100, fit: typeof e.presetValue === 'string' });
     }
   });
@@ -683,7 +687,6 @@ function zoomNeted(app, laScara) {
     atingere = false;
     curata();
     if (!app.pdfDocument || (Math.abs(f - 1) < 0.001 && Math.abs(tx) < 0.5 && Math.abs(ty) < 0.5)) {
-      laScara(pdfViewer.currentScale);
       return;
     }
     // punctul asezarii vechi care se vede in coltul cutiei, fata de pagina de referinta
