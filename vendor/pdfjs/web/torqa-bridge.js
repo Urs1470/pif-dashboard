@@ -147,6 +147,16 @@ async function porneste(po) {
 
   const trimite = (mesaj, tinta = po) => posteaza(mesaj, tinta);
 
+  // zoomul din gest (ciupit, Ctrl+rotita) si cel animat (butoane, dublu-tap): vezi `zoomNeted`
+  let scaraAnuntata = 0;
+  const neted = zoomNeted(app, scara => {
+    const rotunda = Math.round(scara * 100) / 100;
+    if (gata && rotunda !== scaraAnuntata) {
+      scaraAnuntata = rotunda;
+      trimite({ type: 'scale-changed', scale: rotunda, fit: false });
+    }
+  });
+
   // ---- pagina si pregatirea ----
   let gata = false;
   let paginaTrimisa = 0;
@@ -165,11 +175,13 @@ async function porneste(po) {
     paginaTrimisa = app.page;
     trimite({ type: 'ready', pages: pagini(), page: app.page });
   };
+  faraSortareaTextului(bus);
   bus.on('pagesinit', pregatit);
   // scara, pentru butoanele de zoom ale panoului de pe desktop: `fit` spune ca e o potrivire (page-width, page-fit, auto), nu un
   // zoom ales (2026-12-06)
   bus.on('scalechanging', e => {
     if (gata && Number.isFinite(e.scale)) {
+      scaraAnuntata = Math.round(e.scale * 100) / 100;
       trimite({ type: 'scale-changed', scale: Math.round(e.scale * 100) / 100, fit: typeof e.presetValue === 'string' });
     }
   });
@@ -413,6 +425,7 @@ async function porneste(po) {
         return;
       }
       const tinta = Math.min(Math.max(cerut, 1), n);
+      neted.incheie();
       if (tinta === app.page) {
         paginaTrimisa = 0;
         trimitePagina();
@@ -422,6 +435,7 @@ async function porneste(po) {
     },
     fit(msg) {
       if (msg.mode === 'page-width' || msg.mode === 'page-fit') {
+        neted.incheie();
         app.pdfViewer.currentScaleValue = msg.mode;
       }
     },
@@ -431,10 +445,11 @@ async function porneste(po) {
       if (msg.steps !== 1 && msg.steps !== -1) {
         return;
       }
+      neted.incheie();
       const acum = app.pdfViewer?.currentScale;
       const tinta = trepteZoom(acum, msg.steps);
       if (tinta !== null) {
-        app.updateZoom(null, tinta / acum);
+        neted.anima(tinta / acum);
       }
     },
     // Pe ecranul telefonului, Torqa muta cadrul in jos sub bara de sus, iar bara degetului pluteste peste pagina: fara spatiu la
@@ -525,7 +540,7 @@ async function porneste(po) {
       clearTimeout(intarziere);
       intarziere = 0;
       if (e.pointerType === 'touch') {
-        zoomDubluTap(app, e.clientX, e.clientY);
+        zoomDubluTap(app, neted, e.clientX, e.clientY);
       }
       return;
     }
@@ -553,16 +568,203 @@ function trepteZoom(acum, sens) {
 
 // Din potrivire (page-width, page-fit, auto: valori cu nume) se mareste in jurul degetului; dintr-un zoom (ciupit sau dublu-tap,
 // o valoare numerica) se revine la latimea paginii.
-function zoomDubluTap(app, x, y) {
+function zoomDubluTap(app, neted, x, y) {
   const viewer = app.pdfViewer;
   if (!viewer || !app.pdfDocument) {
     return;
   }
+  neted.incheie();
   if (/^(page-width|page-fit|auto)$/.test(String(viewer.currentScaleValue))) {
-    app.updateZoom(null, ZOOM_DUBLU_TAP, [x, y]);
+    neted.anima(ZOOM_DUBLU_TAP, [x, y]);
   } else {
     viewer.currentScaleValue = 'page-width';
   }
+}
+
+// ---- stratul de text fara sortare ----
+// Dupa ce deseneaza o pagina, pdf.js ii sorteaza toate bucatile de text dupa pozitia de pe ecran (`TextAccessibilityManager.enable`,
+// viewer.mjs), ca un cititor de ecran sa poata lega adnotarile de textul de langa ele. Sortarea cere pozitia fiecarei bucati de zeci
+// de ori (`getBoundingClientRect` in comparator): pe o pagina de manual cu ~1.500 de bucati sunt zeci de mii de citiri intr-o singura
+// sarcina, 100-170 ms pe un telefon (masurat 2026-12-13), exact cand pagina apare in timpul derularii. Torqa nu foloseste legatura
+// (`aria-owns`), deci managerul ramane „nepornit”: stare pe care pdf.js o trateaza deja (adnotarile asteapta, nimic nu arunca).
+// Clasa nu e exportata; prototipul se ia de la prima pagina care incepe sa se deseneze, inainte ca stratul ei de text sa fie gata.
+function faraSortareaTextului(bus) {
+  let facut = false;
+  const laDesen = evt => {
+    const manager = evt?.source?._accessibilityManager;
+    const proto = manager && Object.getPrototypeOf(manager);
+    if (facut || !proto || typeof proto.enable !== 'function') {
+      return;
+    }
+    facut = true;
+    proto.enable = function () {};
+    bus.off('pagerender', laDesen);
+  };
+  bus.on('pagerender', laDesen);
+}
+
+// ---- zoomul neted ----
+// pdf.js schimba scara la fiecare pas al unui gest (fiecare `touchmove` al ciupitului, fiecare pas de Ctrl+rotita): fiecare pas
+// rescrie dimensiunile tuturor paginilor si citeste imediat asezarea lor, deci browserul recalculeaza stilul si asezarea intregului
+// document de zeci de ori pe secunda. Pe un manual de 712 pagini un pas costa 70-120 ms pe laptop si 150-275 ms pe un telefon
+// (masurat 2026-12-13), adica 4-10 cadre pe secunda in loc de 60.
+// Aici, cat tine gestul, scara pdf.js ramane neatinsa: `.pdfViewer` primeste doar un `transform` (translatie + scara), pe care
+// il deseneaza placa video din imaginea deja randata, fara stil si fara asezare. Scara adevarata se pune o singura data, la
+// sfarsitul gestului, iar pagina se redeseneaza clar atunci (pdf.js oricum redesena abia la 400 ms dupa ultimul pas).
+// Se inlocuiesc doar `updateZoom` si `touchPinchEndCallback` ale lui PDFViewerApplication (pe ele le cheama `onWheel` si
+// `touchPinchCallback` din viewer.mjs); fisierele pdf.js raman neatinse. Se reverifica la fiecare versiune de pdf.js.
+const SCARA_MIN = 0.1;
+const SCARA_MAX = 25;
+// Ctrl+rotita nu are un „sfarsit”: gestul se incheie dupa atata liniste
+const LINISTE_ROTITA_MS = 140;
+// redesenarea clara dupa gest: imediat (pdf.js astepta 400 ms dupa fiecare pas, ca sa nu redeseneze in timpul gestului)
+const INTARZIERE_DESEN_MS = 30;
+const ANIMATIE_MS = 180;
+
+function zoomNeted(app, laScara) {
+  const pdfViewer = app.pdfViewer;
+  const strat = pdfViewer?.viewer;
+  const cutie = pdfViewer?.container;
+  const nimic = { incheie() {}, anima() {} };
+  if (!strat || !cutie || typeof app.updateZoom !== 'function') {
+    return nimic;
+  }
+  const faraMiscare = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  // Starea gestului, in coordonatele continutului cutiei (punctul de pe ecran minus coltul cutiei plus derularea): un punct y al
+  // asezarii de dinaintea gestului se vede la f * y + T.
+  let g = null;
+  let cadru = 0;
+  let ceas = 0;
+  let atingere = false;
+
+  const picteaza = () => {
+    cadru = 0;
+    if (!g) {
+      return;
+    }
+    // `transform-origin` e coltul stratului (vo), deci translatia CSS e T - vo * (1 - f)
+    const x = g.tx - g.vx * (1 - g.f);
+    const y = g.ty - g.vy * (1 - g.f);
+    strat.style.transform = `translate(${x}px, ${y}px) scale(${g.f})`;
+    laScara(g.scara * g.f);
+  };
+  const porneste = () => {
+    const r = cutie.getBoundingClientRect();
+    g = { f: 1, tx: 0, ty: 0, scara: pdfViewer.currentScale, cx: r.left + cutie.clientLeft, cy: r.top + cutie.clientTop, vx: strat.offsetLeft, vy: strat.offsetTop };
+    strat.style.transformOrigin = '0 0';
+    strat.style.willChange = 'transform';
+  };
+  const pas = (k, origine, pan) => {
+    if (!g) {
+      porneste();
+    }
+    const tinta = Math.min(Math.max(g.scara * g.f * k, SCARA_MIN), SCARA_MAX);
+    k = tinta / (g.scara * g.f);
+    const ox = (Array.isArray(origine) ? origine[0] : g.cx + cutie.clientWidth / 2) - g.cx + cutie.scrollLeft;
+    const oy = (Array.isArray(origine) ? origine[1] : g.cy) - g.cy + cutie.scrollTop;
+    g.tx = ox + k * (g.tx - ox) + (pan?.[0] ?? 0);
+    g.ty = oy + k * (g.ty - oy) + (pan?.[1] ?? 0);
+    g.f *= k;
+  };
+  const curata = () => {
+    cancelAnimationFrame(cadru);
+    cadru = 0;
+    clearTimeout(ceas);
+    ceas = 0;
+    strat.style.transition = '';
+    strat.style.transform = '';
+    strat.style.transformOrigin = '';
+    strat.style.willChange = '';
+  };
+  // Sfarsitul gestului: scara adevarata, o data, si derularea care lasa pe ecran exact ce arata transformarea. Pagina de
+  // referinta (cea curenta) da pozitia exacta: marginile paginilor nu cresc cu scara, iar o pagina mai ingusta decat cutia e centrata.
+  const incheie = () => {
+    if (!g) {
+      return;
+    }
+    const { f, tx, ty, scara } = g;
+    g = null;
+    atingere = false;
+    curata();
+    if (!app.pdfDocument || (Math.abs(f - 1) < 0.001 && Math.abs(tx) < 0.5 && Math.abs(ty) < 0.5)) {
+      return;
+    }
+    // punctul asezarii vechi care se vede in coltul cutiei, fata de pagina de referinta
+    const pagina = pdfViewer.getPageView((app.page || 1) - 1)?.div;
+    const px = pagina ? pagina.offsetLeft + pagina.clientLeft : 0;
+    const py = pagina ? pagina.offsetTop + pagina.clientTop : 0;
+    const rx = (cutie.scrollLeft - tx) / f - px;
+    const ry = (cutie.scrollTop - ty) / f - py;
+    pdfViewer.updateScale({ drawingDelay: INTARZIERE_DESEN_MS, scaleFactor: f });
+    const real = pdfViewer.currentScale / scara;
+    const qx = pagina ? pagina.offsetLeft + pagina.clientLeft : 0;
+    const qy = pagina ? pagina.offsetTop + pagina.clientTop : 0;
+    cutie.scrollLeft = qx + rx * real;
+    cutie.scrollTop = qy + ry * real;
+  };
+
+  // gestul: pasii lui `onWheel` si `touchPinchCallback`
+  app.updateZoom = (steps, scaleFactor, origin, pan = null) => {
+    if (pdfViewer.isInPresentationMode || !app.pdfDocument) {
+      return;
+    }
+    if (g?.animat) {
+      incheie();
+    }
+    const k = scaleFactor > 0 ? scaleFactor : steps ? 1.1 ** steps : 1;
+    if (k === 1 && !pan?.[0] && !pan?.[1]) {
+      return;
+    }
+    pas(k, origin, pan);
+    if (!cadru) {
+      cadru = requestAnimationFrame(picteaza);
+    }
+    clearTimeout(ceas);
+    ceas = atingere ? 0 : setTimeout(incheie, LINISTE_ROTITA_MS);
+  };
+  const ciupit = app.touchPinchCallback?.bind(app);
+  if (ciupit) {
+    app.touchPinchCallback = (...args) => {
+      atingere = true;
+      clearTimeout(ceas);
+      ceas = 0;
+      ciupit(...args);
+    };
+  }
+  const sfarsitCiupit = app.touchPinchEndCallback?.bind(app);
+  app.touchPinchEndCallback = (...args) => {
+    sfarsitCiupit?.(...args);
+    incheie();
+  };
+  // plasa: degetele ridicate fara ca pdf.js sa anunte sfarsitul ciupitului
+  const faraDegete = e => {
+    if (atingere && e.touches.length < 2) {
+      setTimeout(incheie, 0);
+    }
+  };
+  window.addEventListener('touchend', faraDegete, { passive: true });
+  window.addEventListener('touchcancel', faraDegete, { passive: true });
+
+  // un pas intreg (butoanele panoului, dublu-tap): aceeasi transformare, animata, apoi scara adevarata
+  const anima = (k, origine) => {
+    if (!app.pdfDocument || !(k > 0) || k === 1) {
+      return;
+    }
+    incheie();
+    pas(k, origine, null);
+    g.animat = true;
+    if (faraMiscare?.matches) {
+      incheie();
+      return;
+    }
+    strat.style.transition = `transform ${ANIMATIE_MS}ms cubic-bezier(0.2, 0, 0, 1)`;
+    // un cadru cu stratul promovat si netransformat, ca tranzitia sa aiba de unde porni
+    cadru = requestAnimationFrame(() => {
+      picteaza();
+      ceas = setTimeout(incheie, ANIMATIE_MS + 20);
+    });
+  };
+  return { incheie, anima };
 }
 
 // ---- pornirea care nu reuseste ----

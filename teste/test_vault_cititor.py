@@ -1282,7 +1282,94 @@ console.log(JSON.stringify(vm.runInContext('__c.map(([s, d]) => trepteZoom(s, d)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout), [0.75, 1, 1.25, 1.25, 1, 0.5, 0.5, None, None, 0.25, 4, None, None])
         js = self.get('/pdfjs/web/torqa-bridge.js').get_data(as_text=True)
-        self.assertIn('app.updateZoom(null, tinta / acum)', js)     # factorul pastreaza locul citit
+        self.assertIn('neted.anima(tinta / acum)', js)              # treapta se pune o data, dupa animatie (zoomNeted)
+
+    @unittest.skipUnless(shutil.which('node'), 'node lipseste')
+    def test_zoomul_din_gest_nu_schimba_scara_pdfjs_decat_la_sfarsit(self):
+        # Cat tine ciupitul sau Ctrl+rotita, pdf.js nu primeste nicio scara (fiecare ar recalcula toate paginile): stratul are doar un
+        # `transform`. La sfarsit scara se pune o data, iar derularea lasa sub deget acelasi punct al paginii.
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const [, , fisier] = process.argv;
+const window = { location: { search: '', origin: 'https://pif.iupif.org' }, parent: {}, matchMedia: () => ({ matches: false }), addEventListener() {} };
+const cadre = [];
+const ctx = vm.createContext({ window, URLSearchParams, document: { documentElement: {} }, setTimeout, clearTimeout,
+  requestAnimationFrame: f => cadre.push(f), cancelAnimationFrame() {} });
+vm.runInContext(fs.readFileSync(fisier, 'utf8'), ctx);
+const deseneaza = () => { for (const f of cadre.splice(0)) f(0); };
+const strat = { style: {}, offsetLeft: 0, offsetTop: 0 };
+const cutie = { scrollLeft: 0, scrollTop: 1000, clientLeft: 0, clientTop: 0, clientWidth: 400, getBoundingClientRect: () => ({ left: 0, top: 0 }) };
+const pagina = { offsetLeft: 0, offsetTop: 900, clientLeft: 0, clientTop: 0 };
+const scari = [];
+const pdfViewer = { viewer: strat, container: cutie, currentScale: 1, isInPresentationMode: false, getPageView: () => ({ div: pagina }),
+  updateScale({ scaleFactor, drawingDelay }) { scari.push([scaleFactor, drawingDelay]); this.currentScale = Math.round(this.currentScale * scaleFactor * 100) / 100; pagina.offsetTop *= scaleFactor; } };
+const app = { pdfViewer, pdfDocument: {}, page: 1, vechi: 0,
+  updateZoom() { this.vechi++; },
+  touchPinchCallback(origin, inainte, acum, panX, panY) { this.updateZoom(null, acum / inainte, origin, [panX, panY]); },
+  touchPinchEndCallback() {} };
+ctx.app = app; ctx.anuntate = [];
+const neted = vm.runInContext('zoomNeted(app, s => anuntate.push(s))', ctx);
+const out = {};
+// ciupit: x1,5 apoi x1,333 in jurul punctului (200, 300) al ecranului
+app.touchPinchCallback([200, 300], 100, 150, 0, 0);
+app.touchPinchCallback([200, 300], 150, 200, 0, 0);
+deseneaza();
+out.inGest = { scari: scari.length, vechi: app.vechi, transform: strat.style.transform, anuntat: ctx.anuntate.at(-1) };
+app.touchPinchEndCallback();
+out.dupaCiupit = { scari: scari.slice(), transform: strat.style.transform, scrollLeft: cutie.scrollLeft, scrollTop: cutie.scrollTop, scara: pdfViewer.currentScale };
+// Ctrl+rotita: trei pasi, apoi liniste
+scari.length = 0;
+for (let i = 0; i < 3; i++) app.updateZoom(1, null, [200, 300]);
+deseneaza();
+out.inRotita = { scari: scari.length, areTransform: /scale\(1\.33/.test(strat.style.transform) };
+setTimeout(() => {
+  out.dupaRotita = { scari: scari.length, factor: Math.round(scari[0][0] * 1000) / 1000, transform: strat.style.transform };
+  // o comanda a aplicatiei in timpul unui gest il incheie intai
+  app.updateZoom(1, null, [0, 0]);
+  neted.incheie();
+  out.incheiat = { scari: scari.length, transform: strat.style.transform };
+  console.log(JSON.stringify(out));
+}, 400);
+"""
+        r = subprocess.run(['node', '-e', script, 'x', os.path.join(vault.DIR_PDFJS, 'web', 'torqa-bridge.js')],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out['inGest']['scari'], out['inGest']['vechi']), (0, 0))        # nici pdf.js, nici vechiul updateZoom
+        self.assertIn('scale(2)', out['inGest']['transform'])
+        self.assertEqual(out['inGest']['anuntat'], 2)                                    # procentul panoului urmareste gestul
+        self.assertEqual(out['dupaCiupit']['scari'], [[2, 30]])                          # o singura data, cu redesenare imediata
+        self.assertEqual(out['dupaCiupit']['transform'], '')
+        # punctul de sub deget: (200, 1300) in continut, la 400 px sub inceputul paginii; dupa x2 pagina incepe la 1800
+        self.assertEqual((out['dupaCiupit']['scrollLeft'], out['dupaCiupit']['scrollTop']), (200, 2300))
+        self.assertEqual(out['inRotita'], {'scari': 0, 'areTransform': True})
+        self.assertEqual(out['dupaRotita'], {'scari': 1, 'factor': 1.331, 'transform': ''})
+        self.assertEqual(out['incheiat'], {'scari': 2, 'transform': ''})
+
+    @unittest.skipUnless(shutil.which('node'), 'node lipseste')
+    def test_textul_paginii_nu_se_mai_sorteaza_dupa_pozitie(self):
+        # `TextAccessibilityManager.enable` sorteaza tot textul paginii cu zeci de mii de citiri de asezare; puntea il lasa nepornit
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const [, , fisier] = process.argv;
+const window = { location: { search: '', origin: 'https://pif.iupif.org' }, parent: {} };
+const ctx = vm.createContext({ window, URLSearchParams, document: { documentElement: {} } });
+vm.runInContext(fs.readFileSync(fisier, 'utf8'), ctx);
+class Manager { enable() { Manager.sortari++; } disable() {} }
+Manager.sortari = 0;
+const ascultatori = new Map();
+ctx.bus = { on: (n, f) => ascultatori.set(n, f), off: (n, f) => ascultatori.get(n) === f && ascultatori.delete(n) };
+vm.runInContext('faraSortareaTextului(bus)', ctx);
+ascultatori.get('pagerender')({ source: {} });                      // o pagina fara strat de text: nimic de facut, asculta mai departe
+const inca = ascultatori.has('pagerender');
+ascultatori.get('pagerender')({ source: { _accessibilityManager: new Manager() } });
+new Manager().enable();
+console.log(JSON.stringify({ inca, sortari: Manager.sortari, asculta: ascultatori.has('pagerender') }));
+"""
+        r = subprocess.run(['node', '-e', script, 'x', os.path.join(vault.DIR_PDFJS, 'web', 'torqa-bridge.js')],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout), {'inca': True, 'sortari': 0, 'asculta': False})
 
     @unittest.skipUnless(shutil.which('node'), 'node lipseste')
     def test_fragment_pentru_foaia_de_pagini(self):
