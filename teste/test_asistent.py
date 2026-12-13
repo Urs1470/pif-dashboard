@@ -94,7 +94,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from _aplicatia import DEVICE, FULL, CuAplicatia
-from blueprints import asistent, asistent_fir, fcm
+from blueprints import asistent, asistent_fir, asistent_loc, fcm
 from test_vault_cititor import reseteaza_lista, scrie as scrie_in_vault, vault_de_proba
 
 ACUM = datetime(2026, 11, 22, 8, 0, 0, tzinfo=timezone.utc)
@@ -916,8 +916,25 @@ class Push(Baza):
         self.assertEqual(date, {'v': '1', 'tip': 'alerta', 'msg_id': id_, 'titlu': 'Backup picat',
                                 'text': 'Ultima copie e veche.', 'item_id': 'server:backup',
                                 'butoane': 'claude,amana,deschide', 'prioritate': 'urgent',
-                                'deschide': '/system?tab=asistent&msg=%s' % id_})
+                                'deschide': '/system?msg=%s' % id_})          # o alerta sta in System (v1.26)
         self.assertTrue(all(isinstance(v, str) for v in date.values()), 'FCM data: doar string-uri')
+
+    def test_ruta_notificarii_e_locul_mesajului(self):
+        """v1.26: `deschide` duce direct unde sta mesajul; editia de stiri in News, nu in System > Activity (Ion, 2026-12-13)."""
+        ruta = asistent_loc.ruta
+        m = {'id': 'm_1', 'cine': 'asistent', 'tip': 'rezultat'}
+        stiri = {'tip': 'stiri', 'id': 'stirile-zilei', 'titlu': 'Știrile zilei'}
+        self.assertEqual(ruta(dict(m, loc='activitate', ref=stiri)), '/news')
+        self.assertEqual(ruta(dict(m, loc='activitate', ref=dict(stiri, id='energie'))), '/news?t=energie')
+        self.assertEqual(ruta(dict(m, loc='chat', ref=stiri)), '/torq?msg=m_1', 'o cerere de stiri din chat ramane in chat')
+        self.assertEqual(ruta(dict(m, loc='activitate', ref=dict(stiri, id='a b/../c'))), '/system?msg=m_1', 'un id care nu incape in ruta')
+        self.assertEqual([ruta(dict(m, loc=loc)) for loc in ('chat', 'lucru', 'idei', 'sistem', 'activitate', 'stiri', None)],
+                         ['/torq?msg=m_1', '/torq/work', '/torq?msg=m_1', '/system?msg=m_1', '/system?msg=m_1', '/torq?msg=m_1', '/torq?msg=m_1'])
+        self.token_push()
+        r = self.cu_push('silent', tip='rezultat', titlu='Știrile zilei, sâmbătă', text='Top 5', loc='activitate', ref=stiri)
+        self.assertEqual(r.status_code, 201)
+        self.push_gata()
+        self.assertEqual(self.date[-1][1]['deschide'], '/news')
 
     def test_prioritatea_normal_si_silent_pleaca_cu_NORMAL(self):
         self.token_push()

@@ -162,6 +162,9 @@
 #
 # Validarea e STRICTA: camp necunoscut, lipsa sau tip gresit da 400 cu calea campului, iar starea
 # veche ramane. Trimiterea FCM nu schimba niciodata statusul raspunsului: o eroare intra in `push.erori`.
+# v1.26 (ruta notificarii; Ion, 2026-12-13): `deschide` din push nu mai e aceeasi la toate mesajele (`/system?tab=asistent&msg=<id>`, de unde pagina Torq
+# muta aplicatia in locul mesajului), ci locul lui direct, hotarat de `asistent_loc.ruta`: `/torq?msg=<id>` (chat), `/torq/work` (lucru), `/system?msg=<id>`
+# (sistem, activitate), `/news` sau `/news?t=<sablon>` (rezultatul unui sablon de stiri). Aditiv: orice versiune a aplicatiei deschide aceste rute.
 
 import atexit
 import contextlib
@@ -2089,7 +2092,7 @@ def _date_push(mesaj, prioritate):
     date = {'v': '1', 'tip': mesaj.get('tip') or 'info', 'msg_id': mesaj['id'],
             'titlu': mesaj.get('titlu') or '', 'text': text, 'item_id': mesaj.get('item_id') or '',
             'butoane': ','.join(mesaj.get('butoane') or []), 'prioritate': prioritate,
-            'deschide': '/system?tab=asistent&msg=%s' % mesaj['id']}
+            'deschide': asistent_loc.ruta(mesaj)}                # v1.26: direct locul mesajului (inainte: `/system?tab=asistent&msg=<id>` la toate)
     if _octeti_date(date) > DATE_PUSH_OCTETI:
         jos, sus = 0, len(text)                              # cel mai lung prefix care incape (cautare binara)
         while jos < sus:

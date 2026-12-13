@@ -10,6 +10,7 @@
 
 import json
 import logging
+import re
 import time
 
 logger = logging.getLogger('pif_dashboard')
@@ -63,6 +64,32 @@ def clasifica(r, loc_mesaj, primul_cu_task):
     if tip == 'info':
         return 'activitate'
     return 'chat'
+
+
+# --------------------------------------------------------------------------- ruta notificarii (v1.26)
+
+SABLON_STIRI_SISTEM = 'stirile-zilei'               # editia zilei din News (`blueprints/stiri.py`)
+_ID_IN_RUTA = re.compile(r'^[A-Za-z0-9_-]{1,80}$')  # ce poate sta intr-o ruta fara codare (aplicatia refuza o ruta cu alte caractere)
+
+
+def ruta(r):
+    """Ruta din Torqa pe care o deschide atingerea notificarii mesajului `r` (campul `deschide` al push-ului; Ion, 2026-12-13: fara ocolul prin
+    pagina Torq, care muta apoi aplicatia in locul mesajului). Dupa `loc`, cu aceleasi destinatii ca `torqMessageRoute` din Torqa:
+      rezultatul unui sablon de stiri (`ref.tip: stiri`, in afara chatului) -> `/news` (editia zilei) sau `/news?t=<sablon>`;
+      `sistem`, `activitate` -> `/system?msg=<id>` (System, la randul mesajului);  `lucru` -> `/torq/work`;
+      restul (`chat`; `idei`, a carui ancora `#suggestions` nu incape intr-o ruta de push; `stiri`; fara `loc`) -> `/torq?msg=<id>`: pagina Torq
+      aduce mesajul pe ecran sau, pentru unul din afara chatului, deschide locul lui."""
+    id_ = r['id']
+    loc = r.get('loc')
+    ref = r.get('ref') if isinstance(r.get('ref'), dict) else None
+    if (loc not in (None, 'chat') and r.get('cine') == 'asistent' and r.get('tip') == 'rezultat' and ref is not None
+            and ref.get('tip') == 'stiri' and isinstance(ref.get('id'), str) and _ID_IN_RUTA.match(ref['id'])):
+        return '/news' if ref['id'] == SABLON_STIRI_SISTEM else '/news?t=%s' % ref['id']
+    if loc in ('sistem', 'activitate'):
+        return '/system?msg=%s' % id_
+    if loc == 'lucru':
+        return '/torq/work'
+    return '/torq?msg=%s' % id_
 
 
 # --------------------------------------------------------------------------- cautari in baza (pentru o scriere noua)

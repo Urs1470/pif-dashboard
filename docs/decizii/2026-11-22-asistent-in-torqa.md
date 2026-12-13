@@ -890,6 +890,22 @@ Fără schemă, fără migrare.
 
 **Rollback.** `git revert` al commitului v1.19; atașamentele audio/video deja urcate rămân pe disc, dar nu se mai găsesc (extensia lor iese din `EXTENSII_ATASAMENT`), deci mesajele le pierd din `fisiere`.
 
+## v1.26 (2026-12-13, aditiv): ruta notificării e locul mesajului
+
+Până acum orice push purta `deschide: /system?tab=asistent&msg=<id>`: aplicația deschidea pagina Torq, care o muta apoi în locul
+mesajului. Ediția de știri (`loc: activitate`) ajungea astfel în System, nu în News (Ion, 2026-12-13). Acum `deschide` e hotărât de
+`asistent_loc.ruta`, după `loc` și `ref`:
+
+| mesajul | `deschide` |
+|---|---|
+| rezultatul unui șablon de știri (`ref.tip: stiri`, în afara chatului) | `/news` pentru `stirile-zilei`, altfel `/news?t=<șablon>` |
+| `loc: sistem`, `activitate` | `/system?msg=<id>` (System, la rândul mesajului) |
+| `loc: lucru` | `/torq/work` |
+| restul (`chat`, `idei`, `stiri`, fără `loc`) | `/torq?msg=<id>` |
+
+`idei` rămâne pe pagina Torq, care sare la Work › Suggestions: ancora `#suggestions` nu încape într-o rută de push (aplicația
+refuză `#`). Orice versiune a aplicației deschide aceste rute; exemplul din § Push FCM arată forma veche.
+
 ## Ce nu intră
 
 - Web push în browser (desktop): nu; pagina se reîmprospătează la deschidere și la 60 s cât e vizibilă. (Web push-ul vechi, cu `pywebpush`,
