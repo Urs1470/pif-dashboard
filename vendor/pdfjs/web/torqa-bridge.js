@@ -172,6 +172,7 @@ async function porneste(po) {
     paginaTrimisa = app.page;
     trimite({ type: 'ready', pages: pagini(), page: app.page });
   };
+  faraSortareaTextului(bus);
   bus.on('pagesinit', pregatit);
   // scara, pentru butoanele de zoom ale panoului de pe desktop: `fit` spune ca e o potrivire (page-width, page-fit, auto), nu un
   // zoom ales (2026-12-06)
@@ -574,6 +575,28 @@ function zoomDubluTap(app, neted, x, y) {
   } else {
     viewer.currentScaleValue = 'page-width';
   }
+}
+
+// ---- stratul de text fara sortare ----
+// Dupa ce deseneaza o pagina, pdf.js ii sorteaza toate bucatile de text dupa pozitia de pe ecran (`TextAccessibilityManager.enable`,
+// viewer.mjs), ca un cititor de ecran sa poata lega adnotarile de textul de langa ele. Sortarea cere pozitia fiecarei bucati de zeci
+// de ori (`getBoundingClientRect` in comparator): pe o pagina de manual cu ~1.500 de bucati sunt zeci de mii de citiri intr-o singura
+// sarcina, 100-170 ms pe un telefon (masurat 2026-12-13), exact cand pagina apare in timpul derularii. Torqa nu foloseste legatura
+// (`aria-owns`), deci managerul ramane „nepornit”: stare pe care pdf.js o trateaza deja (adnotarile asteapta, nimic nu arunca).
+// Clasa nu e exportata; prototipul se ia de la prima pagina care incepe sa se deseneze, inainte ca stratul ei de text sa fie gata.
+function faraSortareaTextului(bus) {
+  let facut = false;
+  const laDesen = evt => {
+    const manager = evt?.source?._accessibilityManager;
+    const proto = manager && Object.getPrototypeOf(manager);
+    if (facut || !proto || typeof proto.enable !== 'function') {
+      return;
+    }
+    facut = true;
+    proto.enable = function () {};
+    bus.off('pagerender', laDesen);
+  };
+  bus.on('pagerender', laDesen);
 }
 
 // ---- zoomul neted ----

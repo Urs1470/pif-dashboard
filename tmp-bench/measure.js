@@ -62,6 +62,9 @@ const RECORDER = `(() => { const R = { d: [], on: false, lt: [] };
     await run('scroll_zoomed', async () => {
       for (const dist of [-3200, -3200]) { await cdp.send('Input.synthesizeScrollGesture', { x: cx, y: cy, yDistance: dist, speed: 2400, gestureSourceType: 'mouse' }); await sleep(250); }
     });
+    await run('zoom_touchpad', async () => {
+      for (const dy of [3, -3]) { for (let i = 0; i < 40; i++) { await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: cx, y: cy, deltaX: 0, deltaY: dy, modifiers: 2 }); await sleep(16); } await sleep(700); }
+    }, 800);
     await run('zoom_buttons', async () => {
       for (const s of [-1, -1, -1, 1, 1]) { await page.evaluate(st => document.getElementById('v').contentWindow.postMessage({ source: 'torqa-pdf', v: 1, type: 'zoom', steps: st }, location.origin), s); await sleep(350); }
     });
