@@ -24,7 +24,7 @@
 #   /api/vault/link?path=         URL semnat (2 ore) pentru un fisier din oglinda; `?src=asistent&id=a_...` pentru un atasament
 #   /api/vault/home               {commit, projects, families, changes, changes_available}: toate dosarele de proiect, familiile de
 #                                 echipament (note, proiecte, manuale) si „nou in vault” (git-ul oglinzii, 30 de zile); cache pe HEAD
-#   /api/vault/family?family=     o familie: notele pe rol, proiectele ei, manualele din raw/<familie>/, cele doua tabele generate
+#   /api/vault/family?family=     o familie: notele pe rol, proiectele ei, manualele din raw/manuale/<familie>/ (sau raw/<familie>/), cele doua tabele generate
 #   /api/vault/code?family&q      randurile unui cod din fault-codes.md / parameters.md (cu linia din fisier) + unde mai apare codul
 #                                 in wiki/job; tabelele se parseaza o data pe commit HEAD, nu la fiecare cerere
 #   /api/vault/codes?family&doc&cat&offset&limit  indexul unui tabel generat, pe pagini (50, cel mult 100) si pe sectiuni H2: randuri usoare
@@ -649,6 +649,11 @@ def vault_raw():
     if exclus:
         existente = _manifest_pentru_dispozitiv(vault, exclus, sig, verificat, existente)
     intrari = [e for e in existente if e['path'].startswith(prefix)]
+    if not intrari and len(parti) == 1 and RE_FAMILIE.match(d):
+        # o familie ceruta cu numele ei de dinainte de mutare (`dir=<familie>`, cum o cere pagina de familie a unui Torqa mai vechi)
+        d = '%s/%s' % (DIR_MANUALE, d)
+        prefix = 'raw/' + d + '/'
+        intrari = [e for e in existente if e['path'].startswith(prefix)]
     if d and not intrari:
         return _eroare(404, 'nu_exista', 'folder necunoscut sau gol')
     foldere, fisiere = {}, []
@@ -1316,13 +1321,32 @@ def _nume_familii(vault, commit):
         return nume
 
 
+DIR_MANUALE = 'manuale'            # din 2026-12-13 familiile stau in `raw/manuale/<familie>/`; pana se muta arhiva, in `raw/<familie>/`
+
+
+def _familie_din_raw(cale):
+    """(familie, restul caii ca lista) pentru un fisier `raw/manuale/<familie>/...` sau, in asezarea veche, `raw/<familie>/...`;
+    (None, []) pentru un fisier pus direct in `raw/` sau in `raw/manuale/`. Ambele forme se citesc, ca mutarea arhivei sa nu lase
+    paginile de familie goale (`Knowledge/references/decizii/2026-12-13-restructurare-vault.md`)."""
+    parti = cale.split('/')
+    inceput = 2 if parti[1:2] == [DIR_MANUALE] else 1
+    if len(parti) < inceput + 2:
+        return None, []
+    return parti[inceput], parti[inceput + 1:]
+
+
+def _prefixe_familie(familie):
+    """Cele doua locuri in care pot sta manualele unei familii, cel nou intai."""
+    return ('raw/%s/%s/' % (DIR_MANUALE, familie), 'raw/%s/' % familie)
+
+
 def _manuale_pe_familie(existente):
-    """{familie: numar de fisiere} din lista lui `/api/vault/raw` (`raw/<familie>/...`, recursiv)."""
+    """{familie: numar de fisiere} din lista lui `/api/vault/raw` (`raw/manuale/<familie>/...` sau `raw/<familie>/...`, recursiv)."""
     numar = {}
     for e in existente:
-        parti = e['path'].split('/', 2)
-        if len(parti) == 3:
-            numar[parti[1]] = numar.get(parti[1], 0) + 1
+        familie = _familie_din_raw(e['path'])[0]
+        if familie:
+            numar[familie] = numar.get(familie, 0) + 1
     return numar
 
 
@@ -1746,8 +1770,8 @@ def vault_home():
 @login_required
 def vault_family():
     """O familie de echipament: `{family, title, notes:[{path,title,role,mtime}], projects:[...], manuals:[{path,name,ext,size,pages,doc,
-    rev}], tables:{faults:{path,edition,rows}|null, parameters:{...}|null}}`. `notes` dupa cale; `manuals` = tot ce e sub `raw/<familie>/`
-    (recursiv, aceeasi sursa ca `/api/vault/raw`); `rows` = randurile de date ale tabelului."""
+    rev}], tables:{faults:{path,edition,rows}|null, parameters:{...}|null}}`. `notes` dupa cale; `manuals` = tot ce e sub `raw/manuale/<familie>/`
+    sau `raw/<familie>/` (recursiv, aceeasi sursa ca `/api/vault/raw`); `rows` = randurile de date ale tabelului."""
     try:
         vault = _vault_sau_eroare()
         exclus = _filtru_dispozitiv(vault)
@@ -1763,8 +1787,7 @@ def vault_family():
         existente = _manifest_pentru_dispozitiv(vault, exclus, sig, verificat, existente)
     f = familii[familie]
     notele = [x for x in f['notes'] if not exclus or not exclus(x['path'])]
-    prefix = 'raw/%s/' % familie
-    manuale = sorted((e for e in existente if e['path'].startswith(prefix)), key=lambda e: e['path'].lower())
+    manuale = sorted((e for e in existente if e['path'].startswith(_prefixe_familie(familie))), key=lambda e: e['path'].lower())
     return jsonify({
         'family': familie, 'title': nume.get(familie), 'notes': notele,
         'projects': [p for p in proiecte if familie in p['families']],
@@ -1934,7 +1957,7 @@ def _titlu_manual(nume, doc):
 
 
 def _manuale_gasite(existente, q, nume_fam, familii_proiect, editii, vechi):
-    """Manualele (PDF-uri din `raw/<familie>/`, fara dosarele de clienti, mail si personale) care se potrivesc cu `q`: fiecare cuvant (fara diacritice)
+    """Manualele (PDF-uri din `raw/manuale/<familie>/` sau `raw/<familie>/`, fara dosarele de clienti, mail si personale) care se potrivesc cu `q`: fiecare cuvant (fara diacritice)
     trebuie sa apara in numele fisierului (cu subdosarele, fara extensie), numarul documentului sau familia (slug si nume afisat); cel putin un cuvant are
     2 caractere. Intoarce [(scor, element)] fara ordine finala; scor pe cuvant = 3 gasit in nume sau document, 2 doar in familie, +1 cand e cuvant intreg."""
     tokeni = _tokeni(q)
@@ -1942,12 +1965,11 @@ def _manuale_gasite(existente, q, nume_fam, familii_proiect, editii, vechi):
         return []
     gasite = []
     for e in existente:
-        parti = e['path'].split('/')
-        if e['ext'] != 'pdf' or len(parti) < 3 or parti[1] in NEMANUALE or not RE_FAMILIE.match(parti[1]):
+        familie, rest = _familie_din_raw(e['path'])
+        if e['ext'] != 'pdf' or not familie or familie in NEMANUALE or not RE_FAMILIE.match(familie):
             continue
-        familie = parti[1]
         titlu_fam = nume_fam.get(familie)
-        nume_t = _tokeni(' '.join(parti[2:-1] + [posixpath.splitext(parti[-1])[0]]))
+        nume_t = _tokeni(' '.join(rest[:-1] + [posixpath.splitext(rest[-1])[0]]))
         doc_t = _tokeni(e.get('doc') or '')
         fam_t = _tokeni(familie + ' ' + (titlu_fam or ''))
         scor = 0
