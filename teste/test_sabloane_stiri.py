@@ -149,15 +149,22 @@ class Sablonul_sistem_sadit(CuStiri):
         # acelasi tip trimis iar (Torqa retrimite obiectul intreg) nu e o schimbare
         self.ok(self.client.put('/api/stiri/sabloane/' + SISTEM, json={'tip': 'sablon', 'cerinta': 'fara sport'}, headers=self.h()))
 
-    def test_sursele_si_sectiunile_se_ignora_dar_restul_se_schimba(self):
+    def test_sursele_se_scriu_sectiunile_se_ignora_restul_se_schimba(self):
         r = self.client.put('/api/stiri/sabloane/' + SISTEM, headers=self.h(), json={
             'surse': [{'tip': 'rss', 'valoare': 'https://exemplu.ro/feed'}], 'sectiuni': [{'titlu': 'X', 'max': 3}],
             'cerinta': 'mai mult despre drive-uri', 'fereastra_ore': 168, 'program': {'tip': 'zilnic', 'ora': '07:15'}})
         x = self.ok(r)
-        self.assertEqual((x['surse'], x['sectiuni']), ([], []))
+        self.assertEqual((x['surse'], x['sectiuni']), ([{'tip': 'rss', 'valoare': 'https://exemplu.ro/feed'}], []))
         self.assertEqual((x['cerinta'], x['fereastra_ore'], x['program']),
                          ('mai mult despre drive-uri', 168, {'tip': 'zilnic', 'ora': '07:15'}))
         self.assertTrue(x['sistem'])
+
+    def test_editia_tine_peste_40_de_surse(self):
+        surse = [{'tip': 'rss', 'valoare': 'https://s%d.ro/feed' % i, 'grup': 'G%d' % (i % 7)} for i in range(62)]
+        x = self.ok(self.client.put('/api/stiri/sabloane/' + SISTEM, headers=self.h(), json={'surse': surse}))
+        self.assertEqual(len(x['surse']), 62)
+        prea = [{'tip': 'rss', 'valoare': 'https://s%d.ro/feed' % i} for i in range(stiri.SURSE_SISTEM_MAX + 1)]
+        self.assertEqual(self.client.put('/api/stiri/sabloane/' + SISTEM, headers=self.h(), json={'surse': prea}).status_code, 400)
 
     def test_o_a_doua_rulare_a_seedului_nu_schimba_randul(self):
         import database
@@ -681,3 +688,73 @@ class Rezultate(CuStiri):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Sursele_cu_grup_si_oprire(CuStiri):
+    """Sursele editiei (2026-12-13): `nume`, `grup`, `oprita` optionale; o sursa fara ele ramane exact cum era."""
+
+    def put(self, surse):
+        return self.client.put('/api/stiri/sabloane/' + SISTEM, headers=self.h(), json={'surse': surse})
+
+    def test_campurile_noi_se_pastreaza(self):
+        x = self.ok(self.put([{'tip': 'rss', 'valoare': 'https://zdg.md/feed', 'nume': ' Ziarul de Gardă ', 'grup': 'Moldova', 'oprita': True},
+                              {'tip': 'reddit', 'valoare': 'PLC', 'grup': 'Domeniu', 'oprita': False}]))
+        self.assertEqual(x['surse'], [{'tip': 'rss', 'valoare': 'https://zdg.md/feed', 'nume': 'Ziarul de Gardă', 'grup': 'Moldova', 'oprita': True},
+                                      {'tip': 'reddit', 'valoare': 'PLC', 'grup': 'Domeniu'}])
+
+    def test_sursa_veche_nu_capata_chei(self):
+        x = self.ok(self.put([{'tip': 'rss', 'valoare': 'https://zdg.md/feed'}]))
+        self.assertEqual(x['surse'], [{'tip': 'rss', 'valoare': 'https://zdg.md/feed'}])
+
+    def test_corp_gresit_400(self):
+        for surse in ([{'tip': 'rss', 'valoare': 'https://a.md/feed', 'oprita': 'da'}],
+                      [{'tip': 'rss', 'valoare': 'https://a.md/feed', 'grup': ''}],
+                      [{'tip': 'rss', 'valoare': 'https://a.md/feed', 'grup': 'x' * 41}],
+                      [{'tip': 'rss', 'valoare': 'https://a.md/feed', 'alt': 1}],
+                      [{'tip': 'rss', 'valoare': 'https://a.md/feed'}, {'tip': 'rss', 'valoare': 'https://A.md/feed'}]):
+            with self.subTest(surse=surse):
+                self.assertEqual(self.put(surse).status_code, 400)
+        self.assertEqual(self.un(SISTEM)['surse'], [], 'un 400 nu scrie nimic')
+
+    def test_si_un_sablon_obisnuit_le_primeste(self):
+        x = self.ok(self.creeaza(surse=[{'tip': 'rss', 'valoare': 'https://a.md/feed', 'grup': 'G'}]), 201)
+        self.assertEqual(x['surse'], [{'tip': 'rss', 'valoare': 'https://a.md/feed', 'grup': 'G'}])
+
+
+class Starea_surselor(CuStiri):
+    """`PUT .../rulare` cu `surse`: starea fiecarei surse ramane in `rulare.surse` peste rulari, cu `ultima_ok`."""
+
+    def rulare(self, corp):
+        return self.client.put('/api/stiri/sabloane/%s/rulare' % SISTEM, json=corp, headers=self.h(FULL))
+
+    def test_ultima_ok_ramane_cand_sursa_pica(self):
+        self.ok(self.rulare({'stare': 'gata', 'surse': [{'valoare': 'https://a.md/feed', 'ok': True, 'articole': 14},
+                                                        {'valoare': 'https://b.md/feed', 'ok': False, 'eroare': 'HTTP 503'}]}))
+        primul = stiri._z(self.acum)
+        self.acum = self.acum + timedelta(days=1)
+        doi = stiri._z(self.acum)
+        x = self.ok(self.rulare({'stare': 'gata', 'surse': [{'valoare': 'https://a.md/feed', 'ok': False, 'eroare': 'timeout'}]}))
+        s = x['rulare']['surse']
+        self.assertEqual(s['https://a.md/feed'], {'la': doi, 'ok': False, 'articole': None, 'eroare': 'timeout', 'ultima_ok': primul})
+        self.assertEqual(s['https://b.md/feed'], {'la': primul, 'ok': False, 'articole': None, 'eroare': 'HTTP 503', 'ultima_ok': None})
+
+    def test_o_rulare_fara_raport_si_ruleaza_nu_sterg_starea(self):
+        self.ok(self.rulare({'stare': 'gata', 'surse': [{'valoare': 'https://a.md/feed', 'ok': True, 'articole': 3}]}))
+        self.ok(self.rulare({'stare': 'lucreaza', 'masina': 'laptop-server'}))
+        self.assertIn('https://a.md/feed', self.un(SISTEM)['rulare']['surse'])
+        self.ok(self.client.put('/api/stiri/sabloane/%s/rulare' % SISTEM, json={'stare': 'gata'}, headers=self.h(FULL)))
+        self.ok(self.client.post('/api/stiri/sabloane/%s/ruleaza' % SISTEM, headers=self.h(DEVICE)))
+        x = self.un(SISTEM)['rulare']
+        self.assertEqual(x['stare'], 'asteapta')
+        self.assertEqual(x['surse']['https://a.md/feed']['articole'], 3)
+
+    def test_raport_gresit_400_nu_scrie(self):
+        for surse in ([{'valoare': 'https://a.md/feed'}], [{'valoare': 'https://a.md/feed', 'ok': 'da'}],
+                      [{'valoare': 'https://a.md/feed', 'ok': True, 'articole': -1}], 'x'):
+            with self.subTest(surse=surse):
+                self.assertEqual(self.rulare({'stare': 'gata', 'surse': surse}).status_code, 400)
+        self.assertEqual(self.un(SISTEM)['rulare'], {})
+
+    def test_inexistent_404(self):
+        r = self.client.put('/api/stiri/sabloane/nu-exista/rulare', json={'stare': 'gata'}, headers=self.h(FULL))
+        self.assertEqual(r.status_code, 404)

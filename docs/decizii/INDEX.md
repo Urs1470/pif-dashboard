@@ -14,6 +14,10 @@ Unde aceeași decizie a fost scrisă de două ori (o dată în `CLAUDE.md`, o da
 din `CLAUDE.md`; un fișier de aici poate descrie o stare depășită (multe chiar o fac — vezi
 toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
+## 2026-12-13
+
+- [2026-12-13 Sursele editiei zilei se editeaza din Torqa](2026-12-13-sursele-editiei.md) — `stirile-zilei` primeste `surse` prin PUT (cel mult 150; lista goala = nota din vault); fiecare sursa poate avea `nume`, `grup`, `oprita`, fara migrare; `PUT .../rulare` cu `surse` strange starea fiecarei surse in `rulare.surse` (`ultima_ok` peste rulari); `POST /api/stiri/surse/verifica` deschide adresa inainte (feed, pagina cu feed, nu raspunde, reddit), cu garda de retea privata.
+
 ## 2026-12-11
 
 - [2026-12-11 Nota de teren din telefon: `POST /api/vault/nota-teren`](2026-12-11-nota-de-teren-adaugare.md) — dispozitivul primeste a doua scriere sub `/api/vault/`, una care doar ADAUGA `**HH:MM** text` sub antetul zilei in `wiki/job/projects/<client>/<slug>/notes.md` (port al lui `pifVaultFieldNoteInsert`, commit „Field note in <slug>”, fara `base` si fara 409, 201 `{path, rev}`, 60/ora pe identitate in fisier propriu); `PUT /api/vault/note` ramane 401 pentru el; `GET /api/vault/note` da `nota_teren` pe `notes.md`; retrimiterea aceleiasi linii exacte (zi, minut, text) da 201 cu `exista: true`, fara commit.

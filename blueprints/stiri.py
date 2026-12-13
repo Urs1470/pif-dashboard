@@ -7,7 +7,14 @@
 #   PUT    /api/stiri/sabloane/<id>              schimba nume, cerinta, surse, sectiuni, fereastra_ore, program, ordine, tip (merge partial)
 #   DELETE /api/stiri/sabloane/<id>              204; sablonul sistem `stirile-zilei` nu se sterge (409); i se sterg si articolele (v52), in afara de cele salvate sau evidentiate
 #   POST   /api/stiri/sabloane/<id>/ruleaza      „ruleaza acum”: cerut_la = acum, rulare = asteapta (409 daca lucreaza de sub 45 de minute)
-#   PUT    /api/stiri/sabloane/<id>/rulare       DOAR masina/sesiune (dispozitivul: 403): starea rularii, scrisa de rulantul din Knowledge
+#   PUT    /api/stiri/sabloane/<id>/rulare       DOAR masina/sesiune (dispozitivul: 403): starea rularii, scrisa de rulantul din Knowledge;
+#                                                `surse` (2026-12-13): starea fiecarei surse la rularea asta, strânsă în `rulare.surse` (vezi `_stare_surse`)
+#   POST   /api/stiri/surse/verifica             verificarea unei adrese inainte sa intre ca sursa (blueprints/stiri_surse.py)
+#
+# Sursele (2026-12-13, Torqa › News › Sources): fiecare sursa e {tip, valoare} plus, optional, `nume` (cum o arata Torqa), `grup` (Moldova,
+# AI...: doar ordoneaza lista) si `oprita` (true: ramane in lista, dar rulantul n-o citeste). Cheile lipsa nu se scriu, deci o sursa veche
+# ramane exact cum era. Sablonul sistem `stirile-zilei` isi primeste si el sursele prin PUT (cel mult SURSE_SISTEM_MAX); lista goala =
+# rulantul citeste inca nota din vault (`Sistem_Stiri.md` § Surse). Sectiunile lui raman ale notei.
 #   GET    /api/stiri/rezultate                  rezultatele din firul asistentului (tip `rezultat`, ref `stiri`, plus vechile „Știrile zilei, …”)
 #   GET    /api/stiri/rezultate/<id>/citite      stirile citite dintr-un rezultat (v53): `{rezultat, citite: [cheie]}`; `<id>` = `id` din lista de rezultate
 #   PUT    /api/stiri/rezultate/<id>/citite      `{cheie, citita?}` (PATCH la fel): pune sau scoate „citita” pe o stire; aceeasi valoare a doua oara nu schimba nimic
@@ -53,6 +60,9 @@ TIPURI_SURSA = ('rss', 'reddit', 'site')
 STARI_RULARE = ('asteapta', 'lucreaza', 'gata', 'esuat')
 NUME_MAX, CERINTA_MAX = 80, 4000
 SURSE_MAX, SURSA_URL_MAX = 40, 300
+SURSE_SISTEM_MAX = 150                                  # editia zilei: 62 de feed-uri la mutarea din nota (2026-12-13)
+SURSA_NUME_MAX, SURSA_GRUP_MAX = 80, 40
+STARE_SURSA_EROARE_MAX = 200
 SECTIUNI_MAX, SECTIUNE_TITLU_MAX, SECTIUNE_ITEMI_MAX = 12, 80, 20
 FEREASTRA_MIN, FEREASTRA_MAX = 1, 720
 ORDINE_MAX = 10 ** 6
@@ -75,7 +85,8 @@ _ORDINE = " ORDER BY CASE tip WHEN 'sablon' THEN 0 ELSE 1 END, ordine, creat, id
 CAMPURI_CREARE = frozenset(('id', 'tip', 'nume', 'cerinta', 'surse', 'sectiuni', 'fereastra_ore', 'program', 'ordine', 'context'))
 CAMPURI_PUT = frozenset(('nume', 'cerinta', 'surse', 'sectiuni', 'fereastra_ore', 'program', 'ordine', 'tip'))
 CAMPURI_DOAR_CITIRE = frozenset(('id', 'sistem', 'context', 'cerut_la', 'rulare', 'creat', 'modificat'))
-CAMPURI_RULARE = frozenset(('stare', 'masina', 'mesaj_id', 'eroare'))
+CAMPURI_RULARE = frozenset(('stare', 'masina', 'mesaj_id', 'eroare', 'surse'))
+CAMPURI_STARE_SURSA = frozenset(('valoare', 'ok', 'articole', 'eroare'))
 
 MESAJ_SISTEM_STERGERE = 'Sablonul sistem nu se sterge'
 
@@ -182,13 +193,13 @@ def _tip(v):
     return v
 
 
-def _surse(v):
-    if not isinstance(v, list) or len(v) > SURSE_MAX:
-        raise EroareCorp('surse trebuie sa fie o lista de cel mult %d surse' % SURSE_MAX)
+def _surse(v, maxim=SURSE_MAX):
+    if not isinstance(v, list) or len(v) > maxim:
+        raise EroareCorp('surse trebuie sa fie o lista de cel mult %d surse' % maxim)
     iesire = []
     for i, s in enumerate(v):
         cale = 'surse[%d]' % i
-        _obiect_cu(s, cale, ('tip', 'valoare'))
+        _obiect_cu(s, cale, ('tip', 'valoare', 'nume', 'grup', 'oprita'))
         if s.get('tip') not in TIPURI_SURSA or 'valoare' not in s:
             raise EroareCorp('%s: tip (%s) si valoare sunt obligatorii' % (cale, '|'.join(TIPURI_SURSA)))
         if s['tip'] == 'reddit':
@@ -197,8 +208,54 @@ def _surse(v):
                 raise EroareCorp('%s.valoare: numele subreddit-ului fara „r/”, 2-21 de caractere din [A-Za-z0-9_]' % cale)
         else:
             valoare = _url(s['valoare'], cale + '.valoare')
-        iesire.append({'tip': s['tip'], 'valoare': valoare})
+        sursa = {'tip': s['tip'], 'valoare': valoare}
+        if s.get('nume') is not None:
+            sursa['nume'] = _text(s['nume'], cale + '.nume', 1, SURSA_NUME_MAX)
+        if s.get('grup') is not None:
+            sursa['grup'] = _text(s['grup'], cale + '.grup', 1, SURSA_GRUP_MAX)
+        if s.get('oprita') is not None:
+            if not isinstance(s['oprita'], bool):
+                raise EroareCorp('%s.oprita trebuie sa fie true sau false' % cale)
+            if s['oprita']:
+                sursa['oprita'] = True
+        iesire.append(sursa)
+    if len({(x['tip'], x['valoare'].lower()) for x in iesire}) != len(iesire):
+        raise EroareCorp('surse: aceeasi sursa de doua ori')
     return iesire
+
+
+def _surse_sistem(v):
+    return _surse(v, SURSE_SISTEM_MAX)
+
+
+def _stare_surse(v):
+    """`surse` din PUT .../rulare: [{valoare, ok, articole?, eroare?}] -> lista validata. Ce a citit rulantul la rularea asta."""
+    if not isinstance(v, list) or len(v) > SURSE_SISTEM_MAX:
+        raise EroareCorp('surse trebuie sa fie o lista de cel mult %d surse' % SURSE_SISTEM_MAX)
+    iesire = []
+    for i, s in enumerate(v):
+        cale = 'surse[%d]' % i
+        _obiect_cu(s, cale, CAMPURI_STARE_SURSA)
+        if not isinstance(s.get('ok'), bool):
+            raise EroareCorp('%s.ok trebuie sa fie true sau false' % cale)
+        x = {'valoare': _text(s.get('valoare'), cale + '.valoare', 1, SURSA_URL_MAX), 'ok': s['ok']}
+        if s.get('articole') is not None:
+            x['articole'] = _intreg(s['articole'], cale + '.articole', 0, 10 ** 5)
+        if s.get('eroare') is not None:
+            x['eroare'] = _text(s['eroare'], cale + '.eroare', 1, STARE_SURSA_EROARE_MAX, control=False)[:STARE_SURSA_EROARE_MAX]
+        iesire.append(x)
+    return iesire
+
+
+def strange_surse(vechi, raport, la):
+    """Starea surselor de pastrat in `rulare.surse`: {valoare: {la, ok, articole, eroare, ultima_ok}}. `ultima_ok` ramane de la rularea
+    in care sursa a raspuns ultima oara, deci Torqa poate spune „nu raspunde din joi”. Sursele care nu apar in raport raman ca erau."""
+    nou = {k: dict(v) for k, v in (vechi or {}).items() if isinstance(k, str) and isinstance(v, dict)}
+    for s in raport:
+        x = {'la': la, 'ok': s['ok'], 'articole': s.get('articole'), 'eroare': None if s['ok'] else s.get('eroare'),
+             'ultima_ok': la if s['ok'] else (nou.get(s['valoare']) or {}).get('ultima_ok')}
+        nou[s['valoare']] = x
+    return nou
 
 
 def _sectiuni(v):
@@ -275,6 +332,8 @@ def _stare_rulare(corp):
         rulare['eroare'] = _text(corp['eroare'], 'eroare', 1, EROARE_RULARE_MAX, control=False)
     elif 'eroare' in corp:
         rulare['eroare'] = None
+    if corp.get('surse') is not None:
+        rulare['surse'] = _stare_surse(corp['surse'])     # raportul; `pune_rulare` il strange peste starea veche
     return rulare
 
 
@@ -391,8 +450,10 @@ def update_sablon(id_):
             return _eroare('Sablon inexistent', 404)
         validatori = {'nume': _nume, 'cerinta': _cerinta, 'fereastra_ore': _fereastra, 'program': _program, 'ordine': _ordine,
                       'tip': _tip}
-        if not curent['sistem']:
-            validatori.update(surse=_surse, sectiuni=_sectiuni)       # ale sablonului sistem vin din nota din vault: se ignora
+        if curent['sistem']:
+            validatori['surse'] = _surse_sistem                       # editia zilei: sursele din Torqa (2026-12-13); sectiunile raman ale notei
+        else:
+            validatori.update(surse=_surse, sectiuni=_sectiuni)
         schimbari = {}
         try:
             for camp, validator in validatori.items():
@@ -460,8 +521,10 @@ def ruleaza_sablon(id_):
         if rulare.get('stare') == 'lucreaza' and la is not None and acum - la < RULARE_VECHIME_MAX:
             conn.rollback()
             return _eroare('Ruleaza deja', 409)
-        cursor.execute('UPDATE sabloane_stiri SET cerut_la = ?, rulare = ? WHERE id = ?',
-                       (_z(acum), _json({'stare': 'asteapta', 'la': _z(acum)}), id_))
+        noua = {'stare': 'asteapta', 'la': _z(acum)}
+        if isinstance(rulare.get('surse'), dict):
+            noua['surse'] = rulare['surse']                  # starea surselor trece peste rulari
+        cursor.execute('UPDATE sabloane_stiri SET cerut_la = ?, rulare = ? WHERE id = ?', (_z(acum), _json(noua), id_))
         conn.commit()
         return jsonify(_citeste(cursor, id_))
     finally:
@@ -479,14 +542,21 @@ def pune_rulare(id_):
     except EroareCorp as e:
         return _eroare(str(e), 400)
     rulare['la'] = _z(_acum())
+    raport = rulare.pop('surse', None)
     conn = get_db()
     try:
         cursor = conn.cursor()
-        cursor.execute('UPDATE sabloane_stiri SET rulare = ? WHERE id = ?', (_json(rulare), id_))
-        gasit = cursor.rowcount
-        conn.commit()
-        if not gasit:
+        cursor.execute('BEGIN IMMEDIATE')                 # starea veche a surselor se citeste si se scrie in aceeasi tranzactie
+        curent = _citeste(cursor, id_)
+        if curent is None:
+            conn.rollback()
             return _eroare('Sablon inexistent', 404)
+        vechi = curent['rulare'].get('surse') if isinstance(curent['rulare'].get('surse'), dict) else {}
+        surse = strange_surse(vechi, raport, rulare['la']) if raport is not None else vechi
+        if surse:
+            rulare['surse'] = surse
+        cursor.execute('UPDATE sabloane_stiri SET rulare = ? WHERE id = ?', (_json(rulare), id_))
+        conn.commit()
         return jsonify(_citeste(cursor, id_))
     finally:
         conn.close()
