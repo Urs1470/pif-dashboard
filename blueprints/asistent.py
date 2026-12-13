@@ -39,6 +39,11 @@
 # DOAR sub aceeasi blocare ca firul, iar fiecare scriere a firului matura fisierele fara mesaj: un mesaj scos la plafon nu
 # lasa fisier orfan, oricum ar fi curse PUT-ul si scrierea firului.
 #
+# v1.27 (propunerile regandite; Knowledge references/decizii/2026-12-13-propunerile-lui-torq.md): `propunere` poate purta `dovada {sursa <= 20, text <= 160}` (de la
+# ce a pornit Torq; `null` cand lipseste), `POST .../carduri/<card_id>` primeste si `raspuns: maine` (propunerea revine in brieful zilei urmatoare; mesajul lui Ion
+# poarta `card.raspuns: maine`, iar conducatorul o repune in asteptare fara tura de model), iar `POST .../carduri/<card_id>/vazut` noteaza pe card `vazut` (momentul
+# in care Torqa a avut propunerea pe ecran; prima cerere castiga, fara mesaj in fir). Cardul din vedere poarta mereu `vazut` (null). `capabilitati`: `propuneri`.
+# Aditiv, fara schema: un Torqa vechi ignora cheile noi si nu trimite `maine`.
 # v1.3 (live): `PUT /api/asistent/fir/<id>/live` (token de masina) pune textul cumulat al raspunsului la mesajul lui Ion
 # `<id>`; Torqa il arata cat se scrie: `GET .../live` (polling, Android: CapacitorHttp nu face stream; `?dupa=<seq>` da 204
 # cand nu s-a schimbat nimic) si `GET .../live/flux` (SSE, web). Un flux tine un worker sync cat dureaza, deci are plafoane
@@ -277,7 +282,9 @@ MAX_SURSE, MAX_ID_SURSA, MAX_TITLU_SURSA, MAX_COD_SURSA = 20, 400, 140, 40
 MAX_LINIE_SURSA = 10 ** 7
 MAX_CARDURI, MAX_CARD_ID, MAX_CARD_TITLU, MAX_CARD_TEXT = 5, 40, 80, 400
 MAX_ACTIUNE_CARD, MAX_DESCRIERE_CARD, MAX_MOTIV_CARD = 40, 200, 200
-RASPUNSURI_CARD = ('da', 'nu')
+MAX_SURSA_DOVADA, MAX_TEXT_DOVADA = 20, 160             # v1.27: de la ce a pornit propunerea
+RASPUNSURI_CARD = ('da', 'nu', 'maine')                 # v1.27: `maine` = propunerea revine in brieful zilei urmatoare
+PREFIX_RASPUNS_CARD = {'da': 'Da: ', 'nu': 'Nu: ', 'maine': 'Mâine: '}
 MAX_ATASAMENT = 10 * 1024 * 1024                    # v1.7: octeti pe fisier
 MARGINA_MULTIPART = 64 * 1024                       # antetele si delimitatorii formularului, peste fisier
 ATASAMENTE_PE_ORA = 20
@@ -311,7 +318,7 @@ EXTENSII_DE_INLOCUIT = frozenset(EXTENSII_ATASAMENT.values()) | EXTENSII_REFUZAT
     'jpeg', 'jpe', 'jfif', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'xls', 'xlsm', 'xlsb', 'xltx', 'ods', 'doc', 'docm', 'dotx', 'odt', 'rtf', 'ppt',
     'pptm', 'ppsx', 'odp', 'markdown', 'text', 'log', 'tsv', 'json', 'xml', 'zip', 'wave', 'oga', 'opus', 'aac', 'm4v', 'mov', 'mkv'))
 SEMNE_MARCAJ = (b'<!doctype html', b'<html', b'<head', b'<body', b'<script', b'<svg')   # un text care incepe asa e HTML/SVG, nu text (415)
-CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme')   # v1.7-v1.25: ce stie serverul; clientul se poarta dupa lista
+CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri')   # v1.7-v1.27: ce stie serverul; clientul se poarta dupa lista
 RANDURI_VOCE_PE_CERERE = 50                         # v1.8: transcrierea vocala
 RANDURI_VOCE_PE_ORA = 300
 MAX_TEXT_VOCE = 2000
@@ -374,7 +381,8 @@ CAMPURI_FIR_ION = frozenset(('cine', 'text', 'sursa', 'raspuns_la', 'ref', 'tint
 CAMPURI_PAS = frozenset(('unealta', 'eticheta'))
 CAMPURI_SURSA_RASPUNS = frozenset(('tip', 'id', 'titlu', 'pagina', 'linie', 'familie', 'cod'))   # v1.24: o sursa a raspunsului (nu `CAMPURI_SURSA`, care e a registrului)
 CAMPURI_CARD = frozenset(('id', 'titlu', 'text', 'propunere'))
-CAMPURI_PROPUNERE = frozenset(('actiune', 'descriere'))
+CAMPURI_PROPUNERE = frozenset(('actiune', 'descriere', 'dovada'))
+CAMPURI_DOVADA = frozenset(('sursa', 'text'))
 CAMPURI_RASPUNS_CARD = frozenset(('raspuns', 'motiv'))
 CAMPURI_VOCE = frozenset(('conversatie', 'randuri'))
 CAMPURI_RAND_VOCE = frozenset(('n', 'cine', 'text'))
@@ -876,7 +884,8 @@ def _surse(corp, cale):
 def _carduri(corp, cale):
     """v1.10: 1-5 carduri {id 1-40 din A-Za-z0-9_-, titlu 1-80, text 1-400, propunere?: {actiune 1-40 din a-z0-9_-, descriere 1-200}}, id-uri
     unice, fara caractere de control, camp necunoscut = 400. `propunere` lipsa sau null = cardul doar informeaza (fara da/nu). Se stocheaza cu
-    `raspuns: null` si cu toate cheile (`propunere` null cand lipseste)."""
+    `raspuns: null` si cu toate cheile (`propunere` null cand lipseste). v1.27: `propunere.dovada?: {sursa 1-20, text 1-160}` (de la ce a pornit), stocata
+    `null` cand lipseste."""
     lista = _lista(corp, 'carduri', cale, MAX_CARDURI)
     if not lista:
         raise EroareCorp('%s.carduri: minimum 1 card' % cale)
@@ -903,7 +912,16 @@ def _carduri(corp, cale):
                 raise EroareCorp('%s.actiune: 1-%d de caractere din a-z0-9_- (un fel de propunere, ex. curata-inbox)' % (pc, MAX_ACTIUNE_CARD))
             descriere = _text(p, 'descriere', pc, MAX_DESCRIERE_CARD, nevid=True).strip()
             _fara_control(descriere, '%s.descriere' % pc)
-            propunere = {'actiune': actiune, 'descriere': descriere}
+            dovada = None
+            if p.get('dovada') is not None:
+                dc = '%s.dovada' % pc
+                d = _obiect(p['dovada'], dc, CAMPURI_DOVADA)
+                dovada = {'sursa': _text(d, 'sursa', dc, MAX_SURSA_DOVADA, nevid=True).strip(), 'text': _text(d, 'text', dc, MAX_TEXT_DOVADA, nevid=True).strip()}
+                if not dovada['sursa'] or not dovada['text']:
+                    raise EroareCorp('%s: sursa si text nu pot fi goale' % dc)
+                for k in ('sursa', 'text'):
+                    _fara_control(dovada[k], '%s.%s' % (dc, k))
+            propunere = {'actiune': actiune, 'descriere': descriere, 'dovada': dovada}
         carduri.append({'id': id_, 'titlu': titlu, 'text': text, 'propunere': propunere, 'raspuns': None})
     return carduri
 
@@ -1192,10 +1210,14 @@ def _id_mesaj(fir):
 
 
 def _card(c):
-    """Cardul din fisier -> forma din contract (v1.10): cheile fixe, `propunere` si `raspuns` null cand lipsesc."""
-    return {'id': c.get('id'), 'titlu': c.get('titlu'), 'text': c.get('text'),
-            'propunere': c.get('propunere') if isinstance(c.get('propunere'), dict) else None,
-            'raspuns': c.get('raspuns') if isinstance(c.get('raspuns'), dict) else None}
+    """Cardul din fisier -> forma din contract (v1.10): cheile fixe, `propunere` si `raspuns` null cand lipsesc. v1.27: `propunere.dovada` (null la un card
+    de dinainte) si `vazut` (momentul in care a fost pe ecran, sau null)."""
+    prop = c.get('propunere') if isinstance(c.get('propunere'), dict) else None
+    if prop is not None:
+        prop = dict(prop, dovada=prop.get('dovada') if isinstance(prop.get('dovada'), dict) else None)
+    return {'id': c.get('id'), 'titlu': c.get('titlu'), 'text': c.get('text'), 'propunere': prop,
+            'raspuns': c.get('raspuns') if isinstance(c.get('raspuns'), dict) else None,
+            'vazut': c.get('vazut') if isinstance(c.get('vazut'), str) else None}
 
 
 def _mesaj(r, cu_detalii):
@@ -3237,7 +3259,7 @@ def post_fir():
 @asistent_bp.route('/api/asistent/fir/<id_>/carduri/<card_id>', methods=['POST'])
 @login_required
 def post_card(id_, card_id):
-    """v1.10: Ion raspunde la propunerea unui card din brief: {raspuns: da|nu, motiv?: <=200 (doar la nu)}. Sesiune, token de dispozitiv sau de
+    """v1.10: Ion raspunde la propunerea unui card din brief: {raspuns: da|nu|maine (v1.27), motiv?: <=200 (doar la nu)}. Sesiune, token de dispozitiv sau de
     masina. Pe card se pune `raspuns {valoare, ts, motiv}`, iar in aceeasi scriere intra un mesaj al lui Ion (`stare: nou`, `raspuns_la` = brief,
     `card {mesaj, id, raspuns, actiune, descriere, motiv}`), pe care il preia conducatorul ca pe orice mesaj (nu intra in cele 30 pe ora).
     404: mesajul sau cardul nu exista; 409: cardul n-are propunere sau a primit deja alt raspuns. Acelasi raspuns a doua oara: 200 cu
@@ -3270,13 +3292,13 @@ def post_card(id_, card_id):
                 return _eroare(404, 'cardul nu exista')
             prop = card.get('propunere')
             if not isinstance(prop, dict):
-                return _eroare(409, 'cardul nu are propunere (nu se raspunde da sau nu)')
+                return _eroare(409, 'cardul nu are propunere (nu se raspunde da, nu sau maine)')
             deja = card.get('raspuns')
             if isinstance(deja, dict):
                 if deja.get('valoare') == valoare:
                     return jsonify({'id': deja.get('mesaj'), 'raspuns': {k: deja.get(k) for k in ('valoare', 'ts', 'motiv')}, 'repetat': True})
                 return _eroare(409, 'cardul a primit deja raspunsul %s' % deja.get('valoare'))
-            text = ('Da: ' if valoare == 'da' else 'Nu: ') + prop['descriere']
+            text = PREFIX_RASPUNS_CARD[valoare] + prop['descriere']
             if motiv:
                 text += ' (%s)' % motiv
             ion = {'id': _id_mesaj(fir), 'ts': _z(acum), 'cine': 'ion', 'tip': 'mesaj', 'titlu': None,
@@ -3293,6 +3315,33 @@ def post_card(id_, card_id):
         logger.exception('Asistent: scrierea firului a esuat')
         return _eroare(500, 'Eroare pe disc la salvarea raspunsului.')
     return jsonify({'id': ion['id'], 'raspuns': {k: card['raspuns'][k] for k in ('valoare', 'ts', 'motiv')}}), 201
+
+
+@asistent_bp.route('/api/asistent/fir/<id_>/carduri/<card_id>/vazut', methods=['POST'])
+@login_required
+def post_card_vazut(id_, card_id):
+    """v1.27: Torqa spune ca propunerea cardului a fost pe ecran. Sesiune sau orice Bearer valid; corpul nu conta. Pe card se pune `vazut` (momentul primei
+    cereri) si atat: fara mesaj in fir, fara push. Idempotent: a doua cerere pastreaza primul moment. 404: mesajul sau cardul nu exista; 409: cardul n-are
+    propunere. Raspuns 200 {id, card, vazut}. Asistentul citeste `vazut` din vedere: de acolo curg cele 48 de ore pana la „ignorata”."""
+    if not _RE_MSG.fullmatch(id_) or not _RE_CARD_ID.fullmatch(card_id):
+        return _eroare(404, 'cardul nu exista')
+    try:
+        with _fir_scriere() as fir:
+            brief = fir.rand(id_)
+            carduri = brief.get('carduri') if brief is not None and brief.get('cine') == 'asistent' else None
+            card = next((c for c in carduri if isinstance(c, dict) and c.get('id') == card_id), None) if isinstance(carduri, list) else None
+            if card is None:
+                return _eroare(404, 'cardul nu exista')
+            if not isinstance(card.get('propunere'), dict):
+                return _eroare(409, 'cardul nu are propunere')
+            if not isinstance(card.get('vazut'), str):
+                card['vazut'] = _z(_acum())
+                fir.salveaza(brief)
+            ts = card['vazut']
+    except _ERORI_STOCARE:
+        logger.exception('Asistent: scrierea firului a esuat')
+        return _eroare(500, 'Eroare pe disc la salvarea momentului.')
+    return jsonify({'id': id_, 'card': card_id, 'vazut': ts})
 
 
 @asistent_bp.route('/api/asistent/fir/<id_>/oprire', methods=['POST'])

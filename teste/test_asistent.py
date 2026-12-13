@@ -388,7 +388,7 @@ class Vedere(Baza):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
                              'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol'],
-                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme'],
+                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri'],
                              'fir_rev': 0, 'fir_delta': False,
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
                              'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False, 'ultimele': [], 'erori': []},
@@ -5139,7 +5139,7 @@ class CapabilitatiV17(Baza):
     def test_get_anunta_capabilitatile_si_pastreaza_ref_tipuri(self):
         for token in (DEVICE, FULL):
             v = self.vedere(token)
-            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme'])
+            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri'])
             self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol'])
 
     def test_un_client_vechi_scrie_ca_inainte(self):
@@ -6129,10 +6129,67 @@ class CarduriV110(Baza):
         m = self.mesaj(mid)
         self.assertEqual([c['id'] for c in m['carduri']], ['azi', 'p1', 'p2'])
         self.assertEqual(m['carduri'][0], {'id': 'azi', 'titlu': 'Ce te asteapta azi', 'text': 'Doua taskuri cu termen azi.',
-                                           'propunere': None, 'raspuns': None})
-        self.assertEqual(m['carduri'][1]['propunere'], {'actiune': 'curata-inbox', 'descriere': 'Arhivez stirile vechi din inbox'})
+                                           'propunere': None, 'raspuns': None, 'vazut': None})
+        self.assertEqual(m['carduri'][1]['propunere'], {'actiune': 'curata-inbox', 'descriere': 'Arhivez stirile vechi din inbox', 'dovada': None})
         self.assertIsNone(m['card'])
         self.assertIn('carduri', self.vedere()['capabilitati'])
+
+    # ---- v1.27: dovada, „Mâine”, vazut
+
+    DOVADA = {'sursa': 'Inbox', 'text': '40 de stiri mai vechi de o luna'}
+
+    def cu_dovada(self, dovada):
+        return [dict(self.CARDURI[1], propunere=dict(self.CARDURI[1]['propunere'], dovada=dovada))]
+
+    def vazut(self, mid, card, token=DEVICE):
+        return self.client.post('/api/asistent/fir/%s/carduri/%s/vazut' % (mid, card), json={}, headers=self.h(token))
+
+    def test_dovada_se_stocheaza_pe_propunere_si_propuneri_e_in_capabilitati(self):
+        mid = self.brief(self.cu_dovada(dict(self.DOVADA, sursa='  Inbox ')))
+        self.assertEqual(self.mesaj(mid)['carduri'][0]['propunere']['dovada'], self.DOVADA)
+        self.assertIn('propuneri', self.vedere()['capabilitati'])
+
+    def test_dovada_invalida_da_400_cu_calea(self):
+        for nume, dovada, cale in (('fara text', {'sursa': 'Inbox'}, 'propunere.dovada.text'), ('sursa lunga', {'sursa': 'x' * 21, 'text': 'y'}, 'dovada.sursa'),
+                                   ('text lung', {'sursa': 'x', 'text': 'y' * 161}, 'dovada.text'), ('camp in plus', dict(self.DOVADA, ref='t1'), 'dovada'),
+                                   ('goala', {'sursa': ' ', 'text': 'y'}, 'dovada'), ('nu e obiect', 'Inbox', 'dovada')):
+            with self.subTest(nume):
+                r = self.scrie_asistent(tip='brief', text='x', carduri=self.cu_dovada(dovada))
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                self.assertIn(cale, r.get_json()['error'])
+
+    def test_maine_pune_raspunsul_pe_card_si_mesajul_in_coada(self):
+        mid = self.brief()
+        r = self.raspunde(mid, 'p1', 'maine')
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertEqual(r.get_json()['raspuns']['valoare'], 'maine')
+        ion = self.mesaj(r.get_json()['id'])
+        self.assertEqual((ion['text'], ion['stare'], ion['card']['raspuns']), ('Mâine: Arhivez stirile vechi din inbox', 'nou', 'maine'))
+        self.assertEqual(self.mesaj(mid)['carduri'][1]['raspuns']['valoare'], 'maine')
+        self.assertEqual(self.raspunde(mid, 'p1', 'maine').status_code, 200, 'dublu-tap')
+        self.assertEqual(self.raspunde(mid, 'p1', 'da').status_code, 409, 'alt raspuns dupa primul')
+        self.assertEqual(self.raspunde(mid, 'p2', 'maine', motiv='x').status_code, 400, 'motivul e doar la nu')
+
+    def test_vazut_noteaza_primul_moment_fara_mesaj_in_fir(self):
+        mid = self.brief()
+        inainte = len(self.vedere()['fir'])
+        self.assertIsNone(self.mesaj(mid)['carduri'][1]['vazut'])
+        r = self.vazut(mid, 'p1')
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        ts = r.get_json()['vazut']
+        self.assertEqual(r.get_json(), {'id': mid, 'card': 'p1', 'vazut': ts})
+        self.assertEqual(self.mesaj(mid)['carduri'][1]['vazut'], ts)
+        self.assertIsNone(self.mesaj(mid)['carduri'][2]['vazut'], 'doar cardul cerut')
+        self.assertEqual(self.vazut(mid, 'p1', token=FULL).get_json()['vazut'], ts, 'a doua cerere pastreaza primul moment')
+        self.assertEqual(len(self.vedere()['fir']), inainte, 'fara mesaj in fir')
+        self.assertEqual(self.raspunde(mid, 'p1', 'da').status_code, 201, 'vazut nu e raspuns')
+
+    def test_vazut_pe_ce_nu_exista_sau_nu_e_propunere(self):
+        mid = self.brief()
+        self.assertEqual(self.vazut(mid, 'azi').status_code, 409, 'cardul fara propunere')
+        self.assertEqual(self.vazut(mid, 'p9').status_code, 404)
+        self.assertEqual(self.vazut('m_000000', 'p1').status_code, 404)
+        self.assertEqual(self.client.post('/api/asistent/fir/%s/carduri/p1/vazut' % mid, json={}).status_code, 401)
 
     def test_mesajele_fara_carduri_au_lista_goala(self):
         self.scrie_asistent(tip='brief', text='Brief vechi')

@@ -906,6 +906,26 @@ mesajului. Ediția de știri (`loc: activitate`) ajungea astfel în System, nu �
 `idei` rămâne pe pagina Torq, care sare la Work › Suggestions: ancora `#suggestions` nu încape într-o rută de push (aplicația
 refuză `#`). Orice versiune a aplicației deschide aceste rute; exemplul din § Push FCM arată forma veche.
 
+## v1.27 (2026-12-13, aditiv): propunerile regândite (`dovada`, `maine`, `vazut`)
+
+Ion: „trebuie gândite mai bine și propunerile, cum vin și cum sunt meditate”; a ales pe card „Da, ambele părți”. Analiza și regulile sunt în
+Knowledge, `references/decizii/2026-12-13-propunerile-lui-torq.md`. Serverul primește trei lucruri, toate pe cardurile brieful-ui (v1.10):
+
+- `propunere.dovada` (opțional): `{sursa: 1–20, text: 1–160}`, de la ce a pornit Torq („Inbox”, „14 fire închise, cel mai vechi din 9 noiembrie”).
+  Câmp necunoscut sau gol: 400 cu calea. Se stochează și se servește mereu cheia (`null` când lipsește, și la cardurile de dinainte).
+- `POST /api/asistent/fir/<id>/carduri/<card_id>` primește și `raspuns: maine`: se pune pe card ca „da” și „nu” (deci e același pe toate
+  dispozitivele), iar mesajul lui Ion din coadă poartă `card.raspuns: maine` și textul „Mâine: <descrierea>”. Conducătorul repune propunerea
+  în așteptare pentru brieful zilei următoare, fără tură de model. `motiv` rămâne doar la `nu`. Același răspuns a doua oară: 200; altul: 409.
+- `POST /api/asistent/fir/<id>/carduri/<card_id>/vazut` (sesiune sau orice Bearer; corpul nu contează): pune pe card `vazut`, momentul în care
+  Torqa a avut propunerea pe ecran. Prima cerere câștigă; nu intră niciun mesaj în fir și nu pleacă push. 404 fără mesaj sau card, 409 pe un
+  card fără propunere. Răspuns `{id, card, vazut}`. Cardul din vedere poartă mereu `vazut` (`null` până atunci). Asistentul îl citește din
+  `GET /api/asistent`: cele 48 de ore până la „ignorată” curg de la `vazut`, nu de la trimiterea brieful-ui.
+
+`capabilitati` primește `propuneri`: asistentul trimite `dovada` și ține evidența „văzut” doar spre un server care o are, iar Torqa trimite
+`maine` și `vazut` la fel. Fără schemă și fără migrare. Un Torqa vechi ignoră cheile noi și ține „Tomorrow” pe dispozitiv, ca până acum.
+
+Teste: `CarduriV110` (`test_dovada_*`, `test_maine_*`, `test_vazut_*`).
+
 ## Ce nu intră
 
 - Web push în browser (desktop): nu; pagina se reîmprospătează la deschidere și la 60 s cât e vizibilă. (Web push-ul vechi, cu `pywebpush`,
