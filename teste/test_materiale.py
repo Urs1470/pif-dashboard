@@ -24,6 +24,7 @@ from blueprints import materiale
 
 PID = 'p-26-337'
 PID2 = 'p-26-088'
+PID_FIN = 'p-26-fin'    # proiectul finalizat al testelor `finalizate`: baza testului e comuna, nu-l refolosesc pe PID
 
 
 def termen(ct, art, data, cant=-1, rez='COC1', **camp):
@@ -279,7 +280,7 @@ class Materiale(CuAplicatia):
 
     def test_fara_snapshot_sau_cu_fisier_stricat_get_da_200_gol(self):
         gol = {'generat': None, 'comparat_cu': None, 'vechi': True, 'sursa': {}, 'proiecte': [], 'pontaj_mele': None,
-               'incercare': None}
+               'incercare': None, 'finalizate': []}
         self.assertEqual(self.citeste(), gol)
         os.makedirs(self.dir)
         with open(os.path.join(self.dir, 'snapshot.json'), 'w', encoding='utf-8') as fh:
@@ -379,6 +380,55 @@ class Materiale(CuAplicatia):
         self.assertEqual(self.proiect_in(j)['proiect']['client'], 'ROMKUVERT IND SRL')
         self.assertEqual(self.proiect_in(j)['proiect']['locatie'], 'Pitesti')     # E-446: Torqa o scrie sub nume
         self.assertIsNone(self.proiect_in(j, 'p-sters')['proiect'])
+
+    # ----------------------------------------------------------------------- finalizate
+    # Ion, 2026-12-14: un proiect cu PV emis se urmareste pana il inchide contabilitatea in BC (orele si costurile).
+
+    def fin(self, pid=PID_FIN, cod='26_337', **camp):
+        return {'proiect_id': pid, 'cod_proiect': cod, 'cod_bc': cod, 'status_bc': 2, 'data_finalizare': '2026-11-28',
+                'ultimul_cost': '2026-11-30', 'dupa_finalizare_eur': 243.14,
+                'linii_pontaj': [{'linie': '751', 'ore_total': 22.0, 'cost_eur': 1294.12}], **camp}
+
+    def finalizeaza(self, pid=PID_FIN):
+        r = self.client.post('/api/proiecte', json={'id': pid, 'nume': 'Service traductor', 'tip': 'Service'},
+                             headers=self.bearer())
+        self.assertIn(r.status_code, (200, 201, 409), r.get_data(as_text=True))
+        r = self.client.put('/api/proiecte/' + pid, json={'status': 'finalizat', 'data_finalizare': '2026-11-28'},
+                            headers=self.bearer())
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+
+    def test_finalizatele_trec_cu_numele_din_baza(self):
+        self.finalizeaza()
+        r = self.pune(dict(corp(proiect(PID2, '26_088')), finalizate=[self.fin()]))
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        j = self.citeste()
+        self.assertEqual([p['proiect_id'] for p in j['proiecte']], [PID2], 'finalizatul nu intra la materiale')
+        self.assertEqual(len(j['finalizate']), 1)
+        f = j['finalizate'][0]
+        self.assertEqual((f['cod_proiect'], f['dupa_finalizare_eur'], f['linii_pontaj'][0]['ore_total']), ('26_337', 243.14, 22.0))
+        self.assertEqual(f['proiect']['nume'], 'Service traductor')
+        self.assertEqual(self.citeste(DEVICE)['finalizate'][0]['proiect_id'], PID_FIN, 'dispozitivul il citeste')
+
+    def test_finalizatul_redeschis_in_dashboard_iese_din_grup(self):
+        self.finalizeaza()
+        self.pune(dict(corp(proiect(PID2, '26_088')), finalizate=[self.fin()]))
+        r = self.client.put('/api/proiecte/' + PID_FIN, json={'status': 'pregatire'}, headers=self.bearer())
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(self.citeste()['finalizate'], [])
+
+    def test_fara_finalizate_GET_da_lista_goala(self):
+        self.pune(corp(proiect()))
+        self.assertNotIn('finalizate', json.loads(self.fisier('snapshot.json').decode('utf-8')))
+        self.assertEqual(self.citeste()['finalizate'], [])
+
+    def test_finalizate_gresite_dau_400_cu_calea(self):
+        for gresit, cale in (('x', 'finalizate'), ([1], 'finalizate[0]'), ([{'cod_proiect': '26_1'}], 'finalizate[0].proiect_id'),
+                             ([self.fin(), self.fin()], 'finalizate[1].proiect_id'),
+                             ([self.fin(linii_pontaj='x')], 'finalizate[0].linii_pontaj')):
+            with self.subTest(cale=cale):
+                r = self.pune(dict(corp(proiect()), finalizate=gresit))
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                self.assertIn(cale, r.get_data(as_text=True))
 
     def test_proiectul_inchis_dupa_colectare_iese_din_lista_pe_loc(self):
         # Ion, 2026-12-09: a inchis proiectul, iar lista de materiale l-a pastrat pana la colectarea urmatoare (in delegatie, zile)

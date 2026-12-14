@@ -245,9 +245,38 @@ def _pontaj_mele(corp):
     return {'de_la': v['de_la'], 'pana_la': v['pana_la'], 'zile': zile}
 
 
+def _finalizate(corp):
+    """`finalizate` (optional, la varf): proiectele cu PV emis pe care contabilitatea nu le-a inchis inca in BC.
+    Colectorul trimite doar orele si costurile lor (fara materiale, deci fara alerte); se urmaresc pana la
+    `Job.Status` = 3 in BC (Ion, 2026-12-14). Campurile in plus se pastreaza. None cand lipseste."""
+    v = corp.get('finalizate')
+    if v is None:
+        return None
+    if not isinstance(v, list):
+        raise EroareCorp('finalizate: trebuie sa fie o lista')
+    if len(v) > MAX_PROIECTE:
+        raise EroareCorp('finalizate: maximum %d' % MAX_PROIECTE)
+    iesire, vazute = [], set()
+    for ix, p in enumerate(v):
+        cale = 'finalizate[%d]' % ix
+        if not isinstance(p, dict):
+            raise EroareCorp('%s: trebuie sa fie obiect' % cale)
+        pid = p.get('proiect_id')
+        if not isinstance(pid, str) or not _RE_ID.fullmatch(pid):
+            raise EroareCorp('%s.proiect_id: id-ul din /api/proiecte (1-64 de caractere A-Z a-z 0-9 _ -)' % cale)
+        if pid in vazute:
+            raise EroareCorp('%s.proiect_id: duplicat in snapshot' % cale)
+        vazute.add(pid)
+        _text(p, 'cod_proiect', cale, obligatoriu=True)
+        q = dict(p)
+        q['linii_pontaj'] = _lista(p, 'linii_pontaj', cale)
+        iesire.append(q)
+    return iesire
+
+
 def valideaza_snapshot(corp):
     """Corpul JSON -> snapshot de scris (campurile in plus ale proiectelor se pastreaza, sectiunile
-    lipsa devin []; la varf trec doar `generat`, `sursa`, `proiecte` si `pontaj_mele`), sau EroareCorp
+    lipsa devin []; la varf trec doar `generat`, `sursa`, `proiecte`, `pontaj_mele` si `finalizate`), sau EroareCorp
     cu calea campului. Nu scrie nimic."""
     if not isinstance(corp, dict):
         raise EroareCorp('corpul trebuie sa fie un obiect JSON')
@@ -286,6 +315,9 @@ def valideaza_snapshot(corp):
     pontaj = _pontaj_mele(corp)
     if pontaj is not None:
         rezultat['pontaj_mele'] = pontaj
+    finalizate = _finalizate(corp)
+    if finalizate is not None:
+        rezultat['finalizate'] = finalizate
     return rezultat
 
 
@@ -882,13 +914,15 @@ def vedere(curent, anterior, acum=None, bife=None, vazute=None):
     """Raspunsul GET din cele doua snapshot-uri (oricare poate fi None) si bifele manuale
     ({proiect_id: {cod_bc: {stare, la}}}, vezi `aplica_bife`). `vazute`: alertele luate in seama (`aplica_vazute`)."""
     if curent is None:
-        return {'generat': None, 'comparat_cu': None, 'vechi': True, 'sursa': {}, 'proiecte': [], 'pontaj_mele': None}
+        return {'generat': None, 'comparat_cu': None, 'vechi': True, 'sursa': {}, 'proiecte': [], 'pontaj_mele': None,
+                'finalizate': []}
     prev_pe_id = {}
     if anterior is not None:
         for p in anterior.get('proiecte', []):
             if isinstance(p, dict) and isinstance(p.get('proiect_id'), str):
                 prev_pe_id[p['proiect_id']] = p
-    din_baza = _date_proiecte([p['proiect_id'] for p in curent['proiecte']])
+    fin = [p for p in (curent.get('finalizate') or []) if isinstance(p, dict) and isinstance(p.get('proiect_id'), str)]
+    din_baza = _date_proiecte([p['proiect_id'] for p in curent['proiecte']] + [p['proiect_id'] for p in fin])
     proiecte = []
     for p in curent['proiecte']:
         # un proiect inchis dupa colectare iese din lista acum, nu la urmatoarea colectare (care poate intarzia zile, in delegatie)
@@ -909,6 +943,9 @@ def vedere(curent, anterior, acum=None, bife=None, vazute=None):
         'sursa': curent.get('sursa') or {},
         'proiecte': proiecte,
         'pontaj_mele': curent.get('pontaj_mele'),     # trece neschimbat; None cand colectorul nu l-a trimis
+        # finalizatele inca deschise in BC; unul redeschis in dashboard intre timp apare la urmatoarea colectare in `proiecte`
+        'finalizate': [dict(p, proiect=din_baza.get(p['proiect_id'])) for p in fin
+                       if (din_baza.get(p['proiect_id']) or {}).get('status') in STATUS_INCHIS],
     }
 
 
