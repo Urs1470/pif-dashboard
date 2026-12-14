@@ -28,6 +28,13 @@
 # noua (`mentine_bife`). Aceeasi colectare scoate bifele articolelor si proiectelor iesite din snapshot.
 # Decizia: docs/decizii/2026-11-25-materiale-bifa.md.
 #
+# Alertele luate in seama (2026-12-14): Ion bifeaza in Torqa o alerta ca vazuta (`PUT /api/materiale/alerta`), ca sa
+# iasa din lista. Marcajele stau tot in `app_settings`, cheia `materiale_alerte_vazute` ({proiect_id: {"tip|ref":
+# {la, semn}}}); `GET /api/materiale` pune `vazuta: {la}` pe alerta cat ea spune acelasi lucru (`semn_alerta`: la
+# alertele de livrare lista de materiale cu termenele, la celelalte nimic, cheia `tip|ref` ajunge). O alerta al carei
+# continut s-a schimbat reapare; una disparuta din colectare isi pierde marcajul (`mentine_vazute`), deci daca
+# problema revine e alerta noua. Taskul alertei nu se atinge. Decizia: docs/decizii/2026-12-14-alerte-vazute.md.
+#
 # Incercarea esuata (2026-12-09): cand PC-ul de job n-are retea (in deplasare, fara VPN) sau colectarea pica, colectorul
 # raporteaza asta la `PUT /api/materiale/incercare` ({la, rezultat, mesaj}); se scrie ca `incercare.json`, langa
 # snapshot, cu acelasi scriitor atomic. `GET /api/materiale` o arata (`incercare`) doar cat e mai noua decat `generat`:
@@ -80,6 +87,7 @@ CHEIE_BIFE = 'materiale_bife'
 NIVEL_BIFA = materiale_alerte.NIVEL_BIFA
 STARI_IN_CURS = ('in_tranzit', 'confirmat', 'comandat', 'din_stoc', 'necomandat')
 MAX_CORP_BIFA = 16 * 1024
+CHEIE_VAZUTE = 'materiale_alerte_vazute'
 INCERCARE = 'incercare.json'
 MAX_CORP_INCERCARE = 4 * 1024
 MAX_MESAJ_INCERCARE = 300
@@ -661,6 +669,117 @@ def _mentine_bife_in_baza(snapshot):
         conn.close()
 
 
+# --------------------------------------------------------------------------- alertele luate in seama
+
+def cheie_alerta(a):
+    """`tip|ref`, cheia sub care se tine minte o alerta (aceeasi pereche ca id-ul taskului ei); None cand alerta n-are
+    `tip` sau `ref` text (alerte trimise de un colector vechi), deci nu se poate lua in seama."""
+    if not isinstance(a, dict):
+        return None
+    tip, ref = a.get('tip'), a.get('ref')
+    if not isinstance(tip, str) or not tip or not isinstance(ref, str) or not ref:
+        return None
+    return '%s|%s' % (tip, ref)
+
+
+def semn_alerta(a):
+    """Ce „spune" alerta, dincolo de cheie: la alertele de livrare lista de materiale cu termenele (alt material sau alt
+    termen = alta alerta; startul perioadei e deja in `ref`). La celelalte '', fiindca textul lor numara zilele scurse
+    si s-ar schimba in fiecare zi."""
+    if a.get('tip') not in TIPURI_ALERTA_START:
+        return ''
+    text = a.get('text') if isinstance(a.get('text'), str) else ''
+    return '%s|%s' % (a.get('n'), text.split(': ', 1)[1] if ': ' in text else text)
+
+
+def _forma_vazuta(v):
+    return isinstance(v, dict) and isinstance(v.get('la'), str) and isinstance(v.get('semn'), str)
+
+
+def citeste_vazute(conn=None):
+    """Marcajele din `app_settings` ({proiect_id: {"tip|ref": {la, semn}}}); {} la lipsa, text stricat sau eroare de
+    baza (se logheaza, GET-ul merge fara ele)."""
+    try:
+        if conn is None:
+            brut = get_app_setting(CHEIE_VAZUTE)
+        else:
+            rand = conn.execute('SELECT value FROM app_settings WHERE key = ?', (CHEIE_VAZUTE,)).fetchone()
+            brut = rand['value'] if rand else None
+    except sqlite3.Error:
+        logger.exception('Materiale: alertele luate in seama nu se pot citi din baza')
+        return {}
+    if not brut:
+        return {}
+    try:
+        vazute = json.loads(brut)
+    except ValueError:
+        logger.warning('Materiale: %s din app_settings nu e JSON; se ignora', CHEIE_VAZUTE)
+        return {}
+    return vazute if isinstance(vazute, dict) else {}
+
+
+def _scrie_vazute(conn, vazute):
+    conn.execute(
+        'INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) '
+        'ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+        (CHEIE_VAZUTE, json.dumps(vazute, ensure_ascii=False), datetime.now().isoformat()))
+
+
+def aplica_vazute(p, vazute_proiect):
+    """Pune `vazuta: {la}` pe alertele proiectului `p` (copia pentru GET) luate in seama si neschimbate de atunci. Se
+    cheama dupa `realinia_alerte_start`, ca semnul sa fie al alertei care se arata."""
+    if not isinstance(vazute_proiect, dict) or not isinstance(p.get('alerte'), list):
+        return
+    for a in p['alerte']:
+        v = vazute_proiect.get(cheie_alerta(a))
+        if _forma_vazuta(v) and v['semn'] == semn_alerta(a):
+            a['vazuta'] = {'la': v['la']}
+
+
+def mentine_vazute(vazute, snapshot):
+    """(vazute_noi, schimbat): marcajele puse la zi cu un snapshot nou, fara sa se scrie ceva. Pleaca marcajul unei alerte
+    care nu mai e in colectare (cauza a disparut), al uneia care spune altceva (`semn_alerta`) si al unui proiect iesit
+    din snapshot. Un proiect din snapshot fara lista `alerte` nu se atinge. Idempotent; nu modifica `vazute`."""
+    proiecte = {p['proiect_id']: p for p in snapshot.get('proiecte', [])
+                if isinstance(p, dict) and isinstance(p.get('proiect_id'), str)}
+    noi, schimbat = {}, False
+    for pid, pe_proiect in vazute.items():
+        p = proiecte.get(pid)
+        if not isinstance(pe_proiect, dict) or (p is not None and not isinstance(p.get('alerte'), list)):
+            noi[pid] = pe_proiect
+            continue
+        if p is None:
+            schimbat = True
+            continue
+        semne = {cheie_alerta(a): semn_alerta(a) for a in p['alerte'] if cheie_alerta(a)}
+        pastrate = {k: v for k, v in pe_proiect.items()
+                    if not _forma_vazuta(v) or semne.get(k) == v['semn']}
+        if len(pastrate) != len(pe_proiect):
+            schimbat = True
+        if pastrate:
+            noi[pid] = pastrate
+    return noi, schimbat
+
+
+def _mentine_vazute_in_baza(snapshot):
+    """Scrie in `app_settings` ce da `mentine_vazute` pentru snapshot-ul tocmai scris, intr-o tranzactie (ca la bife). O
+    eroare de baza se logheaza si nu strica colectarea: la citire un marcaj nepotrivit se ignora oricum."""
+    conn = get_db()
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        vazute = citeste_vazute(conn)
+        if vazute:
+            noi, schimbat = mentine_vazute(vazute, snapshot)
+            if schimbat:
+                _scrie_vazute(conn, noi)
+        conn.commit()
+    except sqlite3.Error:
+        conn.rollback()
+        logger.exception('Materiale: alertele luate in seama nu s-au putut pune la zi dupa colectare')
+    finally:
+        conn.close()
+
+
 def _nivel(stare):
     return NIVEL_BIFA.get(stare, 0) if isinstance(stare, str) else 0
 
@@ -759,9 +878,9 @@ def realinia_alerte_start(p, bife_proiect=None):
     p['alerte'] = [a for a in alerte if not (isinstance(a, dict) and a.get('tip') in TIPURI_ALERTA_START)] + noi
 
 
-def vedere(curent, anterior, acum=None, bife=None):
+def vedere(curent, anterior, acum=None, bife=None, vazute=None):
     """Raspunsul GET din cele doua snapshot-uri (oricare poate fi None) si bifele manuale
-    ({proiect_id: {cod_bc: {stare, la}}}, vezi `aplica_bife`)."""
+    ({proiect_id: {cod_bc: {stare, la}}}, vezi `aplica_bife`). `vazute`: alertele luate in seama (`aplica_vazute`)."""
     if curent is None:
         return {'generat': None, 'comparat_cu': None, 'vechi': True, 'sursa': {}, 'proiecte': [], 'pontaj_mele': None}
     prev_pe_id = {}
@@ -780,6 +899,7 @@ def vedere(curent, anterior, acum=None, bife=None):
         aplica_bife(q, bife_proiect)
         if (curent.get('sursa') or {}).get('alerte') == 'server':
             realinia_alerte_start(q, bife_proiect)
+        aplica_vazute(q, vazute.get(p['proiect_id']) if isinstance(vazute, dict) else None)
         q['proiect'] = din_baza.get(p['proiect_id'])        # None: proiect sters intre timp
         proiecte.append(q)
     return {
@@ -854,6 +974,7 @@ def put_materiale():
             conn.close()
         return jsonify({'error': 'Eroare pe disc la salvarea snapshot-ului.'}), 500
     _mentine_bife_in_baza(snapshot)                # bifele expirate si orfane, dupa ce snapshot-ul nou e pe disc
+    _mentine_vazute_in_baza(snapshot)              # la fel alertele luate in seama: cele disparute sau schimbate
     raspuns = {'ok': True, 'proiecte': len(snapshot['proiecte']), 'rotit': rotit}
     if pe_server:
         raspuns['alerte'] = sum(len(p['alerte']) for p in snapshot['proiecte'])
@@ -876,7 +997,8 @@ def get_materiale():
     colectorului cat e mai noua decat `generat`, altfel null (`incercare_de_aratat`)."""
     curent, _ = _citeste(CURENT)
     anterior, _ = _citeste(ANTERIOR) if curent is not None else (None, None)
-    raspuns = vedere(curent, anterior, bife=citeste_bife() if curent is not None else None)
+    raspuns = vedere(curent, anterior, bife=citeste_bife() if curent is not None else None,
+                     vazute=citeste_vazute() if curent is not None else None)
     raspuns['incercare'] = incercare_de_aratat(curent)
     return jsonify(raspuns)
 
@@ -998,3 +1120,73 @@ def put_bifa():
     finally:
         conn.close()
     return jsonify({'ok': True, 'bifa': rezultat})
+
+
+def _eroare_alerta(mesaj, status):
+    logger.warning('Materiale: alerta luata in seama respinsa (%d): %s', status, mesaj)
+    return jsonify({'error': mesaj}), status
+
+
+@materiale_bp.route('/api/materiale/alerta', methods=['PUT'])
+@login_required
+def put_alerta():
+    """Ion ia in seama o alerta din Materials, sau o aduce inapoi: `{proiect_id, tip, ref, vazuta: true|false}`, cu `tip`
+    si `ref` cum le da `GET /api/materiale` pe alerta. Aceeasi autentificare ca bifa (sesiune, `PIF_API_TOKEN` sau
+    tokenul de dispozitiv). 400 cu numele campului la corp invalid; 409 la `vazuta: true` cand alerta nu e in ce arata
+    GET-ul acum. `false` e 200 si fara marcaj. Idempotent: a doua oara pe aceeasi alerta neschimbata pastreaza ora
+    `la`. Nu atinge snapshot-ul si nici taskul alertei. Raspuns: {ok: true, vazuta: {la} | null}."""
+    if request.content_length is not None and request.content_length > MAX_CORP_BIFA:
+        return jsonify({'error': 'corp prea mare'}), 413
+    corp = request.get_json(silent=True)
+    if not isinstance(corp, dict):
+        return _eroare_alerta('Body JSON invalid sau lipsa', 400)
+    pid, tip, ref, vazuta = corp.get('proiect_id'), corp.get('tip'), corp.get('ref'), corp.get('vazuta')
+    if not isinstance(pid, str) or not _RE_ID.fullmatch(pid):
+        return _eroare_alerta('proiect_id: id-ul din /api/proiecte (1-64 de caractere A-Z a-z 0-9 _ -)', 400)
+    for nume, val in (('tip', tip), ('ref', ref)):
+        if not isinstance(val, str) or not val.strip() or len(val) > MAX_TEXT:
+            return _eroare_alerta('%s: text nevid, cel mult %d de caractere' % (nume, MAX_TEXT), 400)
+    if not isinstance(vazuta, bool):
+        return _eroare_alerta('vazuta: true sau false', 400)
+    cheie = '%s|%s' % (tip, ref)
+
+    semn = None
+    if vazuta:
+        curent, _ = _citeste(CURENT)
+        anterior, _ = _citeste(ANTERIOR) if curent is not None else (None, None)
+        proiect = next((p for p in vedere(curent, anterior, bife=citeste_bife())['proiecte']
+                        if p.get('proiect_id') == pid), None) if curent is not None else None
+        alerta = next((a for a in (proiect or {}).get('alerte') or [] if cheie_alerta(a) == cheie), None)
+        if alerta is None:
+            return _eroare_alerta('alerta nu e in colectarea curenta a proiectului', 409)
+        semn = semn_alerta(alerta)
+
+    conn = get_db()
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        vazute = citeste_vazute(conn)
+        pe_proiect = vazute.get(pid) if isinstance(vazute.get(pid), dict) else {}
+        existenta = pe_proiect.get(cheie)
+        if not vazuta:
+            rezultat, schimbat = None, cheie in pe_proiect
+            pe_proiect.pop(cheie, None)
+        elif _forma_vazuta(existenta) and existenta['semn'] == semn:
+            rezultat, schimbat = {'la': existenta['la']}, False
+        else:
+            rezultat = {'la': _acum().astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
+            pe_proiect[cheie] = dict(rezultat, semn=semn)
+            schimbat = True
+        if schimbat:
+            if pe_proiect:
+                vazute[pid] = pe_proiect
+            else:
+                vazute.pop(pid, None)
+            _scrie_vazute(conn, vazute)
+        conn.commit()
+    except sqlite3.OperationalError:
+        conn.rollback()
+        logger.exception('Materiale: baza ocupata la scrierea alertei luate in seama')
+        return jsonify({'error': 'Baza de date e ocupata; reincearca.'}), 503
+    finally:
+        conn.close()
+    return jsonify({'ok': True, 'vazuta': rezultat})

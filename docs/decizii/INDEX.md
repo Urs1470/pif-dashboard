@@ -16,6 +16,7 @@ toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
 ## 2026-12-13
 
+- [2026-12-14 Alertele materialelor luate în seamă: `PUT /api/materiale/alerta`](2026-12-14-alerte-vazute.md) — Ion bifează în Torqa o alertă ca văzută (`vazuta: true|false`); marcajul stă în `app_settings`, cheia `materiale_alerte_vazute`, pe cheia `tip|ref` plus un semn al conținutului (lista de materiale la alertele de livrare), deci o alertă schimbată reapare; `GET /api/materiale` pune `vazuta: {la}` pe alertă, colectarea scoate marcajele alertelor dispărute; taskul alertei rămâne. Codul: `blueprints/materiale.py`.
 - [2026-12-13 Sursele editiei zilei se editeaza din Torqa](2026-12-13-sursele-editiei.md) — `stirile-zilei` primeste `surse` prin PUT (cel mult 150; lista goala = nota din vault); fiecare sursa poate avea `nume`, `grup`, `oprita`, fara migrare; `PUT .../rulare` cu `surse` strange starea fiecarei surse in `rulare.surse` (`ultima_ok` peste rulari); `POST /api/stiri/surse/verifica` deschide adresa inainte (feed, pagina cu feed, nu raspunde, reddit), cu garda de retea privata.
 
 ## 2026-12-11
