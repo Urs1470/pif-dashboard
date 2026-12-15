@@ -1149,10 +1149,13 @@ def vault_nota_teren_post():
 # --------------------------------------------------------------------------- acasa, familie, cod
 
 # Dosarele-tema din `wiki/job/` care NU sunt familii de echipament (la 2026-12-07: 10 teme si 36 de familii). Familie = orice alt
-# subdosar direct al lui `wiki/job/`; o tema noua se adauga aici, altfel ar aparea in lista de familii.
-TEME_JOB = frozenset(('contacte', 'meta', 'motoare', 'ofertare-support', 'projects', 'protocols', 'safety', 'standards',
-                      'team', 'theory'))
+# subdosar direct al lui `wiki/job/echipamente/` sau, in asezarea de dinainte de 2026-12-15, al lui `wiki/job/`; o tema noua se adauga
+# aici, altfel ar aparea in lista de familii. `echipamente` si `cunostinte` sunt grupele din 2026-12-15 (Knowledge,
+# `references/decizii/`): familiile sub `echipamente/`, teoria, protocoalele, siguranta si standardele sub `cunostinte/`.
+TEME_JOB = frozenset(('contacte', 'cunostinte', 'echipamente', 'meta', 'motoare', 'ofertare-support', 'projects', 'protocols', 'safety',
+                      'standards', 'team', 'theory'))
 DIR_JOB = 'wiki/job/'
+DIR_ECHIPAMENTE = DIR_JOB + 'echipamente/'
 RE_PROIECT = re.compile(r'^wiki/job/projects/([^/]+)/([^/]+)/README\.md$')       # dosarul unui proiect: <client>/<slug>/README.md
 MAX_NUME_FAMILIE = 80                                      # cat poate avea numele afisat al unei familii (`references/data/familii.json`)
 MAX_FAMILII_JSON = 256 * 1024
@@ -1255,11 +1258,35 @@ def _lista_familii(valoare):
 
 # ----- proiecte si familii (din arbore)
 
+def _familie_din_job(cale):
+    """(familie, dosarul ei cu `/` la final) pentru o nota `wiki/job/echipamente/<familie>/...` sau, in asezarea veche,
+    `wiki/job/<familie>/...`; (None, None) pentru o tema, un fisier pus direct in dosar sau o cale din afara lui `wiki/job/`.
+    Ambele forme se citesc, ca mutarea familiilor sa nu goleasca paginile de familie si cautarea."""
+    parti = cale.split('/')
+    if parti[:2] != ['wiki', 'job']:
+        return None, None
+    i = 3 if parti[2:3] == ['echipamente'] else 2
+    if len(parti) < i + 2 or parti[i] in TEME_JOB or not RE_FAMILIE.match(parti[i]):
+        return None, None
+    return parti[i], '/'.join(parti[:i + 1]) + '/'
+
+
+def _dosare_familie(familie):
+    """Cele doua locuri in care poate sta dosarul unei familii, cel nou intai."""
+    return (DIR_ECHIPAMENTE + familie + '/', DIR_JOB + familie + '/')
+
+
+def _familie_exclusa(exclus, familie):
+    """True daca dosarul familiei, in oricare loc, e exclus pentru dispozitiv."""
+    return any(exclus(d[:-1]) for d in _dosare_familie(familie))
+
+
 def _proiecte_si_familii(vault, commit, note):
     """(proiecte, familii) pentru HEAD, FARA filtrul dispozitivului (il aplica ruta).
     proiecte: [{path, title, client, slug, status, families, dashboard_id}], dupa cale; client si slug sunt din cale, restul din
     frontmatter-ul README-ului (primul heading da titlul). familii: {slug: {'notes': [{path,title,role,mtime}]}}; o nota e orice
-    `.md` urmarit de git sub `wiki/job/<familie>/`, `role` = calea fata de dosarul familiei fara `.md` (`commissioning`, `cases/<nume>`).
+    `.md` urmarit de git sub `wiki/job/echipamente/<familie>/` sau `wiki/job/<familie>/`, `role` = calea fata de dosarul familiei fara `.md`
+    (`commissioning`, `cases/<nume>`); `dir` = dosarul familiei (cel nou, cand o familie are note in ambele).
     Numele afisat al familiei nu e aici: il da `_nume_familii`."""
     with _deriv_lock:
         c = _cache_deriv(vault, commit)
@@ -1276,12 +1303,13 @@ def _proiecte_si_familii(vault, commit, note):
                 titlu = n['title'] if n['title'] != 'README' else m[2]
                 proiecte.append({'path': cale, 'title': titlu, 'client': m[1], 'slug': m[2], 'status': _scalar(fm.get('status')),
                                  'families': _lista_familii(fm.get('familii')), 'dashboard_id': _scalar(fm.get('dashboard_id'))})
-            parti = cale.split('/')
-            if len(parti) < 4 or parti[2] in TEME_JOB or not RE_FAMILIE.match(parti[2]):
+            familie, dosar = _familie_din_job(cale)
+            if familie is None:
                 continue
-            rest = '/'.join(parti[3:])
-            f = familii.setdefault(parti[2], {'notes': []})
-            f['notes'].append({'path': cale, 'title': n['title'], 'role': rest[:-3], 'mtime': n['mtime']})
+            f = familii.setdefault(familie, {'notes': [], 'dir': dosar})
+            if dosar.startswith(DIR_ECHIPAMENTE):
+                f['dir'] = dosar
+            f['notes'].append({'path': cale, 'title': n['title'], 'role': cale[len(dosar):-3], 'mtime': n['mtime']})
         proiecte.sort(key=lambda p: p['path'].lower())
         for f in familii.values():
             f['notes'].sort(key=lambda x: x['path'].lower())
@@ -1553,10 +1581,11 @@ def _tabele_familie(vault, commit, note, familie):
         c = _cache_deriv(vault, commit)
         if familie in c['tabele']:
             return c['tabele'][familie]
-        marimi = {n['path']: n['size'] for n in note if n['path'].startswith(DIR_JOB + familie + '/')}
+        dosare = _dosare_familie(familie)
+        marimi = {n['path']: n['size'] for n in note if n['path'].startswith(dosare)}
         rez = {}
         for cheie, nume in TABELE:
-            cale = '%s%s/%s' % (DIR_JOB, familie, nume)
+            cale = next((d + nume for d in dosare if d + nume in marimi), dosare[0] + nume)
             if cale not in marimi or marimi[cale] > MAX_TABEL:
                 rez[cheie] = None
                 continue
@@ -1681,7 +1710,7 @@ def _mentiuni(corp, familie, qn, intoarse, exclus):
     in fiecare grup dupa cale si linie; de aceea oprirea la 10 nu taie ce conteaza mai mult."""
     ql = qn.encode('utf-8').lower()
     n = len(ql)
-    prefix_fam = DIR_JOB + familie + '/'
+    prefix_fam = _dosare_familie(familie)
     ordine = sorted(corp, key=lambda p: (posixpath.basename(p) in CAI_TABELE, not p.startswith(prefix_fam), p.lower()))
     iesire, vazute = [], set(intoarse)
     for cale in ordine:
@@ -1717,7 +1746,7 @@ def _familie_ceruta(vault, exclus, note_si_commit):
         raise Refuz(400, 'lipseste_family', 'family lipseste')
     if not RE_FAMILIE.match(familie):
         raise Refuz(400, 'family_invalid', 'family: litere mici, cifre si cratime')
-    if exclus and exclus(DIR_JOB + familie):
+    if exclus and _familie_exclusa(exclus, familie):
         raise Refuz(403, 'exclus', 'familia nu se da tokenului de dispozitiv')
     commit, note, _ = note_si_commit
     proiecte, familii = _proiecte_si_familii(vault, commit, note)
@@ -1755,13 +1784,14 @@ def vault_home():
             proiecte_pe_familie[f] = proiecte_pe_familie.get(f, 0) + 1
     lista = []
     for slug in sorted(familii):
-        if exclus and exclus(DIR_JOB + slug):
+        if exclus and _familie_exclusa(exclus, slug):
             continue
         cai = {n['path'] for n in familii[slug]['notes'] if not exclus or not exclus(n['path'])}
+        dosare = _dosare_familie(slug)
         lista.append({'family': slug, 'title': nume.get(slug), 'notes': len(cai),
                       'projects': proiecte_pe_familie.get(slug, 0), 'manuals': manuale.get(slug, 0),
-                      'has_faults': '%s%s/fault-codes.md' % (DIR_JOB, slug) in cai,
-                      'has_parameters': '%s%s/parameters.md' % (DIR_JOB, slug) in cai})
+                      'has_faults': any(d + 'fault-codes.md' in cai for d in dosare),
+                      'has_parameters': any(d + 'parameters.md' in cai for d in dosare)})
     return jsonify({'commit': commit, 'projects': proiecte, 'families': lista, 'changes': schimbari[:MAX_NOU],
                     'changes_available': disponibila})
 
@@ -2029,9 +2059,9 @@ def _feluri_cerute():
 
 
 def _familie_din_cale(cale, familii):
-    """Familia unei note `wiki/job/<familie>/...` (doar familiile cunoscute), altfel None."""
-    parti = cale.split('/')
-    return parti[2] if len(parti) >= 4 and cale.startswith(DIR_JOB) and parti[2] in familii else None
+    """Familia unei note `wiki/job/echipamente/<familie>/...` sau `wiki/job/<familie>/...` (doar familiile cunoscute), altfel None."""
+    familie = _familie_din_job(cale)[0]
+    return familie if familie in familii else None
 
 
 def _index_tabel(cache, vault, commit, note, familie, cheie):
@@ -2067,7 +2097,8 @@ def _coduri_gasite(vault, commit, note, hituri_cod, proiect, nume_fam, exclus, n
             return
         vazute.add(grup)
         iesire.append({
-            'kind': 'code', 'path': '%s%s/%s' % (DIR_JOB, familie, dict(TABELE)[cheie]), 'line': linie, 'family': familie,
+            'kind': 'code', 'path': idx[0]['path'] if idx else familii.get(familie, {}).get('dir', DIR_ECHIPAMENTE + familie + '/')
+            + dict(TABELE)[cheie], 'line': linie, 'family': familie,
             'family_title': nume_fam.get(familie), 'doc': 'fault-codes' if cheie == 'faults' else 'parameters', 'table': cheie, 'code': cod,
             'name': rand[2][1] if rand and len(rand[2]) > 1 else '', 'entries': idx[2].get(cod.lower(), 1) if idx else 1,
             'edition': idx[0]['edition'] if idx else None, 'stale': idx[0]['stale'] if idx else None, 'in_project': familie in familii_proiect})
@@ -2075,7 +2106,7 @@ def _coduri_gasite(vault, commit, note, hituri_cod, proiect, nume_fam, exclus, n
     qn = re.sub(r'\s+', '', request.args.get('q', '')).lower()
     if proiect and len(request.args.get('q', '').split()) == 1 and MIN_COD <= len(qn) <= MAX_COD:
         for familie in proiect['families']:
-            if familie not in familii or (exclus and exclus(DIR_JOB + familie)):
+            if familie not in familii or (exclus and _familie_exclusa(exclus, familie)):
                 continue
             for r in _randuri_cod(_tabele_familie(vault, commit, note, familie), qn, exclus):
                 adauga(familie, r['table'], r['line'], r['code'])
@@ -2100,7 +2131,7 @@ def vault_find():
     `note`: {path, line, title, snippet, zone, family}; `code`: {path, line, family, family_title, doc, table, code, name, entries, edition, stale};
     `manual`: {path, title, family, family_title, doc, edition, date, pages, current}. `project` = {path, title, families} cand proiectul cerut exista
     (si dispozitivul il poate vedea), altfel null (cautarea merge fara context). `counts` = cate rezultate de fiecare fel s-au intors.
-    In proiect = nota din dosarul proiectului sau din `wiki/job/<familie>/` a unei familii a lui; codul si manualul unei familii a lui."""
+    In proiect = nota din dosarul proiectului sau din dosarul unei familii a lui; codul si manualul unei familii a lui."""
     try:
         vault = _vault_sau_eroare()
         q = _interogare()
@@ -2124,7 +2155,7 @@ def vault_find():
             for h in hituri:
                 familie = _familie_din_cale(h['path'], familii)
                 nume = posixpath.basename(h['path'])
-                if familie and nume in CAI_TABELE and h['path'] == '%s%s/%s' % (DIR_JOB, familie, nume):
+                if familie and nume in CAI_TABELE and h['path'] in [d + nume for d in _dosare_familie(familie)]:
                     cod_h.append({**h, 'family': familie, 'table': TABEL_DUPA_NUME[nume]})
                 else:
                     note_h.append({**h, 'family': familie})
