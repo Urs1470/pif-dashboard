@@ -205,7 +205,7 @@ except ImportError:                               # Windows
 from flask import Blueprint, Response, g, jsonify, request, send_file, session, stream_with_context
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from blueprints import asistent_fir, asistent_loc, clase_randuri, fcm, stiri_rezumat
+from blueprints import asistent_fir, asistent_loc, clase_randuri, fcm, jurnal_linii, stiri_rezumat
 from blueprints.sistem import EroareCorp, _corp_json as _corp_json_brut, _lista, _obiect, _text
 from utils import get_app_setting, login_required, set_app_setting, UPLOAD_FOLDER
 
@@ -376,7 +376,7 @@ CAMPURI_VEGHE = frozenset(('generat', 'total', 'ok', 'picate', 'categorii'))
 # Tipurile de verificari din veghe.py; `categorii` e optional (pagina Server arata un rand pe categorie).
 CATEGORII_VEGHE = frozenset(('http', 'timer', 'docker', 'putere', 'disc', 'netdata'))
 CAMPURI_CATEGORIE = frozenset(('total', 'ok'))
-CAMPURI_PICAT = frozenset(('nume', 'detaliu'))
+CAMPURI_PICAT = frozenset(('nume', 'detaliu', 'jurnal'))      # `jurnal`: optional, din v1.29 (cel mult 60 de linii)
 CAMPURI_ACTIUNE = frozenset(('item_id', 'actiune', 'zile', 'din'))
 CAMPURI_CONSUMAT = frozenset(('rezultat', 'mesaj'))
 CAMPURI_FIR_ASISTENT = frozenset(('cine', 'tip', 'text', 'titlu', 'item_id', 'task_id', 'link', 'butoane',
@@ -1030,7 +1030,15 @@ def _veghe(v, cale):
     for ix, p in enumerate(_lista(v, 'picate', cale, MAX_PICATE)):
         c = '%s.picate[%d]' % (cale, ix)
         _obiect(p, c, CAMPURI_PICAT)
-        picate.append({'nume': _text(p, 'nume', c, 120, nevid=True), 'detaliu': _text(p, 'detaliu', c, 200)})
+        intrare = {'nume': _text(p, 'nume', c, 120, nevid=True), 'detaliu': _text(p, 'detaliu', c, 200)}
+        if 'jurnal' in p:
+            linii = _lista(p, 'jurnal', c, jurnal_linii.MAX_LINII)
+            if any(not isinstance(x, str) for x in linii):
+                raise EroareCorp('%s.jurnal: lista de texte' % c)
+            curat = jurnal_linii.curata(linii)
+            if curat:
+                intrare['jurnal'] = curat
+        picate.append(intrare)
     rez = {'generat': v['generat'], 'total': total, 'ok': ok, 'picate': picate}
     if 'categorii' in v:
         cc = '%s.categorii' % cale

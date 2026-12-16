@@ -33,6 +33,11 @@
 # Cat o decizie `regula:<slug>` e in asteptare, `reguli[].activa` din `GET /api/sistem` o arata deja aplicata (executorii o aplica pe loc, snapshot-ul se schimba abia la fold);
 # anulata sau consumata, regula se arata ca in snapshot.
 #
+# Contractul v1.5 (2026-12-16, aditiv; docs/decizii/2026-12-16-sistem-jurnal-si-motiv.md): (1) un job din `joburi[]` poate purta `jurnal` (cel mult 60 de linii text, ultimele
+# ale ultimei rulari; liniile care arata a secret se inlocuiesc aici, la scriere, iar cele lungi se taie la 240 de caractere). `GET /api/sistem` nu il da: da doar
+# `masini[].joburi[].are_jurnal` (bool), iar liniile se citesc din `GET /api/sistem/joburi/<sursa>/<id>/jurnal` (404 la sursa sau jobul necunoscut). Pe sursa `server`
+# jurnalul se citeste din journald la cerere (unitatea `<id>.service` a utilizatorului), fara ca sursa sa-l trimita; pe `pc-job` si `ionpc` doar din snapshot.
+#
 # Validarea e STRICTA (contractul v1): orice camp in plus sau lipsa, orice tip gresit da 400 cu
 # calea campului, iar snapshot-ul existent ramane neatins.
 #
@@ -45,6 +50,8 @@ import logging
 import os
 import re
 import secrets
+import shutil
+import subprocess
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -57,6 +64,7 @@ except ImportError:                               # Windows
 
 from flask import Blueprint, g, jsonify, request, session
 
+from blueprints import jurnal_linii
 from blueprints.outlook import _data, _data_ora
 from utils import login_required, UPLOAD_FOLDER
 
@@ -94,6 +102,7 @@ GRUPURI = ('decide', 'review', 'do')
 STILURI = ('filled', 'tinted', 'danger')
 
 _RE_SURSA = re.compile(r'[a-z0-9][a-z0-9-]{1,19}')
+_RE_UNITATE = re.compile(r'[a-z0-9][a-z0-9@_.-]{0,59}')          # id de job care poate fi numele unei unitati systemd (fara `-` la inceput: nu devine optiune)
 _RE_OPTIUNE = re.compile(r'[a-z0-9-]{1,20}')
 _RE_UID = re.compile(r'[0-9a-f]{12}')
 _RE_GENERAT = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
@@ -104,7 +113,7 @@ _RE_CONTROL_FARA_LINII = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')   # la 
 CAMPURI_SNAPSHOT = frozenset(('v', 'sursa', 'masina', 'generat', 'sanatate', 'itemi', 'urmeaza', 'automat', 'joburi', 'backlog', 'reguli'))
 # v1.2 (2026-11-17, aditiv): joburile programate ale masinii (runner-ul de pe PC-uri, timerele de utilizator de pe
 # laptop), ca Torqa sa arate ce ruleaza unde. `ultima` si `urmatoarea` lipsesc cand nu se stiu (null nu se accepta).
-CAMPURI_JOB = frozenset(('id', 'nume', 'stare', 'ultima', 'urmatoarea', 'detaliu'))
+CAMPURI_JOB = frozenset(('id', 'nume', 'stare', 'ultima', 'urmatoarea', 'detaliu', 'jurnal'))   # `jurnal`: optional, din v1.5
 CAMPURI_SANATATE = frozenset(('stare', 'detaliu'))
 CAMPURI_ITEM = frozenset(('id', 'grup', 'titlu', 'motiv', 'etichete', 'restant_zile', 'comanda', 'creat', 'optiuni'))
 CAMPURI_OPTIUNE = frozenset(('id', 'label', 'stil'))
@@ -313,6 +322,23 @@ def _regula(r, cale, ids):
         _generat(r['ultima'], '%s.ultima' % cale)
 
 
+def _job_curat(j, cale):
+    """Jobul de scris: `jurnal` (v1.5) trebuie sa fie lista de cel mult MAX_LINII texte; iese curatat (fara secrete, coduri de control,
+    linii lungi), sau lipseste cand n-are nicio linie. Celelalte campuri raman cum au venit."""
+    if 'jurnal' not in j:
+        return j
+    linii = j['jurnal']
+    if not isinstance(linii, list) or any(not isinstance(x, str) for x in linii):
+        raise EroareCorp('%s.jurnal: lista de texte' % cale)
+    if len(linii) > jurnal_linii.MAX_LINII:
+        raise EroareCorp('%s.jurnal: maximum %d de linii' % (cale, jurnal_linii.MAX_LINII))
+    iesire = {k: v for k, v in j.items() if k != 'jurnal'}
+    curat = jurnal_linii.curata(linii)
+    if curat:
+        iesire['jurnal'] = curat
+    return iesire
+
+
 def valideaza_snapshot(corp, sursa_din_cale):
     """Corpul JSON -> snapshot de scris (exact campurile din contract), sau EroareCorp cu calea
     campului. Nu scrie nimic."""
@@ -360,7 +386,7 @@ def valideaza_snapshot(corp, sursa_din_cale):
                 if camp in j:
                     _generat(j[camp], '%s.%s' % (cale, camp))
             _text(j, 'detaliu', cale, 200)
-        snap['joburi'] = corp['joburi']
+        snap['joburi'] = [_job_curat(j, 'joburi[%d]' % ix) for ix, j in enumerate(corp['joburi'])]
     if 'backlog' in corp:
         if sursa_din_cale != 'server':
             raise EroareCorp('backlog: doar in snapshot-ul sursei server')
@@ -553,6 +579,21 @@ def _vechime_ore(generat, acum):
     return max(0.0, (acum - _data_ora(generat)).total_seconds() / 3600)
 
 
+def _are_jurnal(sursa, j):
+    """Jobul are ce arata la „Open log”: liniile trimise de sursa, sau (doar sursa `server`, ale carei joburi sunt timerele de utilizator ale
+    aceleiasi masini) un journald care se poate interoga."""
+    if j.get('jurnal'):
+        return True
+    return sursa == 'server' and _RE_UNITATE.fullmatch(j['id']) is not None and shutil.which('journalctl') is not None
+
+
+def _job_vedere(sursa, j):
+    """Jobul din vedere: fara liniile de jurnal (se citesc separat), cu `are_jurnal`."""
+    iesire = {k: v for k, v in j.items() if k != 'jurnal'}
+    iesire['are_jurnal'] = _are_jurnal(sursa, j)
+    return iesire
+
+
 def _masina(sursa, snap, acum):
     ore = _vechime_ore(snap['generat'], acum)
     stare, detaliu = snap['sanatate']['stare'], snap['sanatate']['detaliu']
@@ -561,7 +602,8 @@ def _masina(sursa, snap, acum):
             stare = 'warn'
         detaliu = 'last seen %d d' % (ore // 24) if ore > VECHIME_ZILE_ORE else 'last seen %d h' % int(ore)
     return {'sursa': sursa, 'masina': snap['masina'], 'ultima': snap['generat'],
-            'vechime_ore': round(ore, 1), 'stare': stare, 'detaliu': detaliu, 'joburi': snap.get('joburi', [])}
+            'vechime_ore': round(ore, 1), 'stare': stare, 'detaliu': detaliu,
+            'joburi': [_job_vedere(sursa, j) for j in snap.get('joburi', [])]}
 
 
 def _masina_lipsa(sursa):
@@ -732,6 +774,71 @@ def get_sistem():
     inchidere in asteptare, sau `null` cand serverul n-a trimis niciunul. `reguli` (v1.4): lista regulilor „Always allowed” din snapshot-ul serverului, sau `null`
     cand el n-are cheia; `automat[]` poate purta `la` si `anulare`."""
     return jsonify(vedere())
+
+
+def _jurnal_journald(id_):
+    """Ultimele MAX_LINII linii ale ULTIMEI rulari a unitatii de utilizator `<id_>.service`, din journald, ca linii `AAAA-LL-ZZ HH:MM:SS text` (UTC);
+    [] cand unitatea n-are nimic in journal; None cand journalctl lipseste, pica sau trece de 5 s. Doar pentru un `id_` care trece de `_RE_UNITATE`
+    (apelantul l-a luat din snapshot-ul stocat). Fara shell, fara variabilele de mediu ale procesului; liniile trec prin `jurnal_linii.curata`.
+    Ultima rulare = intrarile cu acelasi `USER_INVOCATION_ID` (mesajele systemd) sau `_SYSTEMD_INVOCATION_ID` (ce scrie procesul) ca ultima intrare."""
+    exe = shutil.which('journalctl')
+    if exe is None or _RE_UNITATE.fullmatch(id_) is None:
+        return None
+    try:
+        r = subprocess.run([exe, '--user', '-u', id_ + '.service', '-n', '400', '--no-pager', '-o', 'json'],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False,
+                           env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})
+    except (OSError, subprocess.SubprocessError):
+        logger.warning('Sistem: journalctl nu a rulat pentru %s', id_, exc_info=True)
+        return None
+    if r.returncode != 0:
+        logger.warning('Sistem: journalctl a iesit cu codul %s pentru %s', r.returncode, id_)
+        return None
+    intrari = []
+    for rand in r.stdout.decode('utf-8', errors='replace').splitlines():
+        try:
+            e = json.loads(rand)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and isinstance(e.get('MESSAGE'), str):          # MESSAGE binar vine ca lista de octeti: se sare
+            intrari.append(e)
+    if not intrari:
+        return []
+    def invocatie(e):
+        return e.get('USER_INVOCATION_ID') or e.get('_SYSTEMD_INVOCATION_ID')
+    ultima = invocatie(intrari[-1])
+    if ultima:
+        intrari = [e for e in intrari if invocatie(e) == ultima]
+    linii = []
+    for e in intrari:
+        try:
+            ora = datetime.fromtimestamp(int(e['__REALTIME_TIMESTAMP']) / 1e6, tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            ora = ''
+        for l in e['MESSAGE'].splitlines() or ['']:
+            linii.append(('%s %s' % (ora, l)).strip() if ora else l)
+    return jurnal_linii.curata(linii)
+
+
+@sistem_bp.route('/api/sistem/joburi/<sursa>/<id_>/jurnal', methods=['GET'])
+@login_required
+def get_jurnal_job(sursa, id_):
+    """„Open log” al unui job programat: ultimele cel mult 60 de linii ale ultimei rulari, fara linii care arata a secret. Sesiune sau orice Bearer valid
+    (ca `GET /api/sistem`). 200 `{sursa, id, nume, origine, generat, linii}`: `origine` e `journald` (citit acum, doar sursa `server`), `snapshot` (trimis de sursa la
+    `generat`) sau `lipsa` (nici una nu are jurnal: `linii` e `[]`, `generat` e momentul cererii). 404 pentru o sursa fara snapshot valid sau un job care nu e in el
+    (si pentru un id cu forma gresita: nu se ghiceste ce exista)."""
+    snap = _citeste_snapshot(sursa) if _RE_SURSA.fullmatch(sursa) and sursa not in NUME_REZERVATE else None
+    job = next((j for j in (snap or {}).get('joburi', []) if j['id'] == id_), None)
+    if job is None:
+        return jsonify({'error': 'job necunoscut'}), 404
+    linii, origine, generat = None, 'lipsa', _z(_acum())
+    if sursa == 'server':
+        linii = _jurnal_journald(id_)
+        if linii:
+            origine = 'journald'
+    if not linii and job.get('jurnal'):
+        linii, origine, generat = job['jurnal'], 'snapshot', snap['generat']
+    return jsonify({'sursa': sursa, 'id': id_, 'nume': job['nume'], 'origine': origine, 'generat': generat, 'linii': linii or []})
 
 
 def _de_la():

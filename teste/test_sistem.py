@@ -908,7 +908,7 @@ class Sistem(CuAplicatia):
                   {'id': 'knowledge-sync', 'nume': 'Knowledge Sync', 'stare': 'ok', 'detaliu': 'n-a rulat încă'}]
         self.pune_ok('pc-job', corp('pc-job', joburi=joburi))
         m = {x['sursa']: x for x in self.citeste()['masini']}
-        self.assertEqual(m['pc-job']['joburi'], joburi)
+        self.assertEqual(m['pc-job']['joburi'], [dict(j, are_jurnal=False) for j in joburi])   # v1.5: `are_jurnal`, fals fara `jurnal`
         self.assertEqual(m['server']['joburi'], [], 'masina fara snapshot: lista goala')
 
     def test_snapshot_fara_joburi_ramane_valid(self):
@@ -1184,11 +1184,11 @@ class Sistem(CuAplicatia):
             self.assertFalse(device_token_denied(metoda, cale), (metoda, cale))
 
     def test_fiecare_ruta_sistem_are_login(self):
-        """Nicio ruta noua fara autentificare: toate cele opt dau 401 fara sesiune si fara token."""
+        """Nicio ruta noua fara autentificare: toate cele noua dau 401 fara sesiune si fara token."""
         reguli = [r for r in self.app_module.app.url_map.iter_rules() if r.rule.startswith('/api/sistem')]
-        self.assertEqual(len(reguli), 8)
+        self.assertEqual(len(reguli), 9)
         for r in reguli:
-            cale = r.rule.replace('<sursa>', 'pc-job').replace('<uid>', '0123456789ab')
+            cale = r.rule.replace('<sursa>', 'pc-job').replace('<uid>', '0123456789ab').replace('<id_>', 'mail-tasks')
             for metoda in r.methods - {'HEAD', 'OPTIONS'}:
                 with self.subTest(cale=cale, metoda=metoda):
                     self.assertEqual(self.client.open(cale, method=metoda, json={}).status_code, 401)
