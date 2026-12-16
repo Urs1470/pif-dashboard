@@ -63,6 +63,12 @@ class Tabel(unittest.TestCase):
         text = 'Pe IONPC, limita de 5 ore a contului Max e atinsă: nu pornesc nicio lucrare până la resetare.'
         self.assertEqual(baza(msg('m_1', 'alerta', text=text)), ('jurnal', 'limita:ionpc'))
 
+    def test_caderea_internetului_e_jurnal_cu_cheia_net(self):
+        # sonda-net trimite caderea dupa revenire (Ion, 2026-12-16, plansa 12 din Work: nu intreaba nimic)
+        r = msg('m_1', 'alerta', 'Căderea internetului pe server',
+                'Internetul de pe server a căzut și a revenit; detaliile sunt în detalii.')
+        self.assertEqual(baza(r), ('jurnal', 'net:server'))
+
     def test_itemi_dupa_prefix_si_text(self):
         rand = (
             ('torqa:e5Yx1', 'restant de 1 zi (termen 2026-12-08)', 'decizie'),
@@ -195,6 +201,12 @@ class Escaladare(unittest.TestCase):
         self.assertNotIn('escaladat', r['m_1'])
         self.assertNotIn('escaladat', r['m_2'])
         self.assertEqual({v['cheie'] for v in r.values()}, {'unitate:vault-mcp-ziua.service'})
+
+    def test_a_doua_cadere_de_internet_in_sapte_zile_devine_o_singura_intrebare(self):
+        net = lambda id_, ts: msg(id_, 'alerta', 'Căderea internetului pe server', 'A căzut și a revenit.', ts=ts)
+        r = self.cl(net('m_1', z(0)), net('m_2', z(3)))
+        self.assertEqual(r['m_1']['clasa'], 'jurnal')
+        self.assertEqual((r['m_2']['clasa'], r['m_2']['cheie'], r['m_2']['escaladat']), ('decizie', 'net:server', True))
 
     def test_doua_picari_la_opt_zile_raman_ambele_jurnal(self):
         r = self.cl(unitate('m_1', ts=z(0)), unitate('m_2', ts=z(8)))

@@ -36,6 +36,7 @@ FEREASTRA = timedelta(days=7)
 TITLU_UNITATE = 'serviciu picat pe server'         # titlul pus de `alerta-unitate.py` din Knowledge (comparat fara diacritice si litere mari)
 TITLU_AUTENTIFICARE = 'autentificare claude pe server'
 TITLU_CERERI = 'cereri noi'
+TITLU_CADERE_NET = 'caderea internetului pe server'  # titlul pus de `sonda-net.py` din Knowledge dupa revenire: caderea s-a incheiat deja
 TITLURI_NOAPTE = ('munca de noapte', 'raportul de noapte')   # prefixe: „Munca de noapte e in pauza|s-a oprit|a cazut”; raportul e alerta doar cand bucla e in pauza
 
 _RE_UNITATE = re.compile(r'„([^”]+)”')
@@ -105,6 +106,7 @@ def clasa_de_baza(r):
     Regulile, in ordine (prima care se potriveste hotaraste clasa si cheia):
       1. alerta „Serviciu picat pe server” (titlul, sau textul „Serviciul „<unitate>” de pe server a picat”) -> jurnal, `unitate:<unitate>`
       2. „Pe <masina>, limita ... a contului Max ...” (coada) -> jurnal, `limita:<masina>`
+      2b. „Căderea internetului pe server” (sonda-net, trimisă după revenire) -> jurnal, `net:server`
       3. mesaj cu `item_id` -> `_dupa_item`, `item:<item_id>`
       4. titlurile din evolve_night: „Autentificare Claude pe server” -> mana; „... Trebuie data de mana.” in text -> mana;
          „Cereri noi” (doar alerta) -> aprobare; „Munca de noapte ...” / „Raportul de noapte” -> jurnal; toate cu `noapte:<titlu>`
@@ -123,6 +125,9 @@ def clasa_de_baza(r):
         clasa, cheie = 'jurnal', ('unitate:' + unitate.group(1).strip() if unitate else None)
     elif m_limita:
         clasa, cheie = 'jurnal', 'limita:' + _slug(m_limita.group(1))
+    elif titlu == TITLU_CADERE_NET:
+        # Ion, 2026-12-16 (planșa 12 din Work): o cădere încheiată nu întreabă nimic; a doua în 7 zile devine o singură întrebare
+        clasa, cheie = 'jurnal', 'net:server'
     elif item_id:
         clasa, cheie = _dupa_item(item_id, text) or _implicit(tip), 'item:' + item_id
     else:
