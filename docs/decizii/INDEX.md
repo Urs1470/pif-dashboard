@@ -16,6 +16,7 @@ toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
 ## 2026-12-16
 
+- [2026-12-16 Retry, Tomorrow, Cancel și Follow up pe rândurile din Work](2026-12-16-actiuni-pe-linii-work.md) — `/api/asistent` v1.30: `POST /fir/<id>/lucrare` {reincearca|maine|anuleaza, zile?} pune în coada de acțiuni un rând pe `claude:<task_id>` (`claude`, `amana`, `anuleaza`), idempotent (`deja`), 409 la altă acțiune în așteptare; `POST /fir/<id>/urmarire` {text?} = mesaj al lui Ion cu `raspuns_la`, idempotent cât e `nou`/`preluat`; `/oprire` nu anulează un lucru din coadă (mesajul e `gata`); `anuleaza` cere o ramură nouă în `_aplica_actiune` din Knowledge.
 - [2026-12-16 „Open log” și motivul pe pagina System](2026-12-16-sistem-jurnal-si-motiv.md) — `/api/sistem` v1.5: `joburi[].jurnal` (≤ 60 de linii, linii cu aer de secret ascunse la scriere) + `masini[].joburi[].are_jurnal` + `GET /api/sistem/joburi/<sursa>/<id>/jurnal` (`origine` journald|snapshot|lipsa; pe `server` journald la cerere, doar ultima rulare), `istoric[].motiv` (= `rezultat` la `fail`/`warn`), `/api/asistent` v1.29 `veghe.picate[].jurnal`; Backlog n-are termen, deci niciun `restant_zile` acolo.
 
 ## 2026-12-13
