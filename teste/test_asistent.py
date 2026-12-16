@@ -388,7 +388,7 @@ class Vedere(Baza):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
                              'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol'],
-                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri'],
+                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri', 'inlocuire'],
                              'fir_rev': 0, 'fir_delta': False,
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
                              'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False, 'ultimele': [], 'erori': []},
@@ -437,7 +437,7 @@ class Vedere(Baza):
         self.assertEqual(set(fir[0]), {'id', 'ts', 'cine', 'tip', 'titlu', 'text', 'sursa', 'item_id', 'task_id',
                                         'link', 'butoane', 'raspuns_la', 'stare', 'stare_detaliu', 'via',
                                         'ref', 'tinta', 'alegere', 'optiuni', 'masina', 'raspuns', 'carduri', 'card', 'surse', 'are_detalii', 'sugestii', 'actualizat',
-                                    'pasi', 'durata_s', 'oprire_ceruta', 'atasamente', 'fisiere', 'conversatie', 'n', 'rev', 'loc',
+                                    'pasi', 'durata_s', 'oprire_ceruta', 'atasamente', 'fisiere', 'conversatie', 'n', 'rev', 'loc', 'inlocuit_de',
                                     'clasa', 'cheie', 'repetari'})      # v1.21: alerta|info|rezultat poarta clasa (test_clase_randuri.py)
         self.assertEqual(fir[0]['butoane'], [])
 
@@ -668,7 +668,7 @@ class Fir(Baza):
                              'text': 'Ce am azi?', 'sursa': 'dictat', 'item_id': None, 'task_id': None, 'link': None,
                              'butoane': [], 'raspuns_la': None, 'stare': 'nou', 'stare_detaliu': None,
                              'via': 'dispozitiv', 'ref': None, 'tinta': 'auto', 'alegere': None, 'optiuni': [],
-                             'masina': None, 'raspuns': None, 'carduri': [], 'card': None, 'surse': [], 'are_detalii': False, 'sugestii': [],
+                             'masina': None, 'raspuns': None, 'carduri': [], 'card': None, 'surse': [], 'are_detalii': False, 'inlocuit_de': None, 'sugestii': [],
                              'actualizat': None, 'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': [], 'fisiere': [],
                              'conversatie': None, 'n': None, 'rev': REV0 + 1, 'loc': 'chat'})
 
@@ -5139,7 +5139,7 @@ class CapabilitatiV17(Baza):
     def test_get_anunta_capabilitatile_si_pastreaza_ref_tipuri(self):
         for token in (DEVICE, FULL):
             v = self.vedere(token)
-            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri'])
+            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri', 'inlocuire'])
             self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol'])
 
     def test_un_client_vechi_scrie_ca_inainte(self):
@@ -5245,7 +5245,7 @@ class VoceV18(Baza):
                              'butoane': [], 'raspuns_la': None, 'stare': 'gata', 'stare_detaliu': None, 'via': 'dispozitiv',
                              'ref': None, 'tinta': 'auto', 'alegere': None, 'optiuni': [], 'sugestii': [], 'actualizat': None,
                              'pasi': [], 'durata_s': None, 'oprire_ceruta': None, 'atasamente': [], 'fisiere': [], 'conversatie': 'ab-12_Z',
-                             'n': 3, 'masina': None, 'raspuns': None, 'carduri': [], 'card': None, 'surse': [], 'are_detalii': False, 'rev': REV0 + 1, 'loc': 'chat'})
+                             'n': 3, 'masina': None, 'raspuns': None, 'carduri': [], 'card': None, 'surse': [], 'are_detalii': False, 'inlocuit_de': None, 'rev': REV0 + 1, 'loc': 'chat'})
 
     def test_randul_torq_e_raspuns_al_asistentului_cu_sursa_voce(self):
         r = self.voce_ok(randuri=[{'n': 4, 'cine': 'torq', 'text': 'Sunt 8 fara zece.'}])
@@ -6905,3 +6905,37 @@ class UrmeV125(Baza):
     def test_get_anunta_urme(self):
         for token in (DEVICE, FULL):
             self.assertIn('urme', self.vedere(token)['capabilitati'])
+
+
+class InlocuireV128(Baza):
+    """v1.28: mesajul corectat cu Edit inlocuieste mesajul vechi; cel vechi si raspunsurile lui poarta `inlocuit_de`."""
+
+    def mesaj(self, id_):
+        return next(m for m in self.vedere()['fir'] if m['id'] == id_)
+
+    def test_vechiul_si_raspunsul_lui_sunt_marcate_in_aceeasi_scriere(self):
+        vechi = self.scrie_ion('Ce face serverul acum?').get_json()['id']
+        r = self.scrie_asistent(tip='raspuns', text='Merge.', raspuns_la=vechi)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        raspuns = r.get_json()['id']
+        alt = self.scrie_asistent(tip='info', text='Altceva').get_json()['id']
+        r = self.scrie_ion('Ce face serverul azi?', inlocuieste=vechi)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        nou = r.get_json()['id']
+        self.assertEqual(self.mesaj(vechi)['inlocuit_de'], nou)
+        self.assertEqual(self.mesaj(raspuns)['inlocuit_de'], nou)
+        self.assertIsNone(self.mesaj(alt)['inlocuit_de'])
+        self.assertIsNone(self.mesaj(nou)['inlocuit_de'])
+        self.assertEqual(self.mesaj(nou)['stare'], 'nou')
+
+    def test_refuzurile(self):
+        self.assertEqual(self.scrie_ion('x', inlocuieste='m_ffffff').status_code, 404)
+        self.assertEqual(self.scrie_ion('x', inlocuieste='nu-e-id').status_code, 400)
+        a = self.scrie_asistent(tip='info', text='Salut').get_json()['id']
+        self.assertEqual(self.scrie_ion('x', inlocuieste=a).status_code, 409)
+        vechi = self.scrie_ion('primul').get_json()['id']
+        self.assertEqual(self.scrie_ion('al doilea', inlocuieste=vechi).status_code, 201)
+        self.assertEqual(self.scrie_ion('al treilea', inlocuieste=vechi).status_code, 409)
+
+    def test_capabilitatea(self):
+        self.assertIn('inlocuire', self.vedere()['capabilitati'])

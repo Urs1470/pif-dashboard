@@ -926,6 +926,21 @@ Knowledge, `references/decizii/2026-12-13-propunerile-lui-torq.md`. Serverul pri
 
 Teste: `CarduriV110` (`test_dovada_*`, `test_maine_*`, `test_vazut_*`).
 
+## v1.28 (2026-12-16, aditiv): mesajul corectat îl înlocuiește pe cel vechi
+
+Ion a aprobat mișcarea lui Torq (Knowledge, `references/decizii/2026-12-16-torq-miscare.md`, decizia 4): Edit aduce cuvintele unui mesaj
+trimis înapoi în câmp, iar la retrimitere mesajul vechi și răspunsul lui ies din fir. Ion, 2026-12-16: serverul le marchează, ca să nu
+reapară pe alt dispozitiv sau după o reinstalare.
+
+- `POST /api/asistent/fir` al lui Ion primește `inlocuieste`: id-ul unui mesaj al lui Ion (`m_…`). În aceeași scriere cu mesajul nou,
+  mesajul vechi și mesajele asistentului cu `raspuns_la` = el primesc `inlocuit_de` = id-ul nou. Rândurile rămân în fir: conducătorul și
+  urmele le văd, Torqa nu le mai arată. 400 la un id greșit, 404 fără mesaj, 409 pe un mesaj care nu e al lui Ion sau e deja înlocuit.
+- Fiecare mesaj din vedere poartă `inlocuit_de` (`null` la cele neînlocuite). Rândurile marcate primesc `rev` nou, deci delta le aduce.
+
+`capabilitati` primește `inlocuire`: Torqa trimite `inlocuieste` doar spre un server care o are. Fără schemă și fără migrare.
+
+Teste: `InlocuireV128`.
+
 ## Ce nu intră
 
 - Web push în browser (desktop): nu; pagina se reîmprospătează la deschidere și la 60 s cât e vizibilă. (Web push-ul vechi, cu `pywebpush`,

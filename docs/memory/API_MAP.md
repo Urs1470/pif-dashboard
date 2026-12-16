@@ -42,35 +42,35 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| PUT | `/api/asistent/registru` | `put_registru` | 2278 |
-| GET | `/api/asistent/actiuni` | `get_actiuni` | 2304 |
-| POST | `/api/asistent/actiuni/<uid>/consumat` | `post_consumat` | 2319 |
-| GET | `/api/asistent/fir/noi` | `get_fir_noi` | 2352 |
-| GET | `/api/asistent/fir/<id_>/oprire` | `get_oprire` | 2370 |
-| POST | `/api/asistent/fir/<id_>/stare` | `post_stare` | 2393 |
-| PUT | `/api/asistent/fir/<id_>` | `put_mesaj` | 2435 |
-| PUT | `/api/asistent/fir/<id_>/detalii` | `put_detalii` | 2492 |
-| PUT | `/api/asistent/fir/<id_>/live` | `put_live` | 2536 |
-| PUT | `/api/asistent/prezenta/<masina>` | `put_prezenta` | 2589 |
-| GET | `/api/asistent` | `get_asistent` | 2642 |
-| GET | `/api/asistent/urme` | `get_urme` | 2746 |
-| GET | `/api/asistent/setari` | `get_setari` | 2792 |
-| PUT | `/api/asistent/setari` | `put_setari` | 2800 |
-| GET | `/api/asistent/fir/<id_>/detalii` | `get_detalii` | 2832 |
-| GET | `/api/asistent/fir/<id_>/live` | `get_live` | 2857 |
-| GET | `/api/asistent/fir/<id_>/live/flux` | `get_live_flux` | 2886 |
-| GET | `/api/asistent/evenimente` | `get_evenimente` | 2912 |
-| POST | `/api/asistent/actiune` | `post_actiune` | 2938 |
-| POST | `/api/asistent/fir` | `post_fir` | 3231 |
-| POST | `/api/asistent/fir/<id_>/carduri/<card_id>` | `post_card` | 3259 |
-| POST | `/api/asistent/fir/<id_>/carduri/<card_id>/vazut` | `post_card_vazut` | 3320 |
-| POST | `/api/asistent/fir/<id_>/oprire` | `post_oprire` | 3347 |
-| POST | `/api/asistent/fir/voce` | `post_voce` | 3401 |
-| POST | `/api/asistent/atasamente` | `post_atasament` | 3449 |
-| GET | `/api/asistent/atasamente/<id_>` | `get_atasament` | 3514 |
-| GET | `/api/asistent/atasamente/<id_>/info` | `get_atasament_info` | 3536 |
-| POST | `/api/asistent/push/token` | `post_token` | 3572 |
-| DELETE | `/api/asistent/push/token` | `sterge_token` | 3608 |
+| PUT | `/api/asistent/registru` | `put_registru` | 2283 |
+| GET | `/api/asistent/actiuni` | `get_actiuni` | 2309 |
+| POST | `/api/asistent/actiuni/<uid>/consumat` | `post_consumat` | 2324 |
+| GET | `/api/asistent/fir/noi` | `get_fir_noi` | 2357 |
+| GET | `/api/asistent/fir/<id_>/oprire` | `get_oprire` | 2375 |
+| POST | `/api/asistent/fir/<id_>/stare` | `post_stare` | 2398 |
+| PUT | `/api/asistent/fir/<id_>` | `put_mesaj` | 2440 |
+| PUT | `/api/asistent/fir/<id_>/detalii` | `put_detalii` | 2497 |
+| PUT | `/api/asistent/fir/<id_>/live` | `put_live` | 2541 |
+| PUT | `/api/asistent/prezenta/<masina>` | `put_prezenta` | 2594 |
+| GET | `/api/asistent` | `get_asistent` | 2647 |
+| GET | `/api/asistent/urme` | `get_urme` | 2751 |
+| GET | `/api/asistent/setari` | `get_setari` | 2797 |
+| PUT | `/api/asistent/setari` | `put_setari` | 2805 |
+| GET | `/api/asistent/fir/<id_>/detalii` | `get_detalii` | 2837 |
+| GET | `/api/asistent/fir/<id_>/live` | `get_live` | 2862 |
+| GET | `/api/asistent/fir/<id_>/live/flux` | `get_live_flux` | 2891 |
+| GET | `/api/asistent/evenimente` | `get_evenimente` | 2917 |
+| POST | `/api/asistent/actiune` | `post_actiune` | 2943 |
+| POST | `/api/asistent/fir` | `post_fir` | 3253 |
+| POST | `/api/asistent/fir/<id_>/carduri/<card_id>` | `post_card` | 3281 |
+| POST | `/api/asistent/fir/<id_>/carduri/<card_id>/vazut` | `post_card_vazut` | 3342 |
+| POST | `/api/asistent/fir/<id_>/oprire` | `post_oprire` | 3369 |
+| POST | `/api/asistent/fir/voce` | `post_voce` | 3423 |
+| POST | `/api/asistent/atasamente` | `post_atasament` | 3471 |
+| GET | `/api/asistent/atasamente/<id_>` | `get_atasament` | 3536 |
+| GET | `/api/asistent/atasamente/<id_>/info` | `get_atasament_info` | 3558 |
+| POST | `/api/asistent/push/token` | `post_token` | 3594 |
+| DELETE | `/api/asistent/push/token` | `sterge_token` | 3630 |
 
 ## blueprints/calculator.py (5 rute)
 
@@ -123,11 +123,11 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 
 | Metode | Path | Functie | Linie |
 |---|---|---|---|
-| PUT | `/api/materiale` | `put_materiale` | 917 |
-| GET | `/api/materiale` | `get_materiale` | 992 |
-| PUT | `/api/materiale/incercare` | `put_incercare` | 1006 |
-| PUT | `/api/materiale/bifa` | `put_bifa` | 1056 |
-| PUT | `/api/materiale/alerta` | `put_alerta` | 1130 |
+| PUT | `/api/materiale` | `put_materiale` | 954 |
+| GET | `/api/materiale` | `get_materiale` | 1029 |
+| PUT | `/api/materiale/incercare` | `put_incercare` | 1043 |
+| PUT | `/api/materiale/bifa` | `put_bifa` | 1093 |
+| PUT | `/api/materiale/alerta` | `put_alerta` | 1167 |
 
 ## blueprints/obsidian.py (3 rute)
 
@@ -266,18 +266,18 @@ Toate rutele Flask. Pentru schema DB vezi `DB_MAP.md` (generat din baza).
 | GET | `/api/vault/backlinks` | `vault_backlinks` | 771 |
 | PUT | `/api/vault/note` | `vault_note_put` | 989 |
 | POST | `/api/vault/nota-teren` | `vault_nota_teren_post` | 1100 |
-| GET | `/api/vault/home` | `vault_home` | 1729 |
-| GET | `/api/vault/family` | `vault_family` | 1769 |
-| GET | `/api/vault/code` | `vault_code` | 1799 |
-| GET | `/api/vault/codes` | `vault_codes` | 1835 |
-| GET | `/api/vault/find` | `vault_find` | 2090 |
-| GET | `/api/vault/recent` | `vault_recent_get` | 2255 |
-| PUT | `/api/vault/recent` | `vault_recent_put` | 2267 |
-| GET | `/api/vault/link` | `vault_link` | 2829 |
-| GET | `/vault-file/<path:rel>` | `vault_file` | 2883 |
-| GET | `/pdfjs/<path:rel>` | `pdfjs` | 2975 |
-| GET | `/katex/<path:rel>` | `katex` | 2994 |
-| GET | `/mermaid/<path:rel>` | `mermaid` | 3001 |
+| GET | `/api/vault/home` | `vault_home` | 1758 |
+| GET | `/api/vault/family` | `vault_family` | 1799 |
+| GET | `/api/vault/code` | `vault_code` | 1829 |
+| GET | `/api/vault/codes` | `vault_codes` | 1865 |
+| GET | `/api/vault/find` | `vault_find` | 2121 |
+| GET | `/api/vault/recent` | `vault_recent_get` | 2286 |
+| PUT | `/api/vault/recent` | `vault_recent_put` | 2298 |
+| GET | `/api/vault/link` | `vault_link` | 2860 |
+| GET | `/vault-file/<path:rel>` | `vault_file` | 2914 |
+| GET | `/pdfjs/<path:rel>` | `pdfjs` | 3006 |
+| GET | `/katex/<path:rel>` | `katex` | 3025 |
+| GET | `/mermaid/<path:rel>` | `mermaid` | 3032 |
 
 ## app.py (7 rute)
 

@@ -44,6 +44,10 @@
 # poarta `card.raspuns: maine`, iar conducatorul o repune in asteptare fara tura de model), iar `POST .../carduri/<card_id>/vazut` noteaza pe card `vazut` (momentul
 # in care Torqa a avut propunerea pe ecran; prima cerere castiga, fara mesaj in fir). Cardul din vedere poarta mereu `vazut` (null). `capabilitati`: `propuneri`.
 # Aditiv, fara schema: un Torqa vechi ignora cheile noi si nu trimite `maine`.
+# v1.28 (miscarea lui Torq, decizia 4; Knowledge references/decizii/2026-12-16-torq-miscare.md): `POST /fir` al lui Ion primeste `inlocuieste` (id-ul unui mesaj
+# al lui Ion): mesajul corectat cu Edit il inlocuieste pe cel vechi. In aceeasi scriere, mesajul vechi si raspunsurile asistentului la el (`raspuns_la`) primesc
+# `inlocuit_de` = id-ul nou; randurile raman in fir (conducatorul si urmele le vad), Torqa nu le mai arata. 404 fara mesaj, 409 pe un mesaj care nu e al lui
+# Ion sau e deja inlocuit. Fiecare mesaj din vedere poarta `inlocuit_de` (null). `capabilitati`: `inlocuire`. Aditiv, fara schema.
 # v1.3 (live): `PUT /api/asistent/fir/<id>/live` (token de masina) pune textul cumulat al raspunsului la mesajul lui Ion
 # `<id>`; Torqa il arata cat se scrie: `GET .../live` (polling, Android: CapacitorHttp nu face stream; `?dupa=<seq>` da 204
 # cand nu s-a schimbat nimic) si `GET .../live/flux` (SSE, web). Un flux tine un worker sync cat dureaza, deci are plafoane
@@ -318,7 +322,7 @@ EXTENSII_DE_INLOCUIT = frozenset(EXTENSII_ATASAMENT.values()) | EXTENSII_REFUZAT
     'jpeg', 'jpe', 'jfif', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'xls', 'xlsm', 'xlsb', 'xltx', 'ods', 'doc', 'docm', 'dotx', 'odt', 'rtf', 'ppt',
     'pptm', 'ppsx', 'odp', 'markdown', 'text', 'log', 'tsv', 'json', 'xml', 'zip', 'wave', 'oga', 'opus', 'aac', 'm4v', 'mov', 'mkv'))
 SEMNE_MARCAJ = (b'<!doctype html', b'<html', b'<head', b'<body', b'<script', b'<svg')   # un text care incepe asa e HTML/SVG, nu text (415)
-CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri')   # v1.7-v1.27: ce stie serverul; clientul se poarta dupa lista
+CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri', 'inlocuire')   # v1.7-v1.28: ce stie serverul; clientul se poarta dupa lista
 RANDURI_VOCE_PE_CERERE = 50                         # v1.8: transcrierea vocala
 RANDURI_VOCE_PE_ORA = 300
 MAX_TEXT_VOCE = 2000
@@ -377,7 +381,7 @@ CAMPURI_ACTIUNE = frozenset(('item_id', 'actiune', 'zile', 'din'))
 CAMPURI_CONSUMAT = frozenset(('rezultat', 'mesaj'))
 CAMPURI_FIR_ASISTENT = frozenset(('cine', 'tip', 'text', 'titlu', 'item_id', 'task_id', 'link', 'butoane',
                                   'raspuns_la', 'push', 'optiuni', 'masina', 'ref', 'detalii', 'sugestii', 'pasi', 'pasi_total', 'durata_s', 'carduri', 'atasamente', 'loc', 'clasa', 'cheie', 'surse'))
-CAMPURI_FIR_ION = frozenset(('cine', 'text', 'sursa', 'raspuns_la', 'ref', 'tinta', 'alegere', 'atasamente', 'loc'))   # `loc` de la Ion se ignora: mesajul lui e mereu `chat` (v1.14)
+CAMPURI_FIR_ION = frozenset(('cine', 'text', 'sursa', 'raspuns_la', 'ref', 'tinta', 'alegere', 'atasamente', 'loc', 'inlocuieste'))   # `loc` de la Ion se ignora: mesajul lui e mereu `chat` (v1.14)
 CAMPURI_PAS = frozenset(('unealta', 'eticheta'))
 CAMPURI_SURSA_RASPUNS = frozenset(('tip', 'id', 'titlu', 'pagina', 'linie', 'familie', 'cod'))   # v1.24: o sursa a raspunsului (nu `CAMPURI_SURSA`, care e a registrului)
 CAMPURI_CARD = frozenset(('id', 'titlu', 'text', 'propunere'))
@@ -1249,6 +1253,7 @@ def _mesaj(r, cu_detalii):
             'card': r.get('card') if isinstance(r.get('card'), dict) else None,
             'surse': [x for x in r['surse'] if isinstance(x, dict)] if isinstance(r.get('surse'), list) else [],      # v1.24
             'are_detalii': r['id'] in cu_detalii,
+            'inlocuit_de': r['inlocuit_de'] if isinstance(r.get('inlocuit_de'), str) else None,      # v1.28
             'rev': _rev(r),
             'loc': r['loc'] if r.get('loc') in LOCURI else 'chat',             # v1.14: unde se arata mesajul (orice rand are `loc` dupa migrarea v50)
             # v1.12: doar cand mesajul il are (evenimentul de predare); celelalte mesaje isi pastreaza forma. v1.18: `browser` (cardul inghetat) nu se mai serveste
@@ -3051,11 +3056,24 @@ def _fir_ion(corp, via):
         if alegere is not None and raspuns_la is None:
             raise EroareCorp('corpul.alegere: doar impreuna cu raspuns_la')
         atasamente = _atasamente(corp, 'corpul') if corp.get('atasamente') is not None else []
+        inlocuieste = _text(corp, 'inlocuieste', 'corpul', 20, nevid=True) if corp.get('inlocuieste') is not None else None
+        if inlocuieste is not None and not _RE_MSG.fullmatch(inlocuieste):
+            raise EroareCorp('corpul.inlocuieste: id de mesaj (m_...)')
     except EroareCorp as e:
         return _eroare(400, str(e))
     acum = _acum()
     try:
         with _fir_scriere() as fir:
+            vechi = None
+            if inlocuieste is not None:
+                # v1.28: mesajul corectat cu Edit; cel vechi si raspunsurile lui se marcheaza in aceeasi scriere cu cel nou
+                vechi = fir.rand(inlocuieste)
+                if vechi is None:
+                    return _eroare(404, 'mesajul din inlocuieste nu exista')
+                if vechi.get('cine') != 'ion':
+                    return _eroare(409, 'mesajul din inlocuieste nu e al lui Ion')
+                if vechi.get('inlocuit_de'):
+                    return _eroare(409, 'mesajul din inlocuieste e deja inlocuit')
             intrebare = None
             if alegere is not None:
                 # Raspunsul la o intrebare: intrebarea si mesajul lui Ion se scriu impreuna, in aceeasi tranzactie
@@ -3078,6 +3096,10 @@ def _fir_ion(corp, via):
                 intrebare['raspuns'] = {'optiune': alegere, 'ts': rand['ts']}
                 fir.salveaza(intrebare)                       # intai intrebarea, apoi mesajul: `rev` creste in ordinea firului
                 fir.pastreaza.add(intrebare['id'])            # Torqa trebuie sa-i vada butonul ales: nu cade la plafon in scrierea asta
+            if vechi is not None:
+                for r in [vechi] + asistent_fir.raspunsuri_la(fir.conn, [vechi['id']]):
+                    r['inlocuit_de'] = rand['id']
+                    fir.salveaza(r)
             fir.adauga(rand)
     except _ERORI_STOCARE:
         logger.exception('Asistent: scrierea firului a esuat')
