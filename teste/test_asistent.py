@@ -388,7 +388,7 @@ class Vedere(Baza):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
                              'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol'],
-                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri', 'inlocuire', 'actiuni-linie'],
+                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri', 'inlocuire', 'actiuni-linie', 'actiune-propusa'],
                              'fir_rev': 0, 'fir_delta': False,
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
                              'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False, 'ultimele': [], 'erori': []},
@@ -2134,6 +2134,38 @@ class SugestiiV14(Baza):
         self.assertEqual((ion['cine'], ion['text'], ion['raspuns_la'], ion['alegere']), ('ion', 'Da, pornește', mid, None))
         self.assertEqual([m['text'] for m in self.noi()], ['Da, pornește'])
 
+
+
+# --------------------------------------------------------------------------- v1.31: pastila-actiune (miscarea lui Torq, planșa 5)
+
+class ActiunePropusaV131(Baza):
+
+    def test_eticheta_e_una_dintre_sugestii_si_ia_textul_ei(self):
+        r = self.scrie_asistent(tip='raspuns', sugestii=['Trimite', 'Nu'], actiune_propusa=' trimite ')
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        m = self.vedere()['fir'][0]
+        self.assertEqual((m['sugestii'], m['actiune_propusa']), (['Trimite', 'Nu'], 'Trimite'))
+        self.assertEqual(self.randuri('fir.jsonl')[0]['actiune_propusa'], 'Trimite')
+
+    def test_fara_ea_cheia_lipseste_din_vedere(self):
+        self.assertEqual(self.scrie_asistent(tip='raspuns', sugestii=['Da']).status_code, 201)
+        self.assertEqual(self.scrie_asistent(tip='info', actiune_propusa=None).status_code, 201)
+        self.assertEqual([('actiune_propusa' in m) for m in self.vedere()['fir']], [False, False])
+        self.assertTrue(all('actiune_propusa' not in r for r in self.randuri('fir.jsonl')))
+
+    def test_validarea(self):
+        for kw in ({'sugestii': ['Da', 'Nu'], 'actiune_propusa': 'Trimite'}, {'actiune_propusa': 'Trimite'},
+                   {'sugestii': ['Trimite'], 'actiune_propusa': '  '}, {'sugestii': ['Trimite'], 'actiune_propusa': ['Trimite']}):
+            with self.subTest(kw=kw):
+                r = self.scrie_asistent(tip='raspuns', **kw)
+                self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+                self.assertIn('corpul.actiune_propusa', r.get_json()['error'])
+        r = self.scrie_asistent(tip='rezultat', actiune_propusa='Trimite')
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.randuri('fir.jsonl'), [])
+
+    def test_capabilitatea_e_anuntata(self):
+        self.assertIn('actiune-propusa', asistent.CAPABILITATI)
 
 # --------------------------------------------------------------------------- v1.5: mesajul `lucreaza` se actualizeaza pe loc
 
@@ -5139,7 +5171,7 @@ class CapabilitatiV17(Baza):
     def test_get_anunta_capabilitatile_si_pastreaza_ref_tipuri(self):
         for token in (DEVICE, FULL):
             v = self.vedere(token)
-            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri', 'inlocuire', 'actiuni-linie'])
+            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri', 'inlocuire', 'actiuni-linie', 'actiune-propusa'])
             self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol'])
 
     def test_un_client_vechi_scrie_ca_inainte(self):

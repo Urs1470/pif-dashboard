@@ -56,6 +56,11 @@
 # 201 {uid, item_id, actiune}, aceeasi actiune inca in asteptare: 200 cu `deja: true`, alta actiune in asteptare pe acelasi task: 409. `POST /fir/<id>/urmarire`
 # {text? <= 2000} pe un mesaj al asistentului: un mesaj al lui Ion (`raspuns_la` = id, text standard daca lipseste), 201 {id}; cat acel mesaj e `nou`/`preluat`
 # a doua cerere da 200 {id, deja: true}. `/fir/<replyTo>/oprire` NU anuleaza un lucru din coada (mesajul lui Ion e `gata`: 409). `capabilitati`: `actiuni-linie`.
+# v1.31 (2026-12-16, miscarea lui Torq, planșa 5; Knowledge references/decizii/2026-12-16-torq-miscare.md): mesajul asistentului `raspuns`/`info` poate purta
+# `actiune_propusa`, eticheta uneia dintre `sugestii` (aceeasi, fara diferenta de majuscule; se stocheaza cu textul sugestiei): pastila care confirma o
+# trimitere, o stergere sau o partajare propusa de Torq. Torqa o deseneaza ca actiune, cu 10 s de Undo, si abia dupa fereastra trimite eticheta ca mesaj al
+# lui Ion (`raspuns_la` = mesajul), ca la orice sugestie; la Undo nu pleaca nimic. Doar marcaj de afisare: garda conducatorului nu se schimba. Cheia apare
+# in vedere doar pe mesajele care o au. `capabilitati`: `actiune-propusa`. Aditiv, fara schema.
 # v1.3 (live): `PUT /api/asistent/fir/<id>/live` (token de masina) pune textul cumulat al raspunsului la mesajul lui Ion
 # `<id>`; Torqa il arata cat se scrie: `GET .../live` (polling, Android: CapacitorHttp nu face stream; `?dupa=<seq>` da 204
 # cand nu s-a schimbat nimic) si `GET .../live/flux` (SSE, web). Un flux tine un worker sync cat dureaza, deci are plafoane
@@ -330,7 +335,7 @@ EXTENSII_DE_INLOCUIT = frozenset(EXTENSII_ATASAMENT.values()) | EXTENSII_REFUZAT
     'jpeg', 'jpe', 'jfif', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'xls', 'xlsm', 'xlsb', 'xltx', 'ods', 'doc', 'docm', 'dotx', 'odt', 'rtf', 'ppt',
     'pptm', 'ppsx', 'odp', 'markdown', 'text', 'log', 'tsv', 'json', 'xml', 'zip', 'wave', 'oga', 'opus', 'aac', 'm4v', 'mov', 'mkv'))
 SEMNE_MARCAJ = (b'<!doctype html', b'<html', b'<head', b'<body', b'<script', b'<svg')   # un text care incepe asa e HTML/SVG, nu text (415)
-CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri', 'inlocuire', 'actiuni-linie')   # v1.7-v1.30: ce stie serverul; clientul se poarta dupa lista
+CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri', 'inlocuire', 'actiuni-linie', 'actiune-propusa')   # v1.7-v1.31: ce stie serverul; clientul se poarta dupa lista
 RANDURI_VOCE_PE_CERERE = 50                         # v1.8: transcrierea vocala
 RANDURI_VOCE_PE_ORA = 300
 MAX_TEXT_VOCE = 2000
@@ -397,7 +402,7 @@ CAMPURI_PICAT = frozenset(('nume', 'detaliu', 'jurnal'))      # `jurnal`: option
 CAMPURI_ACTIUNE = frozenset(('item_id', 'actiune', 'zile', 'din'))
 CAMPURI_CONSUMAT = frozenset(('rezultat', 'mesaj'))
 CAMPURI_FIR_ASISTENT = frozenset(('cine', 'tip', 'text', 'titlu', 'item_id', 'task_id', 'link', 'butoane',
-                                  'raspuns_la', 'push', 'optiuni', 'masina', 'ref', 'detalii', 'sugestii', 'pasi', 'pasi_total', 'durata_s', 'carduri', 'atasamente', 'loc', 'clasa', 'cheie', 'surse'))
+                                  'raspuns_la', 'push', 'optiuni', 'masina', 'ref', 'detalii', 'sugestii', 'pasi', 'pasi_total', 'durata_s', 'carduri', 'atasamente', 'loc', 'clasa', 'cheie', 'surse', 'actiune_propusa'))
 CAMPURI_FIR_ION = frozenset(('cine', 'text', 'sursa', 'raspuns_la', 'ref', 'tinta', 'alegere', 'atasamente', 'loc', 'inlocuieste'))   # `loc` de la Ion se ignora: mesajul lui e mereu `chat` (v1.14)
 CAMPURI_PAS = frozenset(('unealta', 'eticheta'))
 CAMPURI_SURSA_RASPUNS = frozenset(('tip', 'id', 'titlu', 'pagina', 'linie', 'familie', 'cod'))   # v1.24: o sursa a raspunsului (nu `CAMPURI_SURSA`, care e a registrului)
@@ -1249,6 +1254,18 @@ def _card(c):
             'vazut': c.get('vazut') if isinstance(c.get('vazut'), str) else None}
 
 
+def _actiune_propusa(corp, sugestii):
+    """v1.31: eticheta pastilei-actiune; trebuie sa fie una dintre `sugestii` (fara diferenta de majuscule). Intoarce textul sugestiei, ca Torqa sa le
+    potriveasca exact."""
+    v = corp.get('actiune_propusa')
+    if not isinstance(v, str) or not v.strip():
+        raise EroareCorp('corpul.actiune_propusa: text nevid')
+    gasit = [x for x in sugestii if x.casefold() == v.strip().casefold()]
+    if not gasit:
+        raise EroareCorp('corpul.actiune_propusa: trebuie sa fie una dintre sugestii')
+    return gasit[0]
+
+
 def _mesaj(r, cu_detalii):
     """Randul din fisier -> forma din contract (campurile lipsa devin null). `cu_detalii`: id-urile care au fisier
     de detalii (`_ids_detalii()`, citit o data pe cerere); detaliile nu intra in fir, doar `are_detalii`."""
@@ -1283,6 +1300,8 @@ def _mesaj(r, cu_detalii):
             'loc': r['loc'] if r.get('loc') in LOCURI else 'chat',             # v1.14: unde se arata mesajul (orice rand are `loc` dupa migrarea v50)
             # v1.12: doar cand mesajul il are (evenimentul de predare); celelalte mesaje isi pastreaza forma. v1.18: `browser` (cardul inghetat) nu se mai serveste
             **{c: r[c] for c in ('eveniment',) if isinstance(r.get(c), dict)},
+            # v1.31: doar pe mesajul care propune o trimitere, o stergere sau o partajare
+            **({'actiune_propusa': r['actiune_propusa']} if isinstance(r.get('actiune_propusa'), str) else {}),
             # v1.17: doar la `lucreaza` cand lucrarea isi stie totalul; celelalte mesaje isi pastreaza forma
             **({'pasi_total': r['pasi_total']} if isinstance(r.get('pasi_total'), int) and not isinstance(r.get('pasi_total'), bool) else {})}
 
@@ -3165,6 +3184,7 @@ def _fir_asistent(corp):
             if tip not in TIPURI_CU_SUGESTII:
                 raise EroareCorp('corpul.sugestii: doar la %s' % '|'.join(TIPURI_CU_SUGESTII))
             sugestii = _sugestii(corp, 'corpul')
+        actiune_propusa = _actiune_propusa(corp, sugestii) if corp.get('actiune_propusa') is not None else None
         pasi, durata_s, pasi_total = [], None, None
         if corp.get('pasi') is not None or corp.get('durata_s') is not None or corp.get('pasi_total') is not None:
             for camp in ('pasi', 'durata_s'):
@@ -3228,6 +3248,8 @@ def _fir_asistent(corp):
                     rand[camp] = valoare
             if carduri:
                 rand['carduri'] = carduri
+            if actiune_propusa is not None:                        # v1.31: ca `carduri`, doar pe mesajele care o au
+                rand['actiune_propusa'] = actiune_propusa
             if surse:                                              # ca `carduri`: mesajele fara surse isi pastreaza randul de pe disc
                 rand['surse'] = surse
             if atasamente:                                         # ca `carduri`: mesajele fara atasamente isi pastreaza randul de pe disc
