@@ -48,6 +48,14 @@
 # al lui Ion): mesajul corectat cu Edit il inlocuieste pe cel vechi. In aceeasi scriere, mesajul vechi si raspunsurile asistentului la el (`raspuns_la`) primesc
 # `inlocuit_de` = id-ul nou; randurile raman in fir (conducatorul si urmele le vad), Torqa nu le mai arata. 404 fara mesaj, 409 pe un mesaj care nu e al lui
 # Ion sau e deja inlocuit. Fiecare mesaj din vedere poarta `inlocuit_de` (null). `capabilitati`: `inlocuire`. Aditiv, fara schema.
+# v1.29 (2026-12-16, docs/decizii/2026-12-16-sistem-jurnal-si-motiv.md): `PUT /registru`: `veghe.picate[]` poate purta `jurnal` (cel mult 60 de linii text, curatate de
+# `blueprints/jurnal_linii.py`: linii cu aer de secret ascunse, taiate la 240 de caractere). Aditiv: cheia lipseste cand verificarea n-are jurnal.
+# v1.30 (2026-12-16, docs/decizii/2026-12-16-actiuni-pe-linii-work.md; actiunile din Work pe randuri care nu sunt itemi de registru): `POST /fir/<id>/lucrare`
+# {actiune: reincearca|maine|anuleaza, zile? (1-31, doar la maine)} pe linia asistentului `lucreaza`/`info` care poarta `task_id` (taskul cozii): pune in coada de actiuni
+# (`GET /actiuni`) un rand pe `claude:<task_id>` cu actiunea `claude` (reincearca = `coada.py reia`), `amana` (maine) sau `anuleaza` (un lucru neinceput, doar pe `lucreaza`);
+# 201 {uid, item_id, actiune}, aceeasi actiune inca in asteptare: 200 cu `deja: true`, alta actiune in asteptare pe acelasi task: 409. `POST /fir/<id>/urmarire`
+# {text? <= 2000} pe un mesaj al asistentului: un mesaj al lui Ion (`raspuns_la` = id, text standard daca lipseste), 201 {id}; cat acel mesaj e `nou`/`preluat`
+# a doua cerere da 200 {id, deja: true}. `/fir/<replyTo>/oprire` NU anuleaza un lucru din coada (mesajul lui Ion e `gata`: 409). `capabilitati`: `actiuni-linie`.
 # v1.3 (live): `PUT /api/asistent/fir/<id>/live` (token de masina) pune textul cumulat al raspunsului la mesajul lui Ion
 # `<id>`; Torqa il arata cat se scrie: `GET .../live` (polling, Android: CapacitorHttp nu face stream; `?dupa=<seq>` da 204
 # cand nu s-a schimbat nimic) si `GET .../live/flux` (SSE, web). Un flux tine un worker sync cat dureaza, deci are plafoane
@@ -322,7 +330,7 @@ EXTENSII_DE_INLOCUIT = frozenset(EXTENSII_ATASAMENT.values()) | EXTENSII_REFUZAT
     'jpeg', 'jpe', 'jfif', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'xls', 'xlsm', 'xlsb', 'xltx', 'ods', 'doc', 'docm', 'dotx', 'odt', 'rtf', 'ppt',
     'pptm', 'ppsx', 'odp', 'markdown', 'text', 'log', 'tsv', 'json', 'xml', 'zip', 'wave', 'oga', 'opus', 'aac', 'm4v', 'mov', 'mkv'))
 SEMNE_MARCAJ = (b'<!doctype html', b'<html', b'<head', b'<body', b'<script', b'<svg')   # un text care incepe asa e HTML/SVG, nu text (415)
-CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri', 'inlocuire')   # v1.7-v1.28: ce stie serverul; clientul se poarta dupa lista
+CAPABILITATI = ('ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri', 'inlocuire', 'actiuni-linie')   # v1.7-v1.30: ce stie serverul; clientul se poarta dupa lista
 RANDURI_VOCE_PE_CERERE = 50                         # v1.8: transcrierea vocala
 RANDURI_VOCE_PE_ORA = 300
 MAX_TEXT_VOCE = 2000
@@ -343,6 +351,15 @@ TIPURI_CU_CITAT = ('stiri', 'stiri-articol')        # v1.24: si o stire din edit
 MODURI_REF = ('discuta', 'raspuns')
 BUTOANE = ('claude', 'gata', 'amana', 'ignora', 'deschide')
 BUTOANE_ACTIUNE = ACTIUNI_ITEM                    # butoanele care sunt actiuni (`deschide` doar deschide)
+
+# v1.30: actiunile din Work pe o linie din fir (nu pe un item de registru). `reincearca`/`maine` se aplica ca `claude`/`amana` pe `claude:<task_id>` (acelasi drum ca
+# „Give to Claude” si „Tomorrow” pe un rezultat al cozii); `anuleaza` e nou pentru consumator (`coada.py anuleaza`).
+ACTIUNI_LINIE = {'reincearca': 'claude', 'maine': 'amana', 'anuleaza': 'anuleaza'}
+CAMPURI_LUCRARE = frozenset(('actiune', 'zile'))
+CAMPURI_URMARIRE = frozenset(('text',))
+TIPURI_LINIE_LUCRU = ('lucreaza', 'info')
+_RE_TASK_COADA = re.compile(r'[A-Za-z0-9._-]{1,80}')
+TEXT_URMARIRE = 'Continuă de aici: ce urmează la lucrarea asta?'
 REPETARE_TERMINALA = {'gata': 'gata', 'ignorat': 'ignora'}   # stare de registru -> actiunea care o repeta fara efect nou
 PRIORITATI = ('urgent', 'normal', 'silent')
 SURSE_MESAJ = ('scris', 'dictat', 'voce')          # `voce` (v1.8): o cerere pe care Torq o da conducatorului
@@ -3400,6 +3417,114 @@ def post_oprire(id_):
         logger.exception('Asistent: scrierea firului a esuat')
         return _eroare(500, 'Eroare pe disc la salvarea cererii de oprire.')
     return jsonify({'id': id_, 'oprire_ceruta': ts}), 202
+
+
+def _via():
+    return 'sesiune' if 'authenticated' in session else ('dispozitiv' if _este_dispozitiv() else 'masina')
+
+
+@asistent_bp.route('/api/asistent/fir/<id_>/lucrare', methods=['POST'])
+@login_required
+def post_lucrare(id_):
+    """v1.30: Ion alege o actiune pe o linie `lucreaza`/`info` a asistentului care poarta `task_id` (randurile „Stopped” si „Queued” din Work): corp
+    {actiune: reincearca|maine|anuleaza, zile?: 1-31 (doar la maine, implicit 1)}. Sesiune sau orice Bearer valid (inclusiv dispozitivul). Serverul nu atinge coada:
+    pune in coada de actiuni (`GET /actiuni`) un rand pe itemul `claude:<task_id>`, pe care asistentul il aplica: `reincearca` = `claude` (`coada.py reia`: acelasi task,
+    aceeasi masina, incercarile la zero), `maine` = `amana` (memento „Revin” peste `zile` zile), `anuleaza` = `anuleaza` (`coada.py anuleaza`, doar un lucru neinceput;
+    doar pe `lucreaza`). 201 {uid, item_id, actiune}. Idempotent: aceeasi actiune pe acelasi task cat inca asteapta: 200 cu `deja: true` si acelasi uid; alta actiune
+    in asteptare pe task: 409. 404: id invalid sau necunoscut; 409: mesajul nu e al asistentului, nu e `lucreaza`/`info`, n-are `task_id`, sau `anuleaza` pe `info`."""
+    corp, eroare = _corp_json(MAX_CORP)
+    if eroare:
+        return eroare
+    try:
+        _obiect(corp, 'corpul', CAMPURI_LUCRARE)
+        actiune = _enum(corp, 'actiune', 'corpul', tuple(ACTIUNI_LINIE))
+        zile = None
+        if 'zile' in corp:
+            if actiune != 'maine':
+                raise EroareCorp('corpul.zile: doar la actiunea maine')
+            zile = _intreg(corp, 'zile', 'corpul', 1, MAX_ZILE)
+        elif actiune == 'maine':
+            zile = 1
+    except EroareCorp as e:
+        return _eroare(400, str(e))
+    if not _RE_MSG.fullmatch(id_):
+        return _eroare(404, 'mesaj necunoscut')
+    try:
+        with _fir_citire() as conn:
+            rand = asistent_fir.rand_dupa_id(conn, id_)
+    except sqlite3.Error:
+        logger.exception('Asistent: firul nu se poate citi')
+        return _eroare(500, 'Eroare la citirea firului.')
+    if rand is None:
+        return _eroare(404, 'mesaj necunoscut')
+    if rand.get('cine') != 'asistent' or rand.get('tip') not in TIPURI_LINIE_LUCRU:
+        return _eroare(409, 'mesajul nu e o linie de lucru a asistentului (lucreaza sau info)')
+    task_id = rand.get('task_id')
+    if not isinstance(task_id, str) or not _RE_TASK_COADA.fullmatch(task_id):
+        return _eroare(409, 'linia nu poarta un task din coada (task_id)')
+    if actiune == 'anuleaza' and rand.get('tip') != 'lucreaza':
+        return _eroare(409, 'doar un lucru din coada (lucreaza) se anuleaza')
+    item_id = 'claude:%s' % task_id
+    nou = {'uid': secrets.token_hex(6), 'ts': _z(_acum()), 'item_id': item_id, 'actiune': ACTIUNI_LINIE[actiune], 'zile': zile,
+           'din': 'pagina', 'stare': 'asteapta', 'consumat': None, 'rezultat': None, 'mesaj': None, 'linie': id_}
+    try:
+        with _blocat():
+            randuri = _citeste_actiuni(True)
+            deschisa = next((r for r in randuri if r.get('item_id') == item_id and _in_asteptare(r)), None)
+            if deschisa is not None:
+                if deschisa.get('actiune') == nou['actiune'] and deschisa.get('zile') == zile:
+                    return jsonify({'uid': deschisa['uid'], 'item_id': item_id, 'actiune': actiune, 'deja': True})
+                return _eroare(409, 'taskul are deja o actiune in asteptare (%s)' % deschisa.get('actiune'))
+            randuri.append(nou)
+            _scrie_actiuni(randuri)
+    except OSError:
+        logger.exception('Asistent: scrierea actiunilor a esuat pe disc')
+        return _eroare(500, 'Eroare pe disc la salvarea actiunii.')
+    return jsonify({'uid': nou['uid'], 'item_id': item_id, 'actiune': actiune}), 201
+
+
+@asistent_bp.route('/api/asistent/fir/<id_>/urmarire', methods=['POST'])
+@login_required
+def post_urmarire(id_):
+    """v1.30: „Follow up” pe un rezultat al asistentului (randul „Ready for review” din Work): un mesaj al lui Ion cu `raspuns_la` = `<id_>`, pe care il preia conducatorul
+    ca pe orice mesaj. Corp {text?: 1-2000, fara caractere de control; lipsa = textul standard}. Sesiune sau orice Bearer valid. 201 {id}. Idempotent cat mesajul de
+    urmarire e `nou`/`preluat`: a doua cerere da 200 {id, deja: true}, fara mesaj nou (dupa ce a fost preluat si terminat, o noua urmarire face alt mesaj). Intra in cele
+    30 de mesaje pe ora (429). 404: id invalid sau necunoscut; 409: mesajul nu e al asistentului."""
+    corp, eroare = _corp_json(MAX_CORP, gol_ok=True)
+    if eroare:
+        return eroare
+    try:
+        _obiect(corp, 'corpul', CAMPURI_URMARIRE)
+        text = _text(corp, 'text', 'corpul', 2000, nevid=True) if 'text' in corp else TEXT_URMARIRE
+        _fara_control(text.replace('\n', ' ').replace('\t', ' ').replace('\r', ' '), 'corpul.text')
+    except EroareCorp as e:
+        return _eroare(400, str(e))
+    if not _RE_MSG.fullmatch(id_):
+        return _eroare(404, 'mesaj necunoscut')
+    acum = _acum()
+    try:
+        with _fir_scriere() as fir:
+            tinta = fir.rand(id_)
+            if tinta is None:
+                return _eroare(404, 'mesaj necunoscut')
+            if tinta.get('cine') != 'asistent':
+                return _eroare(409, 'mesajul nu e al asistentului')
+            anterior = tinta.get('urmarire') if isinstance(tinta.get('urmarire'), dict) else None
+            vechi = fir.rand(anterior['mesaj']) if anterior and isinstance(anterior.get('mesaj'), str) else None
+            if vechi is not None and vechi.get('stare') in ('nou', 'preluat'):
+                return jsonify({'id': vechi['id'], 'deja': True})
+            depasit = _prea_multe_mesaje_ion(fir, acum)
+            if depasit is not None:
+                return depasit
+            ion = _rand_ion(fir, acum, text, 'scris', id_, _via(), None, 'auto', None, [])
+            tinta['urmarire'] = {'mesaj': ion['id'], 'ts': ion['ts']}
+            fir.salveaza(tinta)                              # intai mesajul tinta, apoi al lui Ion: `rev` creste in ordinea firului
+            fir.pastreaza.add(id_)
+            fir.adauga(ion)
+    except _ERORI_STOCARE:
+        logger.exception('Asistent: scrierea firului a esuat')
+        return _eroare(500, 'Eroare pe disc la salvarea urmaririi.')
+    return jsonify({'id': ion['id']}), 201
 
 
 def _randuri_voce(corp):

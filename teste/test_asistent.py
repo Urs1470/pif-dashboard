@@ -388,7 +388,7 @@ class Vedere(Baza):
         v = self.vedere()
         self.assertEqual(v, {'v': 1, 'acum': '2026-11-22T08:00:00Z',
                              'ref_tipuri': ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol'],
-                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri', 'inlocuire'],
+                             'capabilitati': ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri', 'inlocuire', 'actiuni-linie'],
                              'fir_rev': 0, 'fir_delta': False,
                              'registru': {'generat': None, 'vechime_min': None, 'items': [], 'surse': {}},
                              'veghe': None, 'fir': [], 'actiuni_in_asteptare': [], 'push': {'configurat': False, 'ultimele': [], 'erori': []},
@@ -5139,7 +5139,7 @@ class CapabilitatiV17(Baza):
     def test_get_anunta_capabilitatile_si_pastreaza_ref_tipuri(self):
         for token in (DEVICE, FULL):
             v = self.vedere(token)
-            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri', 'inlocuire'])
+            self.assertEqual(v['capabilitati'], ['ref-task', 'pasi', 'oprire', 'atasamente', 'voce', 'delta', 'evenimente', 'carduri', 'resurse', 'calculator', 'fisiere', 'loc', 'setari', 'pasi-lucru', 'surse', 'urme', 'propuneri', 'inlocuire', 'actiuni-linie'])
             self.assertEqual(v['ref_tipuri'], ['item', 'decizie', 'verificare', 'job', 'istoric', 'task', 'proiect', 'vault', 'stiri', 'stiri-articol'])
 
     def test_un_client_vechi_scrie_ca_inainte(self):
