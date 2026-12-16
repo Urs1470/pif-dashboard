@@ -668,7 +668,7 @@ class Sistem(CuAplicatia):
         self.assertEqual(self.citeste()['istoric'], [{
             'uid': uid, 'id': 'P-1', 'titlu': 'Aproba P-1', 'optiune': 'aprob', 'label': 'Approve',
             'text': 'de acord', 'ts': '2026-11-17T08:12:00Z', 'sursa': 'pc-job', 'de_la': 'masina',
-            'rezultat': 'aplicat', 'stare': 'warn', 'consumat': '2026-11-17T08:20:00Z', 'anulat': None}])
+            'rezultat': 'aplicat', 'stare': 'warn', 'consumat': '2026-11-17T08:20:00Z', 'anulat': None, 'motiv': 'aplicat'}])
 
     def test_istoric_o_decizie_anulata_are_rezultat_null(self):
         self.cu_cerere()

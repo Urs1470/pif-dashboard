@@ -9,6 +9,7 @@ Ce se pazeste, tacut daca se strica:
   - `GET /api/sistem/joburi/<sursa>/<id>/jurnal`: 401 fara token, 200 cu tokenul de dispozitiv, 404 la sursa sau job necunoscut
     (si la o forma care nu poate fi un id); `origine` snapshot | journald | lipsa; pe `server` journald-ul bate snapshot-ul si se citeste
     doar ultima rulare, cu argumente fixe (fara shell, id validat); journalctl lipsa sau picat nu strica raspunsul;
+  - `istoric[].motiv`: `rezultat` cand decizia a iesit `fail` sau `warn`, null la `ok`, la fara stare si la o decizie anulata;
   - `veghe.picate[].jurnal` (`/api/asistent`): optional, aceleasi reguli, absent cand nu s-a trimis.
 """
 
@@ -259,6 +260,44 @@ class JurnalServer(BazaJurnal):
         run = self.cu_journald(rezultat(intrare('nu', TS)))
         self.assertEqual(self.jurnal('pc-job', 'mail-tasks').get_json()['origine'], 'snapshot')
         run.assert_not_called()
+
+
+class MotivIstoric(CuAplicatia):
+    """`istoric[].motiv`: de ce a iesit rau o decizie terminata."""
+
+    def setUp(self):
+        super().setUp()
+        self.dir = os.path.join(self.dir_temp(), 'sistem')
+        self.patch(sistem, 'DIR_SISTEM', self.dir)
+        self.patch(sistem, '_acum', lambda: ACUM)
+        optiuni = [{'id': 'aprob', 'label': 'Approve', 'stil': 'filled'}]
+        r = self.client.put('/api/sistem/sursa/pc-job', headers=self.bearer(FULL), json=corp(
+            'pc-job', *[item('P-%d' % n, 'decide', optiuni=optiuni) for n in range(1, 6)]))
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+
+    def termina(self, id_, **consumat):
+        uid = self.client.post('/api/sistem/decizie', json={'id': id_, 'optiune': 'aprob'}, headers=self.bearer(FULL)).get_json()['uid']
+        if consumat:
+            r = self.client.post('/api/sistem/decizii/%s/consumat' % uid, json=consumat, headers=self.bearer(FULL))
+        else:
+            r = self.client.post('/api/sistem/decizie/%s/anulare' % uid, json={}, headers=self.bearer(FULL))
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        return uid
+
+    def test_motiv_doar_la_fail_si_warn(self):
+        u1 = self.termina('P-1', rezultat='Licența TS6271 a expirat', stare='fail')
+        u2 = self.termina('P-2', rezultat='Reparat parțial:\n  2 din 3', stare='warn')
+        u3 = self.termina('P-3', rezultat='aplicat', stare='ok')
+        u4 = self.termina('P-4', rezultat='aplicat')                  # consumator vechi, fara `stare`
+        u5 = self.termina('P-5')                                       # anulata
+        istoric = {r['uid']: r for r in self.client.get('/api/sistem', headers=self.bearer(FULL)).get_json()['istoric']}
+        self.assertEqual({u: istoric[u]['motiv'] for u in (u1, u2, u3, u4, u5)},
+                         {u1: 'Licența TS6271 a expirat', u2: 'Reparat parțial: 2 din 3', u3: None, u4: None, u5: None})
+        self.assertEqual(istoric[u1]['rezultat'], 'Licența TS6271 a expirat', '`rezultat` ramane cum era')
+
+    def test_decizie_in_asteptare_nu_e_in_istoric(self):
+        self.client.post('/api/sistem/decizie', json={'id': 'P-1', 'optiune': 'aprob'}, headers=self.bearer(FULL))
+        self.assertEqual(self.client.get('/api/sistem', headers=self.bearer(FULL)).get_json()['istoric'], [])
 
 
 class JurnalVeghe(test_asistent.Baza):

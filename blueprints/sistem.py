@@ -37,6 +37,7 @@
 # ale ultimei rulari; liniile care arata a secret se inlocuiesc aici, la scriere, iar cele lungi se taie la 240 de caractere). `GET /api/sistem` nu il da: da doar
 # `masini[].joburi[].are_jurnal` (bool), iar liniile se citesc din `GET /api/sistem/joburi/<sursa>/<id>/jurnal` (404 la sursa sau jobul necunoscut). Pe sursa `server`
 # jurnalul se citeste din journald la cerere (unitatea `<id>.service` a utilizatorului), fara ca sursa sa-l trimita; pe `pc-job` si `ionpc` doar din snapshot.
+# (2) `istoric[].motiv`: textul `rezultat` al unei decizii terminate cu `stare` `fail` sau `warn`, altfel null.
 #
 # Validarea e STRICTA (contractul v1): orice camp in plus sau lipsa, orice tip gresit da 400 cu
 # calea campului, iar snapshot-ul existent ramane neatins.
@@ -628,6 +629,15 @@ def _decizii_in_asteptare():
     return {r['id']: r for r in _citeste_decizii() if _in_asteptare(r)}
 
 
+def _motiv_istoric(r):
+    """De ce a iesit rau o decizie terminata: `rezultat` cand masina a raportat `stare` `fail` sau `warn`, pe un singur rand; altfel None (reusita,
+    anulata, fara stare). Textul are cel mult 300 de caractere (limita lui `rezultat` la `consumat`)."""
+    rezultat = r.get('rezultat')
+    if r.get('consumat') is None or r.get('stare') not in ('fail', 'warn') or not isinstance(rezultat, str):
+        return None
+    return ' '.join(rezultat.split()) or None
+
+
 def _istoric(randuri):
     """Ultimele `MAX_ISTORIC` decizii terminate, cea mai recenta intai (dupa `consumat` sau
     `anulat`; la egal, cea scrisa mai tarziu in fisier). Randurile vechi n-au campurile noi:
@@ -638,7 +648,7 @@ def _istoric(randuri):
     return [{'uid': r['uid'], 'id': r['id'], 'titlu': r.get('titlu') or r['id'], 'optiune': r['optiune'],
              'label': r.get('label'), 'text': r.get('text'), 'ts': r.get('ts'),
              'sursa': r.get('sursa') or 'server', 'de_la': r.get('de_la'), 'rezultat': r.get('rezultat'),
-             'stare': r.get('stare'), 'consumat': r.get('consumat'), 'anulat': r.get('anulat')}
+             'stare': r.get('stare'), 'consumat': r.get('consumat'), 'anulat': r.get('anulat'), 'motiv': _motiv_istoric(r)}
             for _, _, r in terminate[:MAX_ISTORIC]]
 
 
