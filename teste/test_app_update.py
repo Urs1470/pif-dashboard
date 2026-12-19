@@ -253,8 +253,12 @@ class LacatulPublicarii(CuAplicatia):
         return (client or self.client).post('/api/app/upload-lacat', headers=self.bearer(token) if token else {}, data=date)
 
     def test_al_doilea_e_refuzat_cat_tine_primul_si_intra_dupa_eliberare(self):
-        self.assertEqual(self.cere().status_code, 200)
-        r = self.cere(cine='ionpc-2')
+        # pe loggerul care scrie in logs/app.log: cine a tinut lacatul se vede doar acolo
+        with self.assertLogs('pif_dashboard', 'INFO') as log:
+            self.assertEqual(self.cere().status_code, 200)
+            r = self.cere(cine='ionpc-2')
+        self.assertIn('luat de pc-job-1 pentru 19.1.0-torqa.2876', '\n'.join(log.output))
+        self.assertIn('ionpc-2 asteapta dupa pc-job-1', '\n'.join(log.output))
         self.assertEqual(r.status_code, 409)
         corp = r.get_json()
         self.assertEqual((corp['cine'], corp['versionName']), ('pc-job-1', '19.1.0-torqa.2876'))

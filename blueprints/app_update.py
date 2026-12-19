@@ -41,7 +41,7 @@ from flask import Blueprint, jsonify, request, send_file
 
 from utils import blocare_fisier, login_required, _check_api_token, UPLOAD_FOLDER
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger('pif_dashboard')
 
 app_update_bp = Blueprint('app_update', __name__)
 
