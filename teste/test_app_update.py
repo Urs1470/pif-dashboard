@@ -13,6 +13,7 @@ Patru lucruri pazite, toate tacute daca se strica:
 import io
 import json
 import os
+import threading
 
 from _aplicatia import DEVICE, FULL, CuAplicatia
 from blueprints import app_update
@@ -237,3 +238,68 @@ class BundleulWeb(CuAplicatia):
         self.assertEqual(self.client.get('/api/app/bundle?canal=torqa').status_code, 401)
         v = self.client.get('/api/app/bundle?canal=torqa', headers=self.bearer(DEVICE)).get_json()
         self.assertEqual(v, {'disponibil': False})
+
+
+class LacatulPublicarii(CuAplicatia):
+    """Doua masini care publica acelasi lot: doar una tine lacatul, iar una cazuta cu el luat nu le opreste pe celelalte."""
+
+    def setUp(self):
+        super().setUp()
+        self.dir_app = self.dir_temp()
+        self.patch(app_update, 'DIR_APP', self.dir_app)
+
+    def cere(self, actiune='ia', cine='pc-job-1', token=FULL, canal='torqa', client=None, **camp):
+        date = {'canal': canal, 'actiune': actiune, 'cine': cine, 'versionName': '19.1.0-torqa.2876', **camp}
+        return (client or self.client).post('/api/app/upload-lacat', headers=self.bearer(token) if token else {}, data=date)
+
+    def test_al_doilea_e_refuzat_cat_tine_primul_si_intra_dupa_eliberare(self):
+        self.assertEqual(self.cere().status_code, 200)
+        r = self.cere(cine='ionpc-2')
+        self.assertEqual(r.status_code, 409)
+        corp = r.get_json()
+        self.assertEqual((corp['cine'], corp['versionName']), ('pc-job-1', '19.1.0-torqa.2876'))
+        self.assertTrue(0 < corp['expira_in'] <= app_update.LACAT_DURATA + 1)
+        # nu-l poate elibera cine nu-l tine
+        self.assertEqual(self.cere('elibereaza', 'ionpc-2').get_json(), {'ok': True, 'eliberat': False})
+        self.assertEqual(self.cere(cine='ionpc-2').status_code, 409)
+        self.assertEqual(self.cere('elibereaza').get_json(), {'ok': True, 'eliberat': True})
+        self.assertEqual(self.cere(cine='ionpc-2').status_code, 200)
+
+    def test_detinatorul_isi_reia_termenul(self):
+        self.cere()
+        self.assertEqual(self.cere().get_json()['expira_in'], app_update.LACAT_DURATA)
+
+    def test_un_lacat_expirat_se_ia(self):
+        self.patch(app_update, 'LACAT_DURATA', -1)          # masina care l-a luat a cazut, iar termenul a trecut
+        self.assertEqual(self.cere().status_code, 200)
+        self.assertEqual(self.cere(cine='ionpc-2').status_code, 200)
+
+    def test_un_fisier_stricat_nu_tine_pe_nimeni(self):
+        with open(os.path.join(self.dir_app, 'torqa-lacat.json'), 'w', encoding='utf-8') as fh:
+            fh.write('{"cine": "x"')
+        self.assertEqual(self.cere().status_code, 200)
+
+    def test_din_cereri_simultane_castiga_una_singura(self):
+        coduri = []
+        start = threading.Barrier(8)
+
+        def cere(i):
+            client = self.app_module.app.test_client()
+            start.wait()
+            coduri.append(self.cere(cine='m-%d' % i, client=client).status_code)
+        fire = [threading.Thread(target=cere, args=(i,)) for i in range(8)]
+        for f in fire:
+            f.start()
+        for f in fire:
+            f.join()
+        self.assertEqual(sorted(coduri), [200] + [409] * 7)
+
+    def test_doar_masina_si_doar_campuri_valide(self):
+        self.assertEqual(self.cere(token=DEVICE).status_code, 401)
+        self.assertEqual(self.cere(token=None).status_code, 401)
+        self.assertEqual(self.cere(canal='pif').status_code, 400)
+        self.assertEqual(self.cere('sterge').status_code, 400)
+        self.assertEqual(self.cere(cine='').status_code, 400)
+        self.assertEqual(self.cere(cine='a b').status_code, 400)
+        self.assertEqual(self.cere(versionName='../x').status_code, 400)
+        self.assertEqual(os.listdir(self.dir_app), [])

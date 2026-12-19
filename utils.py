@@ -1,8 +1,15 @@
+import contextlib
 import os
 import re
 import uuid
 import functools
 from datetime import datetime
+
+try:
+    import fcntl
+except ImportError:                               # Windows (dezvoltare)
+    fcntl = None
+    import msvcrt
 
 from flask import session, request, jsonify, redirect, url_for, abort, make_response
 from database import get_db
@@ -134,6 +141,27 @@ def cale_uploads(env=None):
 
 UPLOAD_FOLDER = cale_uploads()
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+
+
+@contextlib.contextmanager
+def blocare_fisier(cale):
+    """O singura executie a blocului la un moment dat, intre firele si workerii gunicorn: blocare pe fisierul `cale`
+    (creat la nevoie, ramane gol pe disc). `flock` tine de descriptor, deci doua fire ale aceluiasi proces, fiecare cu
+    `open`-ul lui, se asteapta la fel ca doua procese."""
+    with open(cale, 'a+b') as fh:
+        if fcntl is not None:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        else:                                     # pragma: no cover - doar Windows
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+            else:                                 # pragma: no cover
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def safe_table(table_name):

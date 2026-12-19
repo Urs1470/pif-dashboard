@@ -14,6 +14,10 @@ Unde aceeași decizie a fost scrisă de două ori (o dată în `CLAUDE.md`, o da
 din `CLAUDE.md`; un fișier de aici poate descrie o stare depășită (multe chiar o fac — vezi
 toată epoca Gantt din iulie, ștearsă pe 2026-08-15).
 
+## 2026-12-19
+
+- [2026-12-19 Lacătul publicării Torqa: `POST /api/app/upload-lacat`](2026-12-19-lacatul-publicarii.md) — un lacăt cu termen (15 min) pe canal, pe care kitul Torqa îl ia înainte de urcare, ca două mașini să nu publice același lot (2876 s-a urcat de două ori la 31 s); 409 cu deținătorul și `expira_in`; fișier `uploads/app/torqa-lacat.json`, fără migrare; rutele de urcare nu îl cer
+
 ## 2026-12-16
 
 - [2026-12-16 Retry, Tomorrow, Cancel și Follow up pe rândurile din Work](2026-12-16-actiuni-pe-linii-work.md) — `/api/asistent` v1.30: `POST /fir/<id>/lucrare` {reincearca|maine|anuleaza, zile?} pune în coada de acțiuni un rând pe `claude:<task_id>` (`claude`, `amana`, `anuleaza`), idempotent (`deja`), 409 la altă acțiune în așteptare; `POST /fir/<id>/urmarire` {text?} = mesaj al lui Ion cu `raspuns_la`, idempotent cât e `nou`/`preluat`; `/oprire` nu anulează un lucru din coadă (mesajul e `gata`); `anuleaza` cere o ramură nouă în `_aplica_actiune` din Knowledge.

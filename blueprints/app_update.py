@@ -34,11 +34,12 @@ import json
 import logging
 import os
 import re
+import time
 from datetime import datetime
 
 from flask import Blueprint, jsonify, request, send_file
 
-from utils import login_required, _check_api_token, UPLOAD_FOLDER
+from utils import blocare_fisier, login_required, _check_api_token, UPLOAD_FOLDER
 
 logger = logging.getLogger(__name__)
 
@@ -299,7 +300,6 @@ def app_upload_bundle():
 @login_required
 def app_bundle():
     """Bundle-ul web disponibil, cu URL-ul semnat de descarcare. `?canal=torqa` obligatoriu."""
-    import time
     canal, eroare = _canal_cerut(request.args.get('canal'))
     if eroare:
         return eroare
@@ -315,7 +315,6 @@ def app_bundle():
 def app_bundle_zip():
     """Zip-ul bundle-ului, doar cu semnatura data de `GET /api/app/bundle` (fara sesiune)."""
     import hmac
-    import time
     # Semnatura e credentialul: lipsa ei, una gresita sau expirata dau 401, ca orice ruta de API
     # fara login (garda din teste/test_retragere.py). Abia cu ea valida conteaza restul.
     canal = _canal(request.args.get('canal') or '')
@@ -330,3 +329,78 @@ def app_bundle_zip():
         return jsonify({'error': 'Niciun bundle urcat.'}), 404
     return send_file(cale_zip, mimetype='application/zip', as_attachment=False, conditional=True,
                      max_age=0)
+
+
+# ============ LACATUL PUBLICARII ============
+#
+# DE CE. Torqa o publica mai multe masini (PC-ul de job, IONPC, serverul), ca una oprita sa nu tina publicarea
+# in loc. Fiecare intreaba inainte de urcare ce versiune e pe server, dar intre intrebare si urcare alta poate
+# raspunde la fel: pe 2026-12-19, `19.1.0-torqa.2876` s-a urcat de doua ori, la 31 s, iar prima masina a
+# raportat eroare, fiindca nu mai gasea pe server fisierele ei. Verificarea si urcarea se fac acum cu lacatul
+# luat: cine il gaseste ocupat asteapta, apoi vede versiunea deja publicata si nu mai urca.
+#
+# E un lacat CU TERMEN: o masina care cade cu el luat nu le opreste pe celelalte, il pierde dupa LACAT_DURATA.
+# Rutele de urcare nu-l cer: o urcare de mana ramane posibila.
+
+LACAT_DURATA = 15 * 60                          # cat `curl --max-time` al unei urcari din kitul Torqa (900 s)
+_RE_CINE = re.compile(r'[0-9A-Za-z._\-]{1,80}')
+
+
+def _cale_lacat(canal):
+    return os.path.join(DIR_APP, canal + '-lacat.json')
+
+
+def _citeste_lacat(cale):
+    """Lacatul de pe disc sau None. Un fisier stricat nu tine pe nimeni."""
+    try:
+        with open(cale, encoding='utf-8') as fh:
+            m = json.load(fh)
+        return {'cine': str(m['cine']), 'versionName': str(m['versionName']), 'expira': float(m['expira'])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+@app_update_bp.route('/api/app/upload-lacat', methods=['POST'])
+def app_upload_lacat():
+    """Ia sau elibereaza lacatul publicarii. Doar tokenul de masina (prefixul `/api/app/upload` din
+    DEVICE_TOKEN_DENIED il refuza dispozitivului). Campuri: `canal`, `actiune` (`ia` | `elibereaza`), `cine`
+    (numele rularii, unic), `versionName` (ce publica, pentru cine asteapta).
+
+    `ia`: 200 cand e liber, expirat sau deja al lui `cine` (atunci termenul se reia); 409 cu detinatorul si
+    `expira_in` (secunde) cand il tine altul. `elibereaza`: doar al lui `cine`; altfel `eliberat: false`."""
+    if not _check_api_token():
+        return jsonify({'error': 'Unauthorized'}), 401
+    canal, eroare = _canal_cerut(request.form.get('canal'))
+    if eroare:
+        return eroare
+    actiune = request.form.get('actiune') or ''
+    cine = request.form.get('cine') or ''
+    nume = request.form.get('versionName') or ''
+    if actiune not in ('ia', 'elibereaza'):
+        return jsonify({'error': 'actiune trebuie sa fie `ia` sau `elibereaza`.'}), 400
+    if not _RE_CINE.fullmatch(cine):
+        return jsonify({'error': 'cine invalid (litere, cifre, `.`, `_`, `-`; cel mult 80).'}), 400
+    if nume and not re.fullmatch(r'[0-9A-Za-z.\-_]{1,40}', nume):
+        return jsonify({'error': 'versionName invalid.'}), 400
+
+    os.makedirs(DIR_APP, exist_ok=True)
+    cale = _cale_lacat(canal)
+    with blocare_fisier(cale + '.blocare'):
+        m = _citeste_lacat(cale)
+        if actiune == 'elibereaza':
+            al_lui = m is not None and m['cine'] == cine
+            if al_lui:
+                os.remove(cale)
+                logger.info('Lacat publicare [%s]: eliberat de %s', canal, cine)
+            return jsonify({'ok': True, 'eliberat': al_lui})
+        acum = time.time()
+        if m is not None and m['cine'] != cine and m['expira'] > acum:
+            logger.info('Lacat publicare [%s]: %s asteapta dupa %s', canal, cine, m['cine'])
+            return jsonify({'ok': False, 'cine': m['cine'], 'versionName': m['versionName'],
+                            'expira_in': int(m['expira'] - acum) + 1}), 409
+        tmp = cale + '.nou'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            json.dump({'cine': cine, 'versionName': nume, 'expira': acum + LACAT_DURATA}, fh)
+        os.replace(tmp, cale)
+        logger.info('Lacat publicare [%s]: luat de %s pentru %s', canal, cine, nume or '?')
+        return jsonify({'ok': True, 'cine': cine, 'versionName': nume, 'expira_in': LACAT_DURATA})

@@ -18,9 +18,9 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `17:get_db`, `40:close_db`, `171:_sql_triggere_status`, `187:impune_statusurile`, `301:asigura_asistent_fir`, `328:asigura_listele_fixe`, `363:asigura_sabloane_stiri`, `423:asigura_stiri_articole`, `454:asigura_stiri_citite`, `478:asigura_marcaje`, `484:get_schema_version`, `497:set_schema_version`, `506:migrate_v1_to_v2`, `588:migrate_v2_to_v3`, `615:migrate_v3_to_v4`, `646:migrate_v4_to_v5`, `688:migrate_v5_to_v6`, `710:migrate_v6_to_v7`, `732:migrate_v7_to_v8`, `775:migrate_v8_to_v9`, `790:migrate_v9_to_v10`, `820:migrate_v10_to_v11`, `842:migrate_v11_to_v12`, `888:migrate_v12_to_v13`, `933:migrate_v13_to_v14`, `972:migrate_v14_to_v15`, `995:migrate_v15_to_v16`, `1014:migrate_v16_to_v17`, `1030:migrate_v17_to_v18`, `1079:migrate_v18_to_v19`, `1119:migrate_v19_to_v20`, `1136:migrate_v20_to_v21`, `1163:migrate_v21_to_v22`, `1182:migrate_v22_to_v23`, `1201:migrate_v23_to_v24`, `1238:migrate_v24_to_v25`, `1253:migrate_v25_to_v26`, `1278:migrate_v26_to_v27`, `1295:migrate_v27_to_v28`, `1341:migrate_v28_to_v29`, `1397:migrate_v29_to_v30`, `1441:migrate_v30_to_v31`, `1474:migrate_v31_to_v32`, `1503:migrate_v32_to_v33`, `1558:migrate_v33_to_v34`, `1594:migrate_v34_to_v35`, `1626:migrate_v35_to_v36`, `1662:migrate_v36_to_v37`, `1700:migrate_v37_to_v38`, `1727:migrate_v38_to_v39`, `1765:migrate_v39_to_v40`, `1794:migrate_v40_to_v41`, `1831:migrate_v41_to_v42`, `1857:migrate_v42_to_v43`, `1895:migrate_v43_to_v44`, `1937:migrate_v44_to_v45`, `1965:migrate_v45_to_v46`, `1982:migrate_v46_to_v47`, `2003:migrate_v47_to_v48`, `2014:migrate_v48_to_v49`, `2025:migrate_v49_to_v50`, `2035:migrate_v50_to_v51`, `2045:migrate_v51_to_v52`, `2055:migrate_v52_to_v53`, `2065:migrate_v53_to_v54`, `2075:run_migrations`, `2509:init_db`, `2673:row_to_dict`
 
-## utils.py (335 linii)
+## utils.py (363 linii)
 
-`27:norm_date`, `61:_norm_dates`, `78:get_json_or_400`, `127:cale_uploads`, `139:safe_table`, `145:generate_uuid`, `149:id_ocupat`, `159:safe_next_url`, `226:device_token_denied`, `253:refuse_device_token_fields`, `269:scope_token_cerere`, `288:_check_api_token`, `303:login_required`, `317:get_app_setting`, `326:set_app_setting`
+`34:norm_date`, `68:_norm_dates`, `85:get_json_or_400`, `134:cale_uploads`, `147:blocare_fisier`, `167:safe_table`, `173:generate_uuid`, `177:id_ocupat`, `187:safe_next_url`, `254:device_token_denied`, `281:refuse_device_token_fields`, `297:scope_token_cerere`, `316:_check_api_token`, `331:login_required`, `345:get_app_setting`, `354:set_app_setting`
 
 ## csrf.py (86 linii)
 
@@ -38,9 +38,9 @@ Harta sectiunilor si functiilor top-level. Format: `linie: functie`.
 
 `46:get_stats`, `86:backup_database`, `129:_reinsereaza`, `147:_termen_din_planificata`, `154:_ajusteaza_global`, `159:_ajusteaza_perioada`, `171:_status_proiect_restore`, `178:_status_task_restore`, `182:_ajusteaza_task`, `187:_ajusteaza_global_cu_status`, `207:_copie_inainte_de_restore`, `228:restore_database`, `328:admin_db_upload_page`, `380:admin_db_upload`, `457:admin_db_dump`, `499:calendar_view`
 
-## blueprints/app_update.py (332 linii)
+## blueprints/app_update.py (406 linii)
 
-`60:_canal`, `67:_canal_cerut`, `77:_cai`, `84:_canal_necunoscut`, `89:_canal_lipsa`, `94:_meta`, `103:app_upload`, `163:app_version`, `177:app_apk`, `217:_cai_bundle`, `222:_meta_bundle`, `230:_semnatura_bundle`, `240:app_upload_bundle`, `300:app_bundle`, `315:app_bundle_zip`
+`61:_canal`, `68:_canal_cerut`, `78:_cai`, `85:_canal_necunoscut`, `90:_canal_lipsa`, `95:_meta`, `104:app_upload`, `164:app_version`, `178:app_apk`, `218:_cai_bundle`, `223:_meta_bundle`, `231:_semnatura_bundle`, `241:app_upload_bundle`, `301:app_bundle`, `315:app_bundle_zip`, `349:_cale_lacat`, `353:_citeste_lacat`, `364:app_upload_lacat`
 
 ## blueprints/asistent.py (3804 linii)
 
